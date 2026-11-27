@@ -1,5 +1,51 @@
 # Saved Claude Code prompts
 
+## Protocol Condition Inventory (v3) — 27 November 2026
+
+- **Current continuation prompt:** [protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md](protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md):
+  restores the context of issues 1-2 (page preservation, condition inventory, first NCT01852942 run and its
+  evaluation, cost changes) and the open decisions. The [launcher](claude-code-next-prompt.md) points to it.
+- **Requirement and design history (still the governing documents):** [Requirement: section-wise extraction of protocol conditions](protocol-v3-condition-inventory-requirement-2026-11-27.md),
+  narrowed by the [simplification request](protocol-v3-condition-inventory-simplification-request-2026-11-27.md), both
+  saved unchanged, then the [caching request](protocol-v3-condition-inventory-caching-request-2026-11-27.md). Response:
+  [design revision 3.1](protocol-v3-condition-inventory-design-2026-11-27.md): one section per AI request, the complete
+  protocol as a cached identical prefix with the section task last, configurable full-text limit (default 255k, under
+  the 272K pricing boundary), usage and cost recorded per call, consolidation, per-section completeness review,
+  programmatic quotation checks; measured on NCT01852942 (×2) and ARENA (×1, by page position and link distance).
+  Superseded and kept: [revision 3](protocol-v3-condition-inventory-design-2026-11-27-rev3.md),
+  [revision 1](protocol-v3-condition-inventory-design-2026-11-27-rev1.md) (structural division) and
+  [revision 2](protocol-v3-condition-inventory-design-2026-11-27-rev2.md) (hybrid semantic division, written for the
+  [revision request](protocol-v3-condition-inventory-revision-request-2026-11-27.md)). Revision 3.1 was approved
+  with cost limits and is built (`backend/app/protocol_v3/conditions/`); the one approved NCT01852942 run and its
+  [evaluation](audits/nct01852942-condition-inventory-evaluation-2026-11-27.md) (94/94 reference requirements
+  present, 126/127 actions, 14/18 relationships, 623/623 quotations verified; $3.04 actual vs $2.24 estimated;
+  stopped at 32 of 35 calls when the OpenAI credit ran out). The [launcher](claude-code-next-prompt.md) asks the
+  owner to review it before any further paid call. Builds on the v3 page preservation finished the same day
+  ([handover](protocol-v3-pdf-preservation-handover-2026-11-27.md)). The [launcher](claude-code-next-prompt.md)
+  points here. Supersedes the CBS offline-corpus launcher below as the next action.
+
+## CBS offline corpus — 15 November 2026
+
+- **Current:** [Continue after the eleven-protocol offline batch](cbs-offline-corpus-continuation-2026-11-15.md).
+  [Results](cbs-eleven-protocol-offline-results-2026-11-15.md):401 checks/98 scenarios, 4 rejected negative
+  cases, 54 runtime/guard tests, zero provider calls. All eleven protocols were exercised sequentially.
+  Full source coverage and independent review remain unfinished; all artifacts remain blocked from release.
+  Supersedes the earlier CBS prompt's live-generation testing direction under the owner's no-API instruction.
+  The [launcher](claude-code-next-prompt.md) points here. No kit integration or real-patient use.
+
+## CBS independent experiment — 15 November 2026
+
+- **Previous, superseded for the current offline batch:** [CBS testing continuation](cbs-testing-continuation-prompt-2026-11-15.md): test the separately built CBS lab against independent protocol scenarios, preserve its clarification/version and execution guardrails, and measure actual live-generation failures. [Implementation status](cbs-implementation-status-2026-11-15.md), [setup](../prototypes/cbs/README.md), [launcher](claude-code-next-prompt.md). The owner's latest instruction supersedes kit integration for this work; no production integration or migration is authorized by this prompt.
+
+## Protocol as code - 14 November 2026
+
+- **Historical; superseded for current CBS scope:** [Protocol as code](protocol-as-code-prompt-2026-11-14.md), saved unchanged, and its [app-integration design](protocol-as-code-design-2026-11-14.md). Its pending seven integration decisions do not block the separate CBS experiment requested afterward. No kit integration was performed.
+- It changes the direction of the 10 November prompt below. That prompt's bench and results stay as the measure the new work is scored against.
+
+## Protocol-generated scheduling code - 14 November 2026 (supporting assessment)
+
+- [Current backlog and generated-code architecture assessment](protocol-generated-code-assessment-2026-11-14.md): re-scores the latest saved analysis models, distinguishes representation gaps from execution and benchmark problems, and proposes an experiment with versioned protocol programs. This is an assessment, not a new implementation prompt; it does not supersede the current fidelity prompt or change the launcher.
+
 ## ClinicalTrials.gov design-space study - 14 November 2026 (research prompt, changes no code)
 
 - **Current for this study:** [Map every study design and protocol structure on ClinicalTrials.gov](ctgov-study-design-space-prompt-2026-11-14.md): counts every design combination across the whole registry (exact), estimates the design features that only appear in free text, reads uploaded protocols under fixed coverage rules (at least 150, every design several times, until 30 in a row add nothing new) and saves every scheduling rule per protocol, then reports the building blocks and their combinations, ranks what the kit model cannot handle, and proposes a test set. Revised the same day for full coverage: long run, resumable from a progress file. Runs in Claude Code or on claude.ai with a ClinicalTrials.gov connector. It runs alongside the 10 November implementation prompt below and does not replace it; the [launcher](claude-code-next-prompt.md) is unchanged.

@@ -1,0 +1,1172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mtb:kit:protocol-schedule:3.0",
+  "title": "MTB protocol schedule definition, version 3 (catalogue-derived)",
+  "description": "What a protocol PDF says about when things happen to a participant, saved with its source. Derived from the 10,942-entry schedule catalogue; see docs/kit-catalogue-schema-v3-2026-11-25.md. Participant data (actual dates, corrections, statuses, bookings) uses kit-participant-record-v3.schema.json. A value the protocol does not state is a pending node that points at an open item, never a default.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {"const": "3.0"},
+    "protocol": {"$ref": "#/$defs/Protocol"},
+    "revision": {"$ref": "#/$defs/Revision"},
+    "documents": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/SourceDocument"}, "minProperties": 1},
+    "evidence": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Evidence"}},
+    "coverage": {"type": "array", "items": {"$ref": "#/$defs/Coverage"}},
+    "calendars": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Calendar"}},
+    "conventions": {"$ref": "#/$defs/Conventions"},
+    "facts": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Fact"}},
+    "anchors": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Anchor"}},
+    "tracks": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Track"}},
+    "activities": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Activity"}},
+    "doses": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Dose"}},
+    "rules": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Rule"}},
+    "precedence": {"type": "array", "items": {"$ref": "#/$defs/Precedence"}},
+    "calculations": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Calculation"}},
+    "openItems": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/OpenItem"}}
+  },
+  "required": ["schemaVersion", "protocol", "revision", "documents", "evidence", "coverage", "facts", "anchors", "tracks", "activities", "rules", "openItems"],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"revision": {"properties": {"state": {"enum": ["approved", "superseded"]}}}}},
+      "then": {
+        "properties": {
+          "revision": {"required": ["approval"]},
+          "openItems": {"additionalProperties": {"properties": {"blocking": {"const": false}}}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,79}$"},
+    "Hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "Date": {"type": "string", "format": "date"},
+    "Instant": {"type": "string", "format": "date-time"},
+    "ClockTime": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"},
+    "Role": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,39}$", "description": "pi, crc, investigator, sponsor, medical_monitor, committee, participant, pharmacist, regulator, ..."},
+    "EvidenceIds": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+    "Weekday": {"enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+    "Visibility": {"enum": ["participant", "site_team", "restricted", "blinded"]},
+    "Subject": {"enum": ["participant", "partner", "offspring", "caregiver", "donor"], "description": "Whose record it is. Partner pregnancy and infant follow-up are not the participant's own data."},
+    "Pending": {
+      "description": "The protocol does not state this, or states it in a way the schema cannot hold yet. The open item says what is missing.",
+      "type": "object",
+      "properties": {"kind": {"const": "pending"}, "issue": {"$ref": "#/$defs/Id"}},
+      "required": ["kind", "issue"],
+      "additionalProperties": false
+    },
+
+    "SourceDocument": {
+      "type": "object",
+      "properties": {
+        "sha256": {"$ref": "#/$defs/Hash"},
+        "name": {"type": "string", "minLength": 1},
+        "mediaType": {"enum": ["application/pdf", "text/plain"]},
+        "physicalPages": {"type": "integer", "minimum": 1}
+      },
+      "required": ["sha256", "name", "mediaType"],
+      "additionalProperties": false
+    },
+    "Evidence": {
+      "type": "object",
+      "properties": {
+        "document": {"$ref": "#/$defs/Id"},
+        "page": {"type": "integer", "minimum": 1},
+        "kind": {"enum": ["text", "table_cell", "footnote", "figure", "page_image"]},
+        "section": {"type": "string", "minLength": 1},
+        "table": {"type": "string", "minLength": 1},
+        "row": {"type": "string", "minLength": 1},
+        "column": {"type": "string", "minLength": 1},
+        "footnote": {"type": "string", "minLength": 1},
+        "quote": {"type": "string", "minLength": 1},
+        "verification": {"enum": ["exact_text", "visual_verified", "awaiting_review", "conflict"]}
+      },
+      "required": ["document", "page", "quote", "verification"],
+      "additionalProperties": false
+    },
+    "Topic": {
+      "description": "Checklist of what a protocol may contain. One entry per topic says whether it was captured or verified absent, so a silent omission is visible.",
+      "enum": [
+        "visit_schedule", "visit_windows", "calendar_conventions", "time_of_day", "intraday_timepoints",
+        "cycles", "periods_phases", "crossover_sequences", "washout", "run_in", "titration", "stabilization",
+        "arms_cohorts", "allocation", "substudies", "master_protocol", "parallel_streams",
+        "eligibility", "screening_and_rescreening", "laboratory_dependent", "safety_findings", "toxicity_grades",
+        "response", "progression_relapse", "dose_levels", "dose_modification", "missed_visits", "missed_doses",
+        "compliance", "pregnancy", "adverse_events", "serious_adverse_events", "hospitalization", "procedures_devices",
+        "concomitant_medication", "rescue_treatment", "re_treatment", "treatment_switching",
+        "investigator_decisions", "sponsor_decisions", "committee_decisions", "participant_choices",
+        "withdrawal_discontinuation", "end_of_treatment", "safety_follow_up", "survival_follow_up", "long_term_follow_up",
+        "unscheduled_visits", "event_anchored_visits", "study_level_events", "reporting_obligations", "amendments_versions", "blinding"
+      ]
+    },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "topic": {"$ref": "#/$defs/Topic"},
+        "state": {"enum": ["captured", "verified_absent", "unreviewed", "unreadable", "conflict"]},
+        "pages": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true},
+        "note": {"type": "string", "minLength": 1},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["topic", "state"],
+      "additionalProperties": false,
+      "allOf": [{"if": {"properties": {"state": {"enum": ["captured", "conflict"]}}}, "then": {"required": ["source"]}}]
+    },
+
+    "Protocol": {
+      "type": "object",
+      "properties": {
+        "title": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "identifier": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "versionLabel": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "amendment": {"anyOf": [{"type": "string", "minLength": 1}, {"type": "null"}]},
+        "date": {"anyOf": [{"$ref": "#/$defs/Date"}, {"type": "null"}]},
+        "registryIds": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"type": "string", "minLength": 1}},
+        "design": {"$ref": "#/$defs/Design"},
+        "primaryDocument": {"$ref": "#/$defs/Id"},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["title", "identifier", "versionLabel", "primaryDocument"],
+      "additionalProperties": false
+    },
+    "Design": {
+      "type": "object",
+      "properties": {
+        "allocation": {"enum": ["none", "randomized", "stratified_randomized", "adaptive_randomized", "investigator_choice", "assessment_based", "participant_choice", "sequential_cohorts", "pending"]},
+        "allocationCalculation": {"$ref": "#/$defs/Id"},
+        "blinding": {"enum": ["open", "single", "double", "triple", "partial", "pending"]},
+        "masterProtocol": {"enum": ["none", "basket", "umbrella", "platform", "master_with_substudies"]},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["allocation", "blinding"],
+      "additionalProperties": false
+    },
+    "Revision": {
+      "type": "object",
+      "properties": {
+        "number": {"type": "integer", "minimum": 1},
+        "state": {"enum": ["draft", "approved", "superseded"]},
+        "previousContentSha256": {"$ref": "#/$defs/Hash"},
+        "approval": {
+          "type": "object",
+          "properties": {"by": {"$ref": "#/$defs/Id"}, "at": {"$ref": "#/$defs/Instant"}, "contentSha256": {"$ref": "#/$defs/Hash"}},
+          "required": ["by", "at", "contentSha256"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["number", "state"],
+      "additionalProperties": false
+    },
+
+    "Calendar": {
+      "type": "object",
+      "properties": {
+        "timezone": {"anyOf": [{"enum": ["participant_local", "site_local"]}, {"type": "string", "pattern": "^(?:UTC|[A-Za-z_]+/[A-Za-z_/+-]+)$"}]},
+        "nonWorkingWeekdays": {"type": "array", "items": {"$ref": "#/$defs/Weekday"}, "uniqueItems": true},
+        "holidays": {"type": "array", "items": {"$ref": "#/$defs/Date"}, "uniqueItems": true},
+        "holidaySource": {"enum": ["listed", "site_calendar", "country_calendar", "none", "pending"]},
+        "nonexistentTime": {"enum": ["review", "next_valid"]},
+        "ambiguousTime": {"enum": ["review", "earlier", "later"]},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["timezone", "nonWorkingWeekdays", "holidaySource", "nonexistentTime", "ambiguousTime", "source"],
+      "additionalProperties": false
+    },
+    "DayNumbering": {
+      "description": "How Day N is counted from an anchor. anchorDay 1 with beforeAnchor skip_zero means Day -1 is the day before Day 1.",
+      "type": "object",
+      "properties": {
+        "anchor": {"$ref": "#/$defs/Id"},
+        "anchorDay": {"enum": [0, 1]},
+        "beforeAnchor": {"enum": ["skip_zero", "continuous", "not_used"]},
+        "anchorWeek": {"enum": [0, 1, null]},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["anchorDay", "beforeAnchor", "source"],
+      "additionalProperties": false
+    },
+    "Conventions": {
+      "type": "object",
+      "properties": {
+        "dayNumbering": {"type": "array", "items": {"$ref": "#/$defs/DayNumbering"}},
+        "defaultCalendar": {"$ref": "#/$defs/Id"}
+      },
+      "additionalProperties": false
+    },
+
+    "Span": {
+      "description": "A length of time. elapsed = exact duration (24 hours across a clock change stays 24 hours); calendar = local calendar arithmetic; business = working days of a calendar; percent_of_offset = a window allowance given as a share of the nominal offset; computed = a length worked out from recorded values.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "elapsed"}, "amount": {"type": "number"}, "unit": {"enum": ["second", "minute", "hour", "day", "week"]}},
+          "required": ["kind", "amount", "unit"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "calendar"},
+            "amount": {"type": "integer"},
+            "unit": {"enum": ["day", "week", "month", "year"]},
+            "calendar": {"$ref": "#/$defs/Id"},
+            "missingDay": {"enum": ["clamp", "next_month", "review"]}
+          },
+          "required": ["kind", "amount", "unit", "calendar"],
+          "additionalProperties": false,
+          "allOf": [{"if": {"properties": {"unit": {"enum": ["month", "year"]}}}, "then": {"required": ["missingDay"]}}]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "business"}, "amount": {"type": "integer"}, "calendar": {"$ref": "#/$defs/Id"}},
+          "required": ["kind", "amount", "calendar"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "percent_of_offset"}, "percent": {"type": "number", "exclusiveMinimum": 0}},
+          "required": ["kind", "percent"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "computed"},
+            "amount": {"$ref": "#/$defs/Value"},
+            "unit": {"enum": ["second", "minute", "hour", "day", "week", "month", "year"]},
+            "arithmetic": {"enum": ["elapsed", "calendar"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind", "amount", "unit", "arithmetic"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+
+    "Selection": {
+      "description": "Which one of several recorded or planned occurrences.",
+      "oneOf": [
+        {"enum": ["first", "last", "previous", "next", "same_index", "current", "triggering"]},
+        {"type": "object", "properties": {"nth": {"type": "integer", "minimum": 1}}, "required": ["nth"], "additionalProperties": false}
+      ]
+    },
+    "OccurrenceSet": {
+      "description": "Which occurrences of a repeating activity or track: all of them, a list, a range, every nth, the next n, those up to a time, or those matching a condition.",
+      "oneOf": [
+        {"enum": ["all", "first", "last", "current", "triggering", "next", "all_future"]},
+        {"type": "object", "properties": {"indices": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1, "uniqueItems": true}}, "required": ["indices"], "additionalProperties": false},
+        {"type": "object", "properties": {"from": {"type": "integer", "minimum": 0}, "to": {"type": ["integer", "null"], "minimum": 0}}, "required": ["from", "to"], "additionalProperties": false},
+        {"type": "object", "properties": {"everyNth": {"type": "integer", "minimum": 2}, "startingAt": {"type": "integer", "minimum": 0}}, "required": ["everyNth", "startingAt"], "additionalProperties": false},
+        {"type": "object", "properties": {"nextN": {"type": "integer", "minimum": 1}}, "required": ["nextN"], "additionalProperties": false},
+        {"type": "object", "properties": {"until": {"$ref": "#/$defs/Time"}, "inclusive": {"type": "boolean"}}, "required": ["until", "inclusive"], "additionalProperties": false},
+        {"type": "object", "properties": {"where": {"$ref": "#/$defs/Condition"}}, "required": ["where"], "additionalProperties": false}
+      ]
+    },
+
+    "Time": {
+      "description": "A point in time, built from anchors, recorded facts, planned or actual occurrences, and calendar rules.",
+      "oneOf": [
+        {"type": "object", "properties": {"kind": {"const": "as_of"}}, "required": ["kind"], "additionalProperties": false},
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "candidate_time"}, "basis": {"enum": ["target", "booked", "actual_start", "actual_end", "completed", "effective", "recorded"]}},
+          "required": ["kind", "basis"], "additionalProperties": false
+        },
+        {"type": "object", "properties": {"kind": {"const": "date"}, "value": {"$ref": "#/$defs/Date"}}, "required": ["kind", "value"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "instant"}, "value": {"$ref": "#/$defs/Instant"}}, "required": ["kind", "value"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "anchor"}, "anchor": {"$ref": "#/$defs/Id"}}, "required": ["kind", "anchor"], "additionalProperties": false},
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "fact_time"},
+            "fact": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "field": {"enum": ["occurred", "started", "ended", "detected", "confirmed", "resolved", "effective", "recorded", "awareness", "value"]},
+            "where": {"$ref": "#/$defs/Condition"}
+          },
+          "required": ["kind", "fact", "select", "field"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "occurrence_time"},
+            "activity": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "basis": {"enum": ["target", "booked", "actual_start", "actual_end", "completed"]},
+            "episode": {"enum": ["current", "all"]},
+            "where": {"$ref": "#/$defs/Condition"}
+          },
+          "required": ["kind", "activity", "select", "basis", "episode"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "track_time"},
+            "track": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "edge": {"enum": ["start", "end"]},
+            "basis": {"enum": ["target", "actual"]},
+            "episode": {"enum": ["current", "all"]}
+          },
+          "required": ["kind", "track", "select", "edge", "basis"], "additionalProperties": false
+        },
+        {"type": "object", "properties": {"kind": {"const": "trigger_time"}, "basis": {"enum": ["effective", "recorded"]}}, "required": ["kind", "basis"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "shift"}, "from": {"$ref": "#/$defs/Time"}, "by": {"$ref": "#/$defs/Span"}}, "required": ["kind", "from", "by"], "additionalProperties": false},
+        {
+          "type": "object",
+          "description": "Earliest, latest or first-available of several candidate times. A candidate whose 'when' is false is not applicable. availability says what to do while a candidate is unknown.",
+          "properties": {
+            "kind": {"const": "choose"},
+            "pick": {"enum": ["earliest", "latest", "first_available"]},
+            "candidates": {
+              "type": "array", "minItems": 2,
+              "items": {
+                "type": "object",
+                "properties": {"time": {"$ref": "#/$defs/Time"}, "when": {"$ref": "#/$defs/Condition"}, "label": {"type": "string", "minLength": 1}},
+                "required": ["time"], "additionalProperties": false
+              }
+            },
+            "availability": {"enum": ["require_all", "use_known_provisional", "use_known_final"]}
+          },
+          "required": ["kind", "pick", "candidates", "availability"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Use 'required' once it is known; until then show 'provisional' marked as an estimate. Only when the protocol allows planning from an estimate.",
+          "properties": {"kind": {"const": "estimate"}, "required": {"$ref": "#/$defs/Time"}, "provisional": {"$ref": "#/$defs/Time"}},
+          "required": ["kind", "required", "provisional"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Study day N counted from a time with the protocol's numbering (conventions.dayNumbering unless given here).",
+          "properties": {"kind": {"const": "study_day"}, "from": {"$ref": "#/$defs/Time"}, "day": {"type": "integer"}, "numbering": {"$ref": "#/$defs/DayNumbering"}, "calendar": {"$ref": "#/$defs/Id"}},
+          "required": ["kind", "from", "day"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "local_clock"},
+            "date": {"$ref": "#/$defs/Time"},
+            "at": {
+              "oneOf": [
+                {"$ref": "#/$defs/ClockTime"},
+                {"type": "object", "properties": {"clockOf": {"$ref": "#/$defs/Time"}}, "required": ["clockOf"], "additionalProperties": false}
+              ]
+            },
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind", "date", "at", "calendar"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "A calendar date such as 30 June, the 15th, or the last day of a month, found from a starting time.",
+          "properties": {
+            "kind": {"const": "calendar_date"},
+            "month": {"type": ["integer", "null"], "minimum": 1, "maximum": 12},
+            "day": {"oneOf": [{"type": "integer", "minimum": 1, "maximum": 31}, {"const": "last"}]},
+            "from": {"$ref": "#/$defs/Time"},
+            "direction": {"enum": ["on_or_after", "after", "on_or_before", "before"]},
+            "missingDay": {"enum": ["clamp", "next_month", "skip", "review"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind", "month", "day", "from", "direction", "missingDay", "calendar"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "align_weekday"},
+            "from": {"$ref": "#/$defs/Time"},
+            "weekday": {"$ref": "#/$defs/Weekday"},
+            "direction": {"enum": ["on_or_before", "on_or_after", "nearest"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind", "from", "weekday", "direction", "calendar"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "weekday_in_month"},
+            "month": {"$ref": "#/$defs/Time"},
+            "weekday": {"$ref": "#/$defs/Weekday"},
+            "ordinal": {"enum": [1, 2, 3, 4, 5, "last"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind", "month", "weekday", "ordinal", "calendar"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "align_business_day"},
+            "from": {"$ref": "#/$defs/Time"},
+            "direction": {"enum": ["on_or_before", "on_or_after", "nearest"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind", "from", "direction", "calendar"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "The day on which 'count' qualifying days have passed since 'from'; a day qualifies when 'counts' holds for it (for example only days with treatment given).",
+          "properties": {"kind": {"const": "counted_days"}, "from": {"$ref": "#/$defs/Time"}, "count": {"type": "integer", "minimum": 1}, "counts": {"$ref": "#/$defs/Condition"}, "calendar": {"$ref": "#/$defs/Id"}},
+          "required": ["kind", "from", "count", "counts", "calendar"], "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+
+    "FactSeries": {
+      "type": "object",
+      "properties": {"kind": {"const": "facts"}, "fact": {"$ref": "#/$defs/Id"}, "where": {"$ref": "#/$defs/Condition"}, "field": {"type": "string", "minLength": 1}},
+      "required": ["kind", "fact"], "additionalProperties": false
+    },
+    "ActivitySeries": {
+      "type": "object",
+      "properties": {"kind": {"const": "occurrences"}, "activity": {"$ref": "#/$defs/Id"}, "where": {"$ref": "#/$defs/Condition"}, "episode": {"enum": ["current", "all"]}},
+      "required": ["kind", "activity", "episode"], "additionalProperties": false
+    },
+    "Series": {"oneOf": [{"$ref": "#/$defs/FactSeries"}, {"$ref": "#/$defs/ActivitySeries"}]},
+
+    "Value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "literal"}, "value": {"type": ["string", "number", "boolean"]}, "unit": {"type": "string", "minLength": 1}},
+          "required": ["kind", "value"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "A recorded value. field reads an attribute of the record (grade, uln, causality, ...). at reads the value in force at a time (baseline = at the baseline anchor).",
+          "properties": {
+            "kind": {"const": "fact_value"},
+            "fact": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "field": {"type": "string", "minLength": 1},
+            "at": {"$ref": "#/$defs/Time"},
+            "where": {"$ref": "#/$defs/Condition"}
+          },
+          "required": ["kind", "fact", "select"], "additionalProperties": false
+        },
+        {"type": "object", "properties": {"kind": {"const": "candidate_value"}, "field": {"type": "string", "minLength": 1}}, "required": ["kind"], "additionalProperties": false},
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "metric"},
+            "op": {"enum": ["count", "consecutive", "sum", "minimum", "maximum", "average", "first", "last"]},
+            "series": {"$ref": "#/$defs/Series"},
+            "from": {"$ref": "#/$defs/Time"},
+            "to": {"$ref": "#/$defs/Time"},
+            "where": {"$ref": "#/$defs/Condition"},
+            "orderBy": {"enum": ["occurrence_index", "effective_time"]}
+          },
+          "required": ["kind", "op", "series", "orderBy"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "duration"}, "from": {"$ref": "#/$defs/Time"}, "to": {"$ref": "#/$defs/Time"}, "unit": {"enum": ["second", "minute", "hour", "day", "week", "month", "year"]}},
+          "required": ["kind", "from", "to", "unit"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "math"},
+            "op": {"enum": ["add", "subtract", "multiply", "divide", "percent_change", "minimum", "maximum"]},
+            "left": {"$ref": "#/$defs/Value"},
+            "right": {"$ref": "#/$defs/Value"}
+          },
+          "required": ["kind", "op", "left", "right"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "A value looked up by condition: interval by clearance category, offset by arm.",
+          "properties": {
+            "kind": {"const": "case"},
+            "cases": {
+              "type": "array", "minItems": 1,
+              "items": {"type": "object", "properties": {"when": {"$ref": "#/$defs/Condition"}, "value": {"$ref": "#/$defs/Value"}}, "required": ["when", "value"], "additionalProperties": false}
+            },
+            "else": {"$ref": "#/$defs/Value"}
+          },
+          "required": ["kind", "cases"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "dose_level"}, "dose": {"$ref": "#/$defs/Id"}, "which": {"enum": ["current", "start", "previous", "lowest", "highest"]}, "field": {"enum": ["index", "amount"]}},
+          "required": ["kind", "dose", "which", "field"], "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+
+    "Condition": {
+      "oneOf": [
+        {"type": "object", "properties": {"kind": {"const": "literal"}, "value": {"type": "boolean"}}, "required": ["kind", "value"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "all"}, "conditions": {"type": "array", "items": {"$ref": "#/$defs/Condition"}, "minItems": 1}}, "required": ["kind", "conditions"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "any"}, "conditions": {"type": "array", "items": {"$ref": "#/$defs/Condition"}, "minItems": 1}}, "required": ["kind", "conditions"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "not"}, "condition": {"$ref": "#/$defs/Condition"}}, "required": ["kind", "condition"], "additionalProperties": false},
+        {
+          "type": "object",
+          "description": "At least min (and at most max) of the conditions hold: 'any two of five findings', 'exactly two of four'.",
+          "properties": {"kind": {"const": "at_least"}, "min": {"type": "integer", "minimum": 1}, "max": {"type": "integer", "minimum": 1}, "conditions": {"type": "array", "items": {"$ref": "#/$defs/Condition"}, "minItems": 2}},
+          "required": ["kind", "min", "conditions"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "compare"}, "left": {"$ref": "#/$defs/Value"}, "op": {"enum": ["eq", "ne", "lt", "lte", "gt", "gte"]}, "right": {"$ref": "#/$defs/Value"}},
+          "required": ["kind", "left", "op", "right"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "in"}, "value": {"$ref": "#/$defs/Value"}, "values": {"type": "array", "items": {"$ref": "#/$defs/Value"}, "minItems": 1}},
+          "required": ["kind", "value", "values"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "between"}, "value": {"$ref": "#/$defs/Value"}, "low": {"$ref": "#/$defs/Value"}, "high": {"$ref": "#/$defs/Value"}, "inclusive": {"enum": ["both", "low", "high", "neither"]}},
+          "required": ["kind", "value", "low", "high", "inclusive"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "time_compare"}, "left": {"$ref": "#/$defs/Time"}, "op": {"enum": ["eq", "ne", "lt", "lte", "gt", "gte"]}, "right": {"$ref": "#/$defs/Time"}},
+          "required": ["kind", "left", "op", "right"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "occurrence_status"},
+            "activity": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "status": {"enum": ["planned", "booked", "completed", "partial", "missed", "cancelled", "not_done", "failed", "withheld", "not_given", "refused"]},
+            "asOf": {"$ref": "#/$defs/Time"}
+          },
+          "required": ["kind", "activity", "select", "status", "asOf"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "candidate_status"}, "status": {"enum": ["planned", "booked", "completed", "partial", "missed", "cancelled", "not_done", "failed", "withheld", "not_given", "refused"]}},
+          "required": ["kind", "status"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "event_presence"},
+            "fact": {"$ref": "#/$defs/Id"},
+            "expects": {"enum": ["present", "absent"]},
+            "from": {"$ref": "#/$defs/Time"},
+            "through": {"$ref": "#/$defs/Time"},
+            "where": {"$ref": "#/$defs/Condition"},
+            "confirmedCompleteBy": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind", "fact", "expects", "from", "through"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Whether a fact is known yet. Lets a rule wait for a pending result, or take a branch when a result is invalid or not applicable.",
+          "properties": {"kind": {"const": "fact_state"}, "fact": {"$ref": "#/$defs/Id"}, "select": {"$ref": "#/$defs/Selection"}, "state": {"enum": ["known", "pending", "unknown", "not_applicable", "invalid"]}},
+          "required": ["kind", "fact", "select", "state"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "A condition that has held over time: for a span ('stable for 4 weeks') or over a number of assessments ('two consecutive acceptable results').",
+          "properties": {
+            "kind": {"const": "holds_for"},
+            "condition": {"$ref": "#/$defs/Condition"},
+            "span": {"$ref": "#/$defs/Span"},
+            "assessments": {"type": "integer", "minimum": 2},
+            "consecutive": {"type": "boolean"},
+            "series": {"$ref": "#/$defs/Series"}
+          },
+          "required": ["kind", "condition"], "additionalProperties": false,
+          "oneOf": [{"required": ["span"]}, {"required": ["assessments", "consecutive", "series"]}]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "track_state"}, "track": {"$ref": "#/$defs/Id"}, "state": {"enum": ["active", "completed", "not_entered", "available", "closed"]}, "at": {"$ref": "#/$defs/Time"}},
+          "required": ["kind", "track", "state", "at"], "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+
+    "Anchor": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength": 1},
+        "scope": {"enum": ["participant", "site", "cohort", "arm", "study"]},
+        "time": {"$ref": "#/$defs/Time"},
+        "bounds": {"type": "array", "items": {"$ref": "#/$defs/Bound"}},
+        "numbering": {"$ref": "#/$defs/DayNumbering"},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["label", "scope", "time", "source"],
+      "additionalProperties": false
+    },
+
+    "Window": {
+      "description": "Allowance around a target. Both sides are stated; zero means not allowed on that side. A one-sided limit or a range with no target uses bounds instead.",
+      "type": "object",
+      "properties": {"early": {"$ref": "#/$defs/Span"}, "late": {"$ref": "#/$defs/Span"}, "inclusive": {"type": "boolean"}},
+      "required": ["early", "late", "inclusive"],
+      "additionalProperties": false
+    },
+    "Bound": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/Id"},
+        "side": {"enum": ["earliest", "latest"]},
+        "at": {"$ref": "#/$defs/Time"},
+        "inclusive": {"type": "boolean"},
+        "when": {"$ref": "#/$defs/Condition"},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["side", "at", "inclusive"],
+      "additionalProperties": false
+    },
+    "Interval": {
+      "type": "object",
+      "properties": {"from": {"$ref": "#/$defs/Time"}, "to": {"$ref": "#/$defs/Time"}, "inclusive": {"type": "boolean"}, "label": {"type": "string", "minLength": 1}},
+      "required": ["from", "to", "inclusive"],
+      "additionalProperties": false
+    },
+    "Timing": {
+      "description": "When one occurrence may happen: a target, its window, extra bounds measured from other times, permitted or excluded ranges, permitted days and clock hours.",
+      "type": "object",
+      "properties": {
+        "target": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "window": {"$ref": "#/$defs/Window"},
+        "bounds": {"type": "array", "items": {"$ref": "#/$defs/Bound"}},
+        "ranges": {"type": "array", "items": {"$ref": "#/$defs/Interval"}, "minItems": 1, "description": "Permitted ranges; more than one means any of them (Jan 1-3 or Jan 8-10)."},
+        "exclude": {"type": "array", "items": {"$ref": "#/$defs/Interval"}},
+        "days": {
+          "type": "object",
+          "properties": {
+            "allowed": {"type": "array", "items": {"$ref": "#/$defs/Weekday"}, "minItems": 1, "uniqueItems": true},
+            "workingDaysOnly": {"type": "boolean"},
+            "calendar": {"$ref": "#/$defs/Id"},
+            "adjust": {"enum": ["next", "previous", "nearest", "none", "pending"]}
+          },
+          "required": ["calendar", "adjust"], "additionalProperties": false
+        },
+        "clock": {
+          "type": "object",
+          "properties": {"earliest": {"$ref": "#/$defs/ClockTime"}, "latest": {"$ref": "#/$defs/ClockTime"}, "calendar": {"$ref": "#/$defs/Id"}},
+          "required": ["calendar"], "additionalProperties": false
+        },
+        "windowStatus": {"enum": ["stated", "unstated", "exact", "pending"]},
+        "onConflict": {"enum": ["flag", "prefer_target", "prefer_bound"]},
+        "preferBound": {"$ref": "#/$defs/Id"},
+        "issue": {"$ref": "#/$defs/Id"}
+      },
+      "required": ["target", "windowStatus"],
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"windowStatus": {"const": "pending"}}}, "then": {"required": ["issue"]}},
+        {"if": {"properties": {"windowStatus": {"const": "exact"}}}, "then": {"properties": {"target": {"$ref": "#/$defs/Time"}}}},
+        {"if": {"properties": {"onConflict": {"const": "prefer_bound"}}, "required": ["onConflict"]}, "then": {"required": ["preferBound"]}},
+        {
+          "if": {"properties": {"target": {"type": "null"}, "windowStatus": {"const": "stated"}}},
+          "then": {"anyOf": [{"properties": {"bounds": {"minItems": 1}}, "required": ["bounds"]}, {"required": ["ranges"]}]}
+        }
+      ]
+    },
+
+    "Repeat": {
+      "type": "object",
+      "properties": {
+        "basis": {"enum": ["fixed_grid", "previous_target", "previous_actual", "previous_end"]},
+        "step": {"$ref": "#/$defs/Span"},
+        "stages": {
+          "type": "array", "minItems": 1,
+          "description": "Frequency changes: monthly for 6 months, then every 3 months.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "fromIndex": {"type": "integer", "minimum": 1},
+              "after": {"$ref": "#/$defs/Span"},
+              "when": {"$ref": "#/$defs/Condition"},
+              "step": {"$ref": "#/$defs/Span"},
+              "count": {"type": ["integer", "null"], "minimum": 1}
+            },
+            "required": ["step"], "additionalProperties": false,
+            "oneOf": [{"required": ["fromIndex"]}, {"required": ["after"]}, {"required": ["when"]}]
+          }
+        },
+        "count": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}, {"$ref": "#/$defs/Pending"}]},
+        "until": {"$ref": "#/$defs/Condition"},
+        "stopAt": {"$ref": "#/$defs/Time"},
+        "maxSpan": {"$ref": "#/$defs/Span"},
+        "openEnded": {"type": "boolean"},
+        "showAhead": {"type": "integer", "minimum": 1},
+        "align": {"$ref": "#/$defs/Time", "description": "Applied to each grid point (candidate_time = the grid point): first Monday of the month, 15th of the month, next working day."},
+        "pattern": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 2, "description": "Templates used in rotation (A-B-A-C), by track or activity id."},
+        "overrides": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "occurrences": {"$ref": "#/$defs/OccurrenceSet"},
+              "step": {"$ref": "#/$defs/Span"},
+              "timing": {"$ref": "#/$defs/Timing"},
+              "template": {"$ref": "#/$defs/Id"},
+              "skip": {"type": "boolean"},
+              "source": {"$ref": "#/$defs/EvidenceIds"}
+            },
+            "required": ["occurrences"], "additionalProperties": false
+          }
+        },
+        "indexOrigin": {"enum": [0, 1]}
+      },
+      "required": ["basis", "step", "count", "openEnded", "indexOrigin"],
+      "additionalProperties": false
+    },
+    "SeriesOffset": {
+      "oneOf": [
+        {"$ref": "#/$defs/Span"},
+        {"type": "object", "properties": {"studyDay": {"type": "integer"}}, "required": ["studyDay"], "additionalProperties": false}
+      ]
+    },
+    "Schedule": {
+      "oneOf": [
+        {"type": "object", "properties": {"kind": {"const": "once"}, "timing": {"$ref": "#/$defs/Timing"}}, "required": ["kind", "timing"], "additionalProperties": false},
+        {
+          "type": "object",
+          "description": "A fixed list of offsets from one time: Day 1, 7, 14, 28 or predose, 0.5, 1, 2, 4 h after the end of infusion.",
+          "properties": {
+            "kind": {"const": "series"},
+            "from": {"$ref": "#/$defs/Time"},
+            "offsets": {"type": "array", "items": {"$ref": "#/$defs/SeriesOffset"}, "minItems": 1},
+            "labels": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "window": {"$ref": "#/$defs/Window"},
+            "windows": {"type": "array", "items": {"anyOf": [{"$ref": "#/$defs/Window"}, {"type": "null"}]}},
+            "windowStatus": {"enum": ["stated", "unstated", "exact", "pending"]},
+            "issue": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind", "from", "offsets", "windowStatus"], "additionalProperties": false
+        },
+        {"type": "object", "properties": {"kind": {"const": "repeat"}, "first": {"$ref": "#/$defs/Timing"}, "repeat": {"$ref": "#/$defs/Repeat"}}, "required": ["kind", "first", "repeat"], "additionalProperties": false},
+        {
+          "type": "object",
+          "description": "Only exists once a rule activates it; timing is measured from the trigger.",
+          "properties": {"kind": {"const": "triggered"}, "timing": {"$ref": "#/$defs/Timing"}, "repeat": {"$ref": "#/$defs/Repeat"}},
+          "required": ["kind", "timing"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "booked"}, "bounds": {"type": "array", "items": {"$ref": "#/$defs/Bound"}, "minItems": 1}, "bookingFact": {"$ref": "#/$defs/Id"}},
+          "required": ["kind", "bounds", "bookingFact"], "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+
+    "Track": {
+      "description": "A structure a participant moves through or runs in parallel: arm, cohort, period, phase, cycle, course, episode, stream, substudy, regimen or drug component. A repeating track (cycles, courses) has occurrences; its activities are timed from track_time.",
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["study", "arm", "cohort", "group", "period", "phase", "cycle", "course", "episode", "stream", "pathway", "substudy", "regimen", "component", "sequence", "follow_up"]},
+        "parent": {"$ref": "#/$defs/Id"},
+        "order": {"type": "integer", "minimum": 1},
+        "concurrency": {"enum": ["exclusive", "parallel"]},
+        "entry": {"$ref": "#/$defs/Condition"},
+        "start": {"$ref": "#/$defs/Timing"},
+        "exit": {"$ref": "#/$defs/Condition"},
+        "end": {"$ref": "#/$defs/Timing"},
+        "duration": {
+          "type": "object",
+          "properties": {"nominal": {"$ref": "#/$defs/Span"}, "min": {"$ref": "#/$defs/Span"}, "max": {"$ref": "#/$defs/Span"}},
+          "additionalProperties": false, "minProperties": 1
+        },
+        "repeat": {"$ref": "#/$defs/Repeat"},
+        "maxOccurrences": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}, {"$ref": "#/$defs/Pending"}]},
+        "numbering": {
+          "type": "object",
+          "properties": {"pattern": {"type": "string", "minLength": 1}, "startAt": {"type": "integer"}, "continuesFrom": {"$ref": "#/$defs/Id"}, "newIdentifier": {"type": "boolean"}},
+          "required": ["pattern"], "additionalProperties": false
+        },
+        "next": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"track": {"$ref": "#/$defs/Id"}, "when": {"$ref": "#/$defs/Condition"}, "mode": {"enum": ["sequential", "branch", "switch", "return"]}, "gap": {"$ref": "#/$defs/Span"}},
+            "required": ["track", "mode"], "additionalProperties": false
+          }
+        },
+        "sequences": {"type": "array", "items": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 2}, "minItems": 1, "description": "Crossover orders of child tracks: [[A,B],[B,A]]."},
+        "sequenceFact": {"$ref": "#/$defs/Id"},
+        "availability": {"$ref": "#/$defs/Condition"},
+        "numberingDays": {"$ref": "#/$defs/DayNumbering"},
+        "visibility": {"$ref": "#/$defs/Visibility"},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["label", "kind", "source"],
+      "additionalProperties": false
+    },
+
+    "Activity": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["visit", "procedure", "assessment", "administration", "sample", "contact", "observation", "diary", "dispensing", "obligation", "decision", "staff_task"]},
+        "code": {"type": "string", "minLength": 1},
+        "track": {"$ref": "#/$defs/Id"},
+        "parent": {"$ref": "#/$defs/Id"},
+        "occursIn": {"$ref": "#/$defs/OccurrenceSet"},
+        "subject": {"$ref": "#/$defs/Subject"},
+        "requirement": {
+          "type": "object",
+          "properties": {"level": {"enum": ["mandatory", "optional", "conditional", "if_indicated"]}, "decidedBy": {"type": "array", "items": {"$ref": "#/$defs/Role"}, "minItems": 1}},
+          "required": ["level"], "additionalProperties": false
+        },
+        "when": {"$ref": "#/$defs/Condition"},
+        "schedule": {"$ref": "#/$defs/Schedule"},
+        "duration": {"$ref": "#/$defs/Span"},
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"relation": {"enum": ["after", "before"]}, "activity": {"$ref": "#/$defs/Id"}, "select": {"$ref": "#/$defs/Selection"}, "minGap": {"$ref": "#/$defs/Span"}, "maxGap": {"$ref": "#/$defs/Span"}},
+            "required": ["relation", "activity", "select"], "additionalProperties": false
+          }
+        },
+        "modality": {"enum": ["site", "home", "phone", "video", "remote", "inpatient", "local_lab", "any"]},
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"modality": {"enum": ["site", "home", "phone", "video", "remote", "inpatient", "local_lab"]}, "when": {"$ref": "#/$defs/Condition"}, "authorizedBy": {"type": "array", "items": {"$ref": "#/$defs/Role"}}},
+            "required": ["modality"], "additionalProperties": false
+          }
+        },
+        "prep": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"kind": {"enum": ["fasting", "fed", "meal", "hydration", "premedication", "abstain", "rest", "other"]}, "span": {"$ref": "#/$defs/Span"}, "text": {"type": "string", "minLength": 1}},
+            "required": ["kind"], "additionalProperties": false
+          }
+        },
+        "dose": {
+          "type": "object",
+          "properties": {"dose": {"$ref": "#/$defs/Id"}, "component": {"$ref": "#/$defs/Id"}, "route": {"type": "string", "minLength": 1}, "rate": {"type": "string", "minLength": 1}},
+          "additionalProperties": false, "minProperties": 1
+        },
+        "validity": {
+          "type": "object",
+          "description": "A result from an earlier occurrence (or another activity) is accepted when taken within validFor before relativeTo.",
+          "properties": {"accepts": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1}, "validFor": {"$ref": "#/$defs/Span"}, "relativeTo": {"$ref": "#/$defs/Time"}},
+          "required": ["validFor", "relativeTo"], "additionalProperties": false
+        },
+        "combine": {
+          "type": "object",
+          "properties": {"with": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1}, "policy": {"enum": ["same_encounter_when_windows_overlap", "always_separate", "pending"]}},
+          "required": ["with", "policy"], "additionalProperties": false
+        },
+        "attempts": {
+          "type": "object",
+          "properties": {"max": {"type": ["integer", "null"], "minimum": 1}, "every": {"$ref": "#/$defs/Span"}, "onExhausted": {"$ref": "#/$defs/Id"}},
+          "required": ["max"], "additionalProperties": false
+        },
+        "completionFact": {"$ref": "#/$defs/Id"},
+        "visibility": {"$ref": "#/$defs/Visibility"},
+        "instructions": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["label", "kind", "schedule", "source"],
+      "additionalProperties": false
+    },
+
+    "Dose": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength": 1},
+        "component": {"$ref": "#/$defs/Id"},
+        "levels": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"$ref": "#/$defs/Id"},
+              "label": {"type": "string", "minLength": 1},
+              "amount": {"$ref": "#/$defs/Value"},
+              "basis": {"enum": ["flat", "per_kg", "per_m2", "table", "other"]}
+            },
+            "required": ["id", "label"], "additionalProperties": false
+          }
+        },
+        "order": {"enum": ["highest_first", "lowest_first"]},
+        "start": {"anyOf": [{"$ref": "#/$defs/Id"}, {"type": "null"}, {"$ref": "#/$defs/Pending"}]},
+        "belowLowest": {"enum": ["stop", "hold", "review", "pending"]},
+        "intraParticipantEscalation": {"enum": ["allowed", "prohibited", "not_applicable", "pending"]},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["label", "levels", "order", "start", "belowLowest", "source"],
+      "additionalProperties": false
+    },
+
+    "Fact": {
+      "description": "Anything recorded that the schedule reads: events, results, assignments, decisions, attributes, availability of results, and study, cohort or site facts.",
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength": 1},
+        "scope": {"enum": ["participant", "site", "cohort", "arm", "study"]},
+        "subject": {"$ref": "#/$defs/Subject"},
+        "valueType": {"enum": ["boolean", "choice", "number", "quantity", "date", "instant", "event", "text", "decision"]},
+        "choices": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true},
+        "unit": {"type": "string", "minLength": 1},
+        "fields": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/Id"},
+          "additionalProperties": {
+            "type": "object",
+            "properties": {"label": {"type": "string", "minLength": 1}, "valueType": {"enum": ["boolean", "choice", "number", "quantity", "date", "instant", "text"]}, "choices": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1}, "unit": {"type": "string", "minLength": 1}},
+            "required": ["valueType"], "additionalProperties": false
+          }
+        },
+        "occurrences": {"enum": ["single", "multiple"]},
+        "precision": {"enum": ["date", "minute", "second"]},
+        "capture": {"enum": ["staff", "participant", "device", "external", "derived"]},
+        "captureRoles": {"type": "array", "items": {"$ref": "#/$defs/Role"}, "minItems": 1, "uniqueItems": true},
+        "approvalRoles": {"type": "array", "items": {"$ref": "#/$defs/Role"}, "minItems": 1, "uniqueItems": true},
+        "derivedBy": {"$ref": "#/$defs/Id"},
+        "visibility": {"$ref": "#/$defs/Visibility"},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["label", "scope", "valueType", "capture", "visibility", "source"],
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"valueType": {"const": "choice"}}}, "then": {"required": ["choices"]}},
+        {"if": {"properties": {"valueType": {"const": "quantity"}}}, "then": {"required": ["unit"]}},
+        {"if": {"properties": {"capture": {"const": "staff"}}}, "then": {"required": ["captureRoles"]}},
+        {"if": {"properties": {"capture": {"const": "derived"}}}, "then": {"required": ["derivedBy"]}}
+      ]
+    },
+
+    "Trigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "fact_recorded"}, "fact": {"$ref": "#/$defs/Id"}, "basis": {"enum": ["occurred", "confirmed", "effective", "recorded", "awareness"]}, "qualifier": {"$ref": "#/$defs/Condition"}},
+          "required": ["kind", "fact", "basis"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "activity_status"},
+            "activity": {"$ref": "#/$defs/Id"},
+            "status": {"enum": ["planned", "booked", "completed", "partial", "missed", "cancelled", "not_done", "failed", "withheld", "not_given", "refused", "window_closed"]},
+            "occurrences": {"$ref": "#/$defs/OccurrenceSet"}
+          },
+          "required": ["kind", "activity", "status"], "additionalProperties": false
+        },
+        {"type": "object", "properties": {"kind": {"const": "time_reached"}, "at": {"$ref": "#/$defs/Time"}}, "required": ["kind", "at"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "condition_became_true"}, "condition": {"$ref": "#/$defs/Condition"}, "asOf": {"$ref": "#/$defs/Time"}}, "required": ["kind", "condition", "asOf"], "additionalProperties": false},
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "track_event"}, "track": {"$ref": "#/$defs/Id"}, "event": {"enum": ["entered", "exited", "occurrence_started", "occurrence_ended"]}},
+          "required": ["kind", "track", "event"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Whichever of these triggers happens first (progression, unacceptable toxicity or 24 months).",
+          "properties": {"kind": {"const": "first_of"}, "triggers": {"type": "array", "items": {"$ref": "#/$defs/Trigger"}, "minItems": 2}},
+          "required": ["kind", "triggers"], "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "EffectTarget": {
+      "type": "object",
+      "properties": {
+        "activity": {"$ref": "#/$defs/Id"},
+        "track": {"$ref": "#/$defs/Id"},
+        "dose": {"$ref": "#/$defs/Id"},
+        "occurrences": {"$ref": "#/$defs/OccurrenceSet"},
+        "components": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true}
+      },
+      "required": ["occurrences"],
+      "additionalProperties": false,
+      "oneOf": [{"required": ["activity"]}, {"required": ["track"]}, {"required": ["dose"]}]
+    },
+    "Action": {
+      "oneOf": [
+        {"type": "object", "properties": {"kind": {"const": "activate"}, "target": {"$ref": "#/$defs/EffectTarget"}}, "required": ["kind", "target"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "cancel"}, "target": {"$ref": "#/$defs/EffectTarget"}, "reason": {"type": "string", "minLength": 1}}, "required": ["kind", "target", "reason"], "additionalProperties": false},
+        {"type": "object", "properties": {"kind": {"const": "change_timing"}, "target": {"$ref": "#/$defs/EffectTarget"}, "timing": {"$ref": "#/$defs/Timing"}}, "required": ["kind", "target", "timing"], "additionalProperties": false},
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "change_interval"}, "target": {"$ref": "#/$defs/EffectTarget"}, "step": {"$ref": "#/$defs/Span"}, "from": {"$ref": "#/$defs/Time"}},
+          "required": ["kind", "target", "step", "from"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Hold the target. onResume says what happens to the held time: shift later, skip what was missed, keep dates, restart the occurrence from its first day, continue its remaining days, or move to the next occurrence.",
+          "properties": {
+            "kind": {"const": "pause"},
+            "target": {"$ref": "#/$defs/EffectTarget"},
+            "resumeAt": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+            "resumeWhen": {"$ref": "#/$defs/Condition"},
+            "onResume": {"enum": ["shift", "skip", "unchanged", "restart_occurrence", "continue_remaining", "next_occurrence", "pending"]}
+          },
+          "required": ["kind", "target", "resumeAt", "onResume"], "additionalProperties": false
+        },
+        {"type": "object", "properties": {"kind": {"const": "resume"}, "target": {"$ref": "#/$defs/EffectTarget"}}, "required": ["kind", "target"], "additionalProperties": false},
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "track_transition"},
+            "track": {"$ref": "#/$defs/Id"},
+            "change": {"enum": ["enter", "exit", "switch", "open", "close", "reopen"]},
+            "from": {"$ref": "#/$defs/Id"},
+            "episode": {"enum": ["current", "new"]}
+          },
+          "required": ["kind", "track", "change", "episode"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Set, replace or restore a schedule anchor (restart the cycle count from the actual restart date; keep the randomization anchor for imaging).",
+          "properties": {"kind": {"const": "set_anchor"}, "anchor": {"$ref": "#/$defs/Id"}, "time": {"$ref": "#/$defs/Time"}, "mode": {"enum": ["set", "replace", "restore_original"]}},
+          "required": ["kind", "anchor", "mode"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "substitute"},
+            "target": {"$ref": "#/$defs/EffectTarget"},
+            "withActivity": {"$ref": "#/$defs/Id"},
+            "withModality": {"enum": ["site", "home", "phone", "video", "remote", "inpatient", "local_lab"]}
+          },
+          "required": ["kind", "target"], "additionalProperties": false,
+          "oneOf": [{"required": ["withActivity"]}, {"required": ["withModality"]}]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "request_input"}, "fact": {"$ref": "#/$defs/Id"}, "roles": {"type": "array", "items": {"$ref": "#/$defs/Role"}, "minItems": 1}, "deadline": {"$ref": "#/$defs/Span"}},
+          "required": ["kind", "fact"], "additionalProperties": false
+        },
+        {"type": "object", "properties": {"kind": {"const": "set_fact"}, "fact": {"$ref": "#/$defs/Id"}, "value": {"$ref": "#/$defs/Value"}}, "required": ["kind", "fact", "value"], "additionalProperties": false},
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "dose_plan"},
+            "target": {"$ref": "#/$defs/EffectTarget"},
+            "change": {"enum": ["step_down", "step_up", "set", "percent", "hold", "omit", "discontinue", "recalculate"]},
+            "steps": {"type": "integer", "minimum": 1},
+            "value": {"$ref": "#/$defs/Value"}
+          },
+          "required": ["kind", "target", "change"], "additionalProperties": false,
+          "allOf": [{"if": {"properties": {"change": {"enum": ["set", "percent"]}}}, "then": {"required": ["value"]}}]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "combine_appointments"},
+            "first": {"$ref": "#/$defs/EffectTarget"},
+            "second": {"$ref": "#/$defs/EffectTarget"},
+            "when": {"$ref": "#/$defs/Condition"},
+            "keepTimeFrom": {"enum": ["first", "second"]}
+          },
+          "required": ["kind", "first", "second", "when", "keepTimeFrom"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "End the participant's schedule; activities in keep still happen (follow-up call after withdrawal).",
+          "properties": {
+            "kind": {"const": "end_participation"},
+            "reason": {"enum": ["completed", "withdrawn", "early_termination", "lost_to_follow_up", "death", "screen_failure", "sponsor_decision", "regulatory_decision", "other"]},
+            "keep": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "uniqueItems": true}
+          },
+          "required": ["kind", "reason"], "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "Rule": {
+      "description": "When the trigger happens and the condition holds, apply the actions. Everything a rule does not target keeps its schedule.",
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength": 1},
+        "trigger": {"$ref": "#/$defs/Trigger"},
+        "condition": {"$ref": "#/$defs/Condition"},
+        "scope": {"enum": ["participant", "site", "cohort", "arm", "study"]},
+        "appliesWhen": {"$ref": "#/$defs/Condition"},
+        "appliesTo": {"enum": ["all_participants", "existing_participants", "new_participants", "triggering_participant"]},
+        "actions": {"type": "array", "items": {"$ref": "#/$defs/Action"}, "minItems": 1},
+        "once": {"enum": ["every_time", "per_episode", "per_participant", "per_scope"]},
+        "maxApplications": {"type": ["integer", "null"], "minimum": 1},
+        "authorization": {
+          "type": "object",
+          "properties": {"roles": {"type": "array", "items": {"$ref": "#/$defs/Role"}, "minItems": 1}, "all": {"type": "boolean"}, "decisionFact": {"$ref": "#/$defs/Id"}},
+          "required": ["roles", "all"], "additionalProperties": false
+        },
+        "effective": {"$ref": "#/$defs/Time"},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["label", "trigger", "scope", "actions", "once", "source"],
+      "additionalProperties": false,
+      "allOf": [{"if": {"properties": {"scope": {"enum": ["site", "cohort", "arm", "study"]}}}, "then": {"required": ["appliesTo"]}}]
+    },
+    "Precedence": {
+      "type": "object",
+      "description": "Order between two rules or bounds that can affect the same occurrence. mode pending records that the protocol leaves the order open (table and footnote differ).",
+      "properties": {
+        "higher": {"$ref": "#/$defs/Id"},
+        "lower": {"$ref": "#/$defs/Id"},
+        "mode": {"enum": ["apply_first", "wins_on_overlap", "specific_over_general", "pending"]},
+        "issue": {"$ref": "#/$defs/Id"},
+        "source": {"$ref": "#/$defs/EvidenceIds"}
+      },
+      "required": ["higher", "lower", "mode", "source"],
+      "additionalProperties": false,
+      "allOf": [{"if": {"properties": {"mode": {"const": "pending"}}}, "then": {"required": ["issue"]}}]
+    },
+    "Calculation": {
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "A protocol-specific calculation in the calc v1 expression language, checked by its own tests and reviewed before use.",
+          "properties": {
+            "kind": {"const": "calc_v1"},
+            "program": {"type": "object"},
+            "tests": {"type": "array", "items": {"type": "object"}, "minItems": 1},
+            "reads": {"type": "array", "items": {"$ref": "#/$defs/Id"}},
+            "output": {"enum": ["occurrences", "date", "value", "condition"]},
+            "source": {"$ref": "#/$defs/EvidenceIds"}
+          },
+          "required": ["kind", "program", "tests", "output", "source"], "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "Decided by a system outside the schedule (randomization service, model-based dose finding). The schedule reads the recorded outcome facts.",
+          "properties": {
+            "kind": {"const": "external"},
+            "system": {"type": "string", "minLength": 1},
+            "decides": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1},
+            "inputs": {"type": "array", "items": {"$ref": "#/$defs/Id"}},
+            "description": {"type": "string", "minLength": 1},
+            "source": {"$ref": "#/$defs/EvidenceIds"}
+          },
+          "required": ["kind", "system", "decides", "description", "source"], "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "OpenItem": {
+      "type": "object",
+      "properties": {
+        "reason": {"enum": ["ambiguous", "missing_protocol_detail", "evidence_conflict", "unreadable", "unimplemented_operation", "missing_reference", "unsupported", "external_dependency", "unstated_policy"]},
+        "description": {"type": "string", "minLength": 1},
+        "affects": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {"collection": {"enum": ["protocol", "evidence", "coverage", "facts", "anchors", "tracks", "activities", "doses", "rules", "precedence", "calculations", "calendars", "conventions"]}, "id": {"$ref": "#/$defs/Id"}},
+            "required": ["collection", "id"], "additionalProperties": false
+          }
+        },
+        "source": {"$ref": "#/$defs/EvidenceIds"},
+        "blocking": {"type": "boolean"}
+      },
+      "required": ["reason", "description", "affects", "blocking"],
+      "additionalProperties": false
+    }
+  }
+}

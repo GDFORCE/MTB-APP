@@ -1,0 +1,25 @@
+{
+  "schemaVersion": "3.0",
+  "definition": {"protocolIdentifier": "SYN-ONC-301", "revision": 1, "contentSha256": "6f1ed002ab5595859014ebf0951522d9f3fbd3a8ae2a0f4ac2f3e4b7b9c4e1a0"},
+  "participant": {"id": "P-0007", "site": "site-12", "timezone": "Europe/Berlin", "identifiers": [{"kind": "screening", "value": "SCR1-0007", "episode": 1}, {"kind": "randomization", "value": "R-1044"}]},
+  "facts": [
+    {"recordId": "f-1", "fact": "consent", "state": "known", "occurred": {"date": "2028-01-20", "precision": "date", "estimated": false}, "recordedAt": "2028-01-20T10:00:00Z", "recordedBy": "crc-17", "role": "crc", "origin": "manual"},
+    {"recordId": "f-2", "fact": "arm_assignment", "state": "known", "value": "A", "effective": {"date": "2028-02-03", "precision": "date", "estimated": false}, "recordedAt": "2028-02-03T09:12:00Z", "recordedBy": "irt", "origin": "external"},
+    {"recordId": "f-3", "fact": "ae", "index": 1, "state": "known", "fields": {"term": "neutropenia", "grade": 3, "causality": "related"}, "occurred": {"date": "2028-03-01", "precision": "date", "estimated": false}, "recordedAt": "2028-03-02T08:30:00Z", "recordedBy": "pi-3", "role": "pi", "origin": "manual"},
+    {"recordId": "f-4", "fact": "ae", "index": 1, "state": "known", "fields": {"term": "neutropenia", "grade": 3, "causality": "related"}, "occurred": {"date": "2028-02-28", "precision": "date", "estimated": false}, "recordedAt": "2028-03-03T11:00:00Z", "recordedBy": "pi-3", "role": "pi", "origin": "manual", "supersedes": "f-3", "reason": "Onset date corrected from the lab report"},
+    {"recordId": "f-5", "fact": "anc", "index": 4, "state": "pending", "recordedAt": "2028-03-08T09:00:00Z", "recordedBy": "crc-17", "origin": "manual"}
+  ],
+  "occurrences": [
+    {"recordId": "o-1", "activity": "dose", "index": 1, "episode": 1, "status": "completed", "actualStart": {"instant": "2028-02-07T09:05:00+01:00", "precision": "minute", "estimated": false}, "actualEnd": {"instant": "2028-02-07T10:35:00+01:00", "precision": "minute", "estimated": false}, "doseLevel": "level_0", "recordedAt": "2028-02-07T10:40:00Z", "recordedBy": "nurse-5", "origin": "manual"},
+    {"recordId": "o-2", "activity": "pk_sample", "index": 1, "episode": 1, "status": "completed", "actualStart": {"instant": "2028-02-07T11:37:00+01:00", "precision": "minute", "estimated": false}, "recordedAt": "2028-02-07T11:40:00Z", "recordedBy": "nurse-5", "origin": "manual"},
+    {"recordId": "o-3", "activity": "dose", "index": 2, "episode": 1, "status": "booked", "booked": {"date": "2028-02-29", "precision": "date", "estimated": false}, "recordedAt": "2028-02-10T08:00:00Z", "recordedBy": "crc-17", "origin": "manual"},
+    {"recordId": "o-4", "activity": "dose", "index": 2, "episode": 1, "status": "withheld", "recordedAt": "2028-02-29T09:00:00Z", "recordedBy": "pi-3", "origin": "manual", "supersedes": "o-3", "reason": "Held for grade 3 neutropenia"}
+  ],
+  "tracks": [
+    {"recordId": "t-1", "track": "screening", "episode": 1, "identifier": "SCR1-0007", "entered": {"date": "2028-01-20", "precision": "date", "estimated": false}, "exited": {"date": "2028-02-03", "precision": "date", "estimated": false}, "recordedAt": "2028-02-03T09:15:00Z", "recordedBy": "engine", "origin": "engine"},
+    {"recordId": "t-2", "track": "arm_a", "episode": 1, "entered": {"date": "2028-02-03", "precision": "date", "estimated": false}, "recordedAt": "2028-02-03T09:15:00Z", "recordedBy": "engine", "origin": "engine"}
+  ],
+  "anchors": [],
+  "contacts": [],
+  "deviations": []
+}

@@ -1,0 +1,7864 @@
+{
+ "description": "Catalogue entries written in kit-protocol-schedule-v3. Each fragment is validated against the named $def by backend/scripts/kit_catalogue_schema_v3.py. Ids such as 'site' (calendar), 'src' (evidence) and the fact, activity and track names stand for entries a full document would define.",
+ "fragments": [
+  {
+   "ids": [
+    "G1.11.02"
+   ],
+   "example": "Day 14 -2/+5 days",
+   "def": "Activity",
+   "value": {
+    "label": "Day 14 visit",
+    "kind": "visit",
+    "track": "treatment",
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "day1"
+       },
+       "day": 14
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 2,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 5,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G1.13.01"
+   ],
+   "example": "Day 14 -3/+0 (early only)",
+   "def": "Window",
+   "value": {
+    "early": {
+     "kind": "calendar",
+     "amount": 3,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "late": {
+     "kind": "calendar",
+     "amount": 0,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "inclusive": true
+   }
+  },
+  {
+   "ids": [
+    "G1.01.02"
+   ],
+   "example": "Day 1, 7, 14, 28",
+   "def": "Schedule",
+   "value": {
+    "kind": "series",
+    "from": {
+     "kind": "anchor",
+     "anchor": "day1"
+    },
+    "offsets": [
+     {
+      "studyDay": 1
+     },
+     {
+      "studyDay": 7
+     },
+     {
+      "studyDay": 14
+     },
+     {
+      "studyDay": 28
+     }
+    ],
+    "windowStatus": "unstated"
+   }
+  },
+  {
+   "ids": [
+    "G1.03.08"
+   ],
+   "example": "15 January -> 15 February (calendar months)",
+   "def": "Schedule",
+   "value": {
+    "kind": "repeat",
+    "first": {
+     "target": {
+      "kind": "anchor",
+      "anchor": "enrolment"
+     },
+     "windowStatus": "unstated"
+    },
+    "repeat": {
+     "basis": "fixed_grid",
+     "step": {
+      "kind": "calendar",
+      "amount": 1,
+      "unit": "month",
+      "calendar": "site",
+      "missingDay": "clamp"
+     },
+     "count": null,
+     "openEnded": true,
+     "showAhead": 6,
+     "indexOrigin": 1
+    }
+   }
+  },
+  {
+   "ids": [
+    "G1.15.13"
+   ],
+   "example": "First Monday of every month",
+   "def": "Schedule",
+   "value": {
+    "kind": "repeat",
+    "first": {
+     "target": {
+      "kind": "weekday_in_month",
+      "month": {
+       "kind": "anchor",
+       "anchor": "enrolment"
+      },
+      "weekday": "mon",
+      "ordinal": 1,
+      "calendar": "site"
+     },
+     "windowStatus": "exact"
+    },
+    "repeat": {
+     "basis": "fixed_grid",
+     "step": {
+      "kind": "calendar",
+      "amount": 1,
+      "unit": "month",
+      "calendar": "site",
+      "missingDay": "clamp"
+     },
+     "count": null,
+     "openEnded": true,
+     "showAhead": 6,
+     "align": {
+      "kind": "weekday_in_month",
+      "month": {
+       "kind": "candidate_time",
+       "basis": "target"
+      },
+      "weekday": "mon",
+      "ordinal": 1,
+      "calendar": "site"
+     },
+     "indexOrigin": 1
+    }
+   }
+  },
+  {
+   "ids": [
+    "G1.15.09",
+    "G1.15.23"
+   ],
+   "example": "15 January each year (a 29 February date would set missingDay)",
+   "def": "Schedule",
+   "value": {
+    "kind": "repeat",
+    "first": {
+     "target": {
+      "kind": "calendar_date",
+      "month": 1,
+      "day": 15,
+      "from": {
+       "kind": "anchor",
+       "anchor": "enrolment"
+      },
+      "direction": "on_or_after",
+      "missingDay": "review",
+      "calendar": "site"
+     },
+     "windowStatus": "unstated"
+    },
+    "repeat": {
+     "basis": "fixed_grid",
+     "step": {
+      "kind": "calendar",
+      "amount": 1,
+      "unit": "year",
+      "calendar": "site",
+      "missingDay": "review"
+     },
+     "count": null,
+     "openEnded": true,
+     "indexOrigin": 1
+    }
+   }
+  },
+  {
+   "ids": [
+    "G1.15.24"
+   ],
+   "example": "All active participants assessed on 31 December",
+   "def": "Activity",
+   "value": {
+    "label": "Study-wide year-end assessment",
+    "kind": "visit",
+    "when": {
+     "kind": "track_state",
+     "track": "on_study",
+     "state": "active",
+     "at": {
+      "kind": "candidate_time",
+      "basis": "target"
+     }
+    },
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "date",
+       "value": "2028-12-31"
+      },
+      "windowStatus": "exact"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G1.15.22",
+    "G7.32.45",
+    "G7.32.47",
+    "G7.32.48"
+   ],
+   "example": "Next working day; no dosing during an excluded interval; before 10 AM",
+   "def": "Timing",
+   "value": {
+    "target": {
+     "kind": "study_day",
+     "from": {
+      "kind": "anchor",
+      "anchor": "day1"
+     },
+     "day": 29
+    },
+    "window": {
+     "early": {
+      "kind": "calendar",
+      "amount": 0,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "late": {
+      "kind": "calendar",
+      "amount": 3,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "inclusive": true
+    },
+    "exclude": [
+     {
+      "from": {
+       "kind": "date",
+       "value": "2028-03-01"
+      },
+      "to": {
+       "kind": "date",
+       "value": "2028-03-07"
+      },
+      "inclusive": true,
+      "label": "Site closure"
+     }
+    ],
+    "days": {
+     "workingDaysOnly": true,
+     "calendar": "site",
+     "adjust": "next"
+    },
+    "clock": {
+     "latest": "10:00",
+     "calendar": "site"
+    },
+    "windowStatus": "stated",
+    "onConflict": "flag"
+   }
+  },
+  {
+   "ids": [
+    "G7.32.44"
+   ],
+   "example": "Jan 1-3 OR Jan 8-10",
+   "def": "Timing",
+   "value": {
+    "target": null,
+    "ranges": [
+     {
+      "from": {
+       "kind": "date",
+       "value": "2028-01-01"
+      },
+      "to": {
+       "kind": "date",
+       "value": "2028-01-03"
+      },
+      "inclusive": true
+     },
+     {
+      "from": {
+       "kind": "date",
+       "value": "2028-01-08"
+      },
+      "to": {
+       "kind": "date",
+       "value": "2028-01-10"
+      },
+      "inclusive": true
+     }
+    ],
+    "windowStatus": "stated"
+   }
+  },
+  {
+   "ids": [
+    "G6.22.45"
+   ],
+   "example": "Any day from Day 3 to Day 7 after the event (no nominal target)",
+   "def": "Activity",
+   "value": {
+    "label": "Post-event check",
+    "kind": "visit",
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": null,
+      "bounds": [
+       {
+        "side": "earliest",
+        "at": {
+         "kind": "shift",
+         "from": {
+          "kind": "trigger_time",
+          "basis": "effective"
+         },
+         "by": {
+          "kind": "calendar",
+          "amount": 3,
+          "unit": "day",
+          "calendar": "site"
+         }
+        },
+        "inclusive": true
+       },
+       {
+        "side": "latest",
+        "at": {
+         "kind": "shift",
+         "from": {
+          "kind": "trigger_time",
+          "basis": "effective"
+         },
+         "by": {
+          "kind": "calendar",
+          "amount": 7,
+          "unit": "day",
+          "calendar": "site"
+         }
+        },
+        "inclusive": true
+       }
+      ],
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.22.43"
+   ],
+   "example": "More than 24 hours after the event (exclusive)",
+   "def": "Bound",
+   "value": {
+    "side": "earliest",
+    "at": {
+     "kind": "shift",
+     "from": {
+      "kind": "fact_time",
+      "fact": "event",
+      "select": "triggering",
+      "field": "occurred"
+     },
+     "by": {
+      "kind": "elapsed",
+      "amount": 24,
+      "unit": "hour"
+     }
+    },
+    "inclusive": false
+   }
+  },
+  {
+   "ids": [
+    "G2.07.05",
+    "G2.16.02"
+   ],
+   "example": "C1 35 days, later cycles 28 days; next cycle from actual start",
+   "def": "Track",
+   "value": {
+    "label": "Treatment cycle",
+    "kind": "cycle",
+    "parent": "treatment",
+    "repeat": {
+     "basis": "previous_actual",
+     "step": {
+      "kind": "calendar",
+      "amount": 28,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "count": 6,
+     "openEnded": false,
+     "overrides": [
+      {
+       "occurrences": "first",
+       "step": {
+        "kind": "calendar",
+        "amount": 35,
+        "unit": "day",
+        "calendar": "site"
+       }
+      }
+     ],
+     "indexOrigin": 1
+    },
+    "numbering": {
+     "pattern": "C{n}",
+     "startAt": 1
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.09.01"
+   ],
+   "example": "A-B-A-B alternating cycle templates",
+   "def": "Track",
+   "value": {
+    "label": "Alternating cycles",
+    "kind": "cycle",
+    "repeat": {
+     "basis": "previous_actual",
+     "step": {
+      "kind": "calendar",
+      "amount": 21,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "count": null,
+     "openEnded": true,
+     "showAhead": 4,
+     "pattern": [
+      "template_a",
+      "template_b"
+     ],
+     "indexOrigin": 1
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.10.22"
+   ],
+   "example": "Daily dosing D1-21 of a 28-day cycle",
+   "def": "Activity",
+   "value": {
+    "label": "Daily oral dose",
+    "kind": "administration",
+    "track": "cycle",
+    "schedule": {
+     "kind": "repeat",
+     "first": {
+      "target": {
+       "kind": "track_time",
+       "track": "cycle",
+       "select": "current",
+       "edge": "start",
+       "basis": "actual"
+      },
+      "windowStatus": "exact"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 1,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "count": 21,
+      "openEnded": false,
+      "indexOrigin": 1
+     }
+    },
+    "dose": {
+     "dose": "drug_a_levels",
+     "component": "drug_a",
+     "route": "oral"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.06.12"
+   ],
+   "example": "Every fourth cycle",
+   "def": "Activity",
+   "value": {
+    "label": "Echocardiogram",
+    "kind": "assessment",
+    "track": "cycle",
+    "occursIn": {
+     "everyNth": 4,
+     "startingAt": 4
+    },
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "track_time",
+       "track": "cycle",
+       "select": "current",
+       "edge": "start",
+       "basis": "actual"
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 3,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 0,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.06.14"
+   ],
+   "example": "ECG every cycle through Cycle 6",
+   "def": "OccurrenceSet",
+   "value": {
+    "from": 1,
+    "to": 6
+   }
+  },
+  {
+   "ids": [
+    "G2.11.18"
+   ],
+   "example": "First six visits weekly; later monthly",
+   "def": "Repeat",
+   "value": {
+    "basis": "fixed_grid",
+    "step": {
+     "kind": "calendar",
+     "amount": 7,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "stages": [
+     {
+      "fromIndex": 7,
+      "step": {
+       "kind": "calendar",
+       "amount": 1,
+       "unit": "month",
+       "calendar": "site",
+       "missingDay": "clamp"
+      }
+     }
+    ],
+    "count": null,
+    "openEnded": true,
+    "showAhead": 6,
+    "indexOrigin": 1
+   }
+  },
+  {
+   "ids": [
+    "G2.14.20",
+    "G2.14.03"
+   ],
+   "example": "Until discontinuation or 1 year",
+   "def": "Repeat",
+   "value": {
+    "basis": "fixed_grid",
+    "step": {
+     "kind": "calendar",
+     "amount": 21,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": null,
+    "until": {
+     "kind": "event_presence",
+     "fact": "treatment_discontinuation",
+     "expects": "present",
+     "from": {
+      "kind": "anchor",
+      "anchor": "day1"
+     },
+     "through": {
+      "kind": "candidate_time",
+      "basis": "target"
+     }
+    },
+    "maxSpan": {
+     "kind": "calendar",
+     "amount": 1,
+     "unit": "year",
+     "calendar": "site",
+     "missingDay": "clamp"
+    },
+    "openEnded": false,
+    "indexOrigin": 1
+   }
+  },
+  {
+   "ids": [
+    "G5.12.32"
+   ],
+   "example": "W4 missed; W8 unchanged (grid kept)",
+   "def": "Repeat",
+   "value": {
+    "basis": "fixed_grid",
+    "step": {
+     "kind": "calendar",
+     "amount": 4,
+     "unit": "week",
+     "calendar": "site"
+    },
+    "count": 6,
+    "openEnded": false,
+    "indexOrigin": 1
+   }
+  },
+  {
+   "ids": [
+    "G5.12.33"
+   ],
+   "example": "Next visit +14 days from the actual visit",
+   "def": "Repeat",
+   "value": {
+    "basis": "previous_actual",
+    "step": {
+     "kind": "calendar",
+     "amount": 14,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": null,
+    "openEnded": true,
+    "showAhead": 3,
+    "indexOrigin": 1
+   }
+  },
+  {
+   "ids": [
+    "G2.19.35",
+    "G2.19.34",
+    "G2.19.36"
+   ],
+   "example": "Resume remaining C3 days after recovery (restart_occurrence repeats C3 from Day 1; next_occurrence starts C4)",
+   "def": "Action",
+   "value": {
+    "kind": "pause",
+    "target": {
+     "track": "cycle",
+     "occurrences": "current"
+    },
+    "resumeAt": null,
+    "resumeWhen": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "ae",
+      "select": "last",
+      "field": "grade"
+     },
+     "op": "lte",
+     "right": {
+      "kind": "literal",
+      "value": 1
+     }
+    },
+    "onResume": "continue_remaining"
+   }
+  },
+  {
+   "ids": [
+    "G3.04.02",
+    "G3.04.17"
+   ],
+   "example": "AB/BA or TRTR/RTRT sequences",
+   "def": "Track",
+   "value": {
+    "label": "Crossover sequence",
+    "kind": "sequence",
+    "sequences": [
+     [
+      "period_t",
+      "period_r",
+      "period_t2",
+      "period_r2"
+     ],
+     [
+      "period_r",
+      "period_t",
+      "period_r2",
+      "period_t2"
+     ]
+    ],
+    "sequenceFact": "sequence_assignment",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.04.23",
+    "G3.08.01"
+   ],
+   "example": "Washout at least 14 days / 7-14 days",
+   "def": "Track",
+   "value": {
+    "label": "Washout",
+    "kind": "period",
+    "parent": "crossover",
+    "duration": {
+     "min": {
+      "kind": "calendar",
+      "amount": 7,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "max": {
+      "kind": "calendar",
+      "amount": 14,
+      "unit": "day",
+      "calendar": "site"
+     }
+    },
+    "next": [
+     {
+      "track": "period_2",
+      "mode": "sequential"
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.10.06"
+   ],
+   "example": "Proceed after required ANC and platelet recovery",
+   "def": "Track",
+   "value": {
+    "label": "Recovery washout",
+    "kind": "period",
+    "exit": {
+     "kind": "all",
+     "conditions": [
+      {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "anc",
+        "select": "last"
+       },
+       "op": "gte",
+       "right": {
+        "kind": "literal",
+        "value": 1.5,
+        "unit": "10^9/L"
+       }
+      },
+      {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "platelets",
+        "select": "last"
+       },
+       "op": "gte",
+       "right": {
+        "kind": "literal",
+        "value": 100,
+        "unit": "10^9/L"
+       }
+      }
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.24.02",
+    "G3.24.34"
+   ],
+   "example": "Maximum three total screening attempts; new screening ID per attempt",
+   "def": "Track",
+   "value": {
+    "label": "Screening attempt",
+    "kind": "episode",
+    "maxOccurrences": 3,
+    "numbering": {
+     "pattern": "S{n:03}",
+     "startAt": 1,
+     "newIdentifier": true
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.14.34"
+   ],
+   "example": "A -> B only (no switch back)",
+   "def": "Track",
+   "value": {
+    "label": "Arm A",
+    "kind": "arm",
+    "entry": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "arm_assignment",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": "A"
+     }
+    },
+    "next": [
+     {
+      "track": "arm_b",
+      "mode": "switch",
+      "when": {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "switch_decision",
+        "select": "last"
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": "switch"
+       }
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.22.39",
+    "G4.22.41"
+   ],
+   "example": "Version 3 adds Arm D, for new participants only",
+   "def": "Rule",
+   "value": {
+    "label": "Version 3 opens Arm D",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "protocol_version",
+     "basis": "effective",
+     "qualifier": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "protocol_version",
+       "select": "last"
+      },
+      "op": "gte",
+      "right": {
+       "kind": "literal",
+       "value": 3
+      }
+     }
+    },
+    "scope": "study",
+    "appliesTo": "new_participants",
+    "actions": [
+     {
+      "kind": "track_transition",
+      "track": "arm_d",
+      "change": "open",
+      "episode": "current"
+     }
+    ],
+    "once": "per_scope",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.05.03",
+    "G5.05.08"
+   ],
+   "example": "Grade 3 toxicity: hold dosing until grade <= 1",
+   "def": "Rule",
+   "value": {
+    "label": "Hold for grade 3 toxicity",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "ae",
+     "basis": "occurred",
+     "qualifier": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "ae",
+       "select": "triggering",
+       "field": "grade"
+      },
+      "op": "gte",
+      "right": {
+       "kind": "literal",
+       "value": 3
+      }
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "pause",
+      "target": {
+       "activity": "dose",
+       "occurrences": "all_future"
+      },
+      "resumeAt": null,
+      "resumeWhen": {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "ae",
+        "select": "triggering",
+        "field": "grade"
+       },
+       "op": "lte",
+       "right": {
+        "kind": "literal",
+        "value": 1
+       }
+      },
+      "onResume": "shift"
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.05.65"
+   ],
+   "example": "Maximum fourteen-day hold, then discontinue",
+   "def": "Rule",
+   "value": {
+    "label": "Hold longer than 14 days",
+    "trigger": {
+     "kind": "time_reached",
+     "at": {
+      "kind": "shift",
+      "from": {
+       "kind": "fact_time",
+       "fact": "ae",
+       "select": "last",
+       "field": "occurred"
+      },
+      "by": {
+       "kind": "calendar",
+       "amount": 14,
+       "unit": "day",
+       "calendar": "site"
+      }
+     }
+    },
+    "condition": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "ae",
+      "select": "last",
+      "field": "grade"
+     },
+     "op": "gt",
+     "right": {
+      "kind": "literal",
+      "value": 1
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "dose_plan",
+      "target": {
+       "dose": "drug_a_levels",
+       "occurrences": "all_future"
+      },
+      "change": "discontinue"
+     },
+     {
+      "kind": "track_transition",
+      "track": "follow_up",
+      "change": "enter",
+      "episode": "current"
+     }
+    ],
+    "once": "per_episode",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.12.50",
+    "G5.12.03"
+   ],
+   "example": "Two consecutive missed visits -> PI review",
+   "def": "Rule",
+   "value": {
+    "label": "Two consecutive missed visits",
+    "trigger": {
+     "kind": "activity_status",
+     "activity": "visit",
+     "status": "missed"
+    },
+    "condition": {
+     "kind": "compare",
+     "left": {
+      "kind": "metric",
+      "op": "consecutive",
+      "series": {
+       "kind": "occurrences",
+       "activity": "visit",
+       "episode": "current",
+       "where": {
+        "kind": "candidate_status",
+        "status": "missed"
+       }
+      },
+      "orderBy": "occurrence_index"
+     },
+     "op": "gte",
+     "right": {
+      "kind": "literal",
+      "value": 2
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "request_input",
+      "fact": "continue_participation",
+      "roles": [
+       "pi"
+      ],
+      "deadline": {
+       "kind": "calendar",
+       "amount": 7,
+       "unit": "day",
+       "calendar": "site"
+      }
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.12.51"
+   ],
+   "example": "Three misses during the study",
+   "def": "Condition",
+   "value": {
+    "kind": "compare",
+    "left": {
+     "kind": "metric",
+     "op": "count",
+     "series": {
+      "kind": "occurrences",
+      "activity": "visit",
+      "episode": "all",
+      "where": {
+       "kind": "candidate_status",
+       "status": "missed"
+      }
+     },
+     "orderBy": "occurrence_index"
+    },
+    "op": "gte",
+    "right": {
+     "kind": "literal",
+     "value": 3
+    }
+   }
+  },
+  {
+   "ids": [
+    "G5.12.25"
+   ],
+   "example": "Missed visit replaced by a telephone assessment",
+   "def": "Rule",
+   "value": {
+    "label": "Phone assessment when a visit window closes",
+    "trigger": {
+     "kind": "activity_status",
+     "activity": "visit",
+     "status": "window_closed"
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "substitute",
+      "target": {
+       "activity": "visit",
+       "occurrences": "triggering"
+      },
+      "withModality": "phone"
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.12.45"
+   ],
+   "example": "Maximum three contact attempts, weekly",
+   "def": "Activity",
+   "value": {
+    "label": "Missed-visit contact",
+    "kind": "contact",
+    "modality": "phone",
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": {
+       "kind": "trigger_time",
+       "basis": "effective"
+      },
+      "windowStatus": "unstated"
+     }
+    },
+    "attempts": {
+     "max": 3,
+     "every": {
+      "kind": "calendar",
+      "amount": 7,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "onExhausted": "ltfu_review"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.29.07"
+   ],
+   "example": "Any two of five findings",
+   "def": "Condition",
+   "value": {
+    "kind": "at_least",
+    "min": 2,
+    "conditions": [
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "fever",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "rash",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "alt",
+       "select": "last"
+      },
+      "op": "gt",
+      "right": {
+       "kind": "math",
+       "op": "multiply",
+       "left": {
+        "kind": "literal",
+        "value": 3
+       },
+       "right": {
+        "kind": "fact_value",
+        "fact": "alt",
+        "select": "last",
+        "field": "uln"
+       }
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "eosinophils",
+       "select": "last"
+      },
+      "op": "gt",
+      "right": {
+       "kind": "literal",
+       "value": 1.5,
+       "unit": "10^9/L"
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "lymphadenopathy",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.29.08"
+   ],
+   "example": "Exactly two of four",
+   "def": "Condition",
+   "value": {
+    "kind": "at_least",
+    "min": 2,
+    "max": 2,
+    "conditions": [
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "finding_a",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "finding_b",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "finding_c",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "finding_d",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.03.24",
+    "G5.03.07"
+   ],
+   "example": "ALT > 3 x ULN AND bilirubin > 2 x ULN",
+   "def": "Condition",
+   "value": {
+    "kind": "all",
+    "conditions": [
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "alt",
+       "select": "last"
+      },
+      "op": "gt",
+      "right": {
+       "kind": "math",
+       "op": "multiply",
+       "left": {
+        "kind": "literal",
+        "value": 3
+       },
+       "right": {
+        "kind": "fact_value",
+        "fact": "alt",
+        "select": "last",
+        "field": "uln"
+       }
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "bilirubin",
+       "select": "last"
+      },
+      "op": "gt",
+      "right": {
+       "kind": "math",
+       "op": "multiply",
+       "left": {
+        "kind": "literal",
+        "value": 2
+       },
+       "right": {
+        "kind": "fact_value",
+        "fact": "bilirubin",
+        "select": "last",
+        "field": "uln"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.06.32"
+   ],
+   "example": "Improvement >= X% from baseline (X = 30 here)",
+   "def": "Condition",
+   "value": {
+    "kind": "compare",
+    "left": {
+     "kind": "math",
+     "op": "percent_change",
+     "left": {
+      "kind": "fact_value",
+      "fact": "lesion_sum",
+      "select": "last"
+     },
+     "right": {
+      "kind": "fact_value",
+      "fact": "lesion_sum",
+      "select": "last",
+      "at": {
+       "kind": "anchor",
+       "anchor": "baseline"
+      }
+     }
+    },
+    "op": "lte",
+    "right": {
+     "kind": "literal",
+     "value": -30,
+     "unit": "%"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G5.31.40",
+    "G6.27.38"
+   ],
+   "example": "Weekly CBC until two consecutive normal results",
+   "def": "Activity",
+   "value": {
+    "label": "Repeat CBC",
+    "kind": "assessment",
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "trigger_time",
+        "basis": "effective"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 1,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 1,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     },
+     "repeat": {
+      "basis": "previous_actual",
+      "step": {
+       "kind": "calendar",
+       "amount": 7,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "count": null,
+      "until": {
+       "kind": "holds_for",
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "kind": "candidate_value",
+         "field": "anc"
+        },
+        "op": "gte",
+        "right": {
+         "kind": "literal",
+         "value": 1.5,
+         "unit": "10^9/L"
+        }
+       },
+       "assessments": 2,
+       "consecutive": true,
+       "series": {
+        "kind": "facts",
+        "fact": "cbc"
+       }
+      },
+      "openEnded": true,
+      "showAhead": 2,
+      "indexOrigin": 1
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.27.38"
+   ],
+   "example": "Toxicity starts the weekly CBC sequence",
+   "def": "Rule",
+   "value": {
+    "label": "Start weekly CBC after neutropenia",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "ae",
+     "basis": "occurred",
+     "qualifier": {
+      "kind": "all",
+      "conditions": [
+       {
+        "kind": "compare",
+        "left": {
+         "kind": "fact_value",
+         "fact": "ae",
+         "select": "triggering",
+         "field": "term"
+        },
+        "op": "eq",
+        "right": {
+         "kind": "literal",
+         "value": "neutropenia"
+        }
+       },
+       {
+        "kind": "compare",
+        "left": {
+         "kind": "fact_value",
+         "fact": "ae",
+         "select": "triggering",
+         "field": "grade"
+        },
+        "op": "gte",
+        "right": {
+         "kind": "literal",
+         "value": 3
+        }
+       }
+      ]
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "activate",
+      "target": {
+       "activity": "repeat_cbc",
+       "occurrences": "all"
+      }
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.15.16",
+    "G5.15.17"
+   ],
+   "example": "Partner pregnancy reported and followed separately",
+   "def": "Fact",
+   "value": {
+    "label": "Partner pregnancy",
+    "scope": "participant",
+    "subject": "partner",
+    "valueType": "event",
+    "fields": {
+     "edd": {
+      "label": "Estimated delivery date",
+      "valueType": "date"
+     },
+     "outcome": {
+      "valueType": "choice",
+      "choices": [
+       "live_birth",
+       "loss",
+       "termination",
+       "unknown"
+      ]
+     }
+    },
+    "occurrences": "multiple",
+    "precision": "date",
+    "capture": "staff",
+    "captureRoles": [
+     "crc",
+     "pi"
+    ],
+    "visibility": "site_team",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.15.41",
+    "G5.15.45"
+   ],
+   "example": "Gestational weeks 12, 24, 36 from the last menstrual period",
+   "def": "Activity",
+   "value": {
+    "label": "Gestational week visits",
+    "kind": "visit",
+    "when": {
+     "kind": "event_presence",
+     "fact": "pregnancy",
+     "expects": "present",
+     "from": {
+      "kind": "anchor",
+      "anchor": "day1"
+     },
+     "through": {
+      "kind": "as_of"
+     }
+    },
+    "schedule": {
+     "kind": "series",
+     "from": {
+      "kind": "fact_time",
+      "fact": "lmp",
+      "select": "last",
+      "field": "value"
+     },
+     "offsets": [
+      {
+       "kind": "calendar",
+       "amount": 12,
+       "unit": "week",
+       "calendar": "site"
+      },
+      {
+       "kind": "calendar",
+       "amount": 24,
+       "unit": "week",
+       "calendar": "site"
+      },
+      {
+       "kind": "calendar",
+       "amount": 36,
+       "unit": "week",
+       "calendar": "site"
+      }
+     ],
+     "labels": [
+      "GW12",
+      "GW24",
+      "GW36"
+     ],
+     "windowStatus": "unstated"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.13.16"
+   ],
+   "example": "Corrected (term-equivalent) age from gestational age at birth",
+   "def": "Anchor",
+   "value": {
+    "label": "Term-equivalent date",
+    "scope": "participant",
+    "time": {
+     "kind": "shift",
+     "from": {
+      "kind": "fact_time",
+      "fact": "birth",
+      "select": "first",
+      "field": "occurred"
+     },
+     "by": {
+      "kind": "computed",
+      "amount": {
+       "kind": "math",
+       "op": "subtract",
+       "left": {
+        "kind": "literal",
+        "value": 40
+       },
+       "right": {
+        "kind": "fact_value",
+        "fact": "gestational_age_at_birth",
+        "select": "first"
+       }
+      },
+      "unit": "week",
+      "arithmetic": "calendar",
+      "calendar": "site"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.09.25"
+   ],
+   "example": "Minimum washout depends on clearance category",
+   "def": "Span",
+   "value": {
+    "kind": "computed",
+    "arithmetic": "calendar",
+    "calendar": "site",
+    "unit": "day",
+    "amount": {
+     "kind": "case",
+     "cases": [
+      {
+       "when": {
+        "kind": "compare",
+        "left": {
+         "kind": "fact_value",
+         "fact": "crcl_category",
+         "select": "last"
+        },
+        "op": "eq",
+        "right": {
+         "kind": "literal",
+         "value": "normal"
+        }
+       },
+       "value": {
+        "kind": "literal",
+        "value": 14
+       }
+      },
+      {
+       "when": {
+        "kind": "compare",
+        "left": {
+         "kind": "fact_value",
+         "fact": "crcl_category",
+         "select": "last"
+        },
+        "op": "eq",
+        "right": {
+         "kind": "literal",
+         "value": "impaired"
+        }
+       },
+       "value": {
+        "kind": "literal",
+        "value": 28
+       }
+      }
+     ],
+     "else": {
+      "kind": "pending",
+      "issue": "oi_crcl_severe"
+     }
+    }
+   }
+  },
+  {
+   "ids": [
+    "G5.19.17",
+    "G5.19.18"
+   ],
+   "example": "Restart after medical-monitor approval, at Level 2",
+   "def": "Rule",
+   "value": {
+    "label": "Restart after approval",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "restart_approval",
+     "basis": "recorded",
+     "qualifier": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "restart_approval",
+       "select": "triggering"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": "approved"
+      }
+     }
+    },
+    "condition": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "ae",
+      "select": "last",
+      "field": "grade"
+     },
+     "op": "lte",
+     "right": {
+      "kind": "literal",
+      "value": 1
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "dose_plan",
+      "target": {
+       "dose": "drug_a_levels",
+       "occurrences": "all_future"
+      },
+      "change": "set",
+      "value": {
+       "kind": "literal",
+       "value": "level_2"
+      }
+     },
+     {
+      "kind": "resume",
+      "target": {
+       "activity": "dose",
+       "occurrences": "all_future"
+      }
+     }
+    ],
+    "once": "per_episode",
+    "authorization": {
+     "roles": [
+      "medical_monitor"
+     ],
+     "all": true,
+     "decisionFact": "restart_approval"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.04.01"
+   ],
+   "example": "Last actual dose + 30 days (actual required; no planned fallback)",
+   "def": "Activity",
+   "value": {
+    "label": "30-day safety follow-up",
+    "kind": "visit",
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "occurrence_time",
+        "activity": "dose",
+        "select": "last",
+        "basis": "actual_start",
+        "episode": "current",
+        "where": {
+         "kind": "candidate_status",
+         "status": "completed"
+        }
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 30,
+        "unit": "day",
+        "calendar": "site"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 3,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.25.35",
+    "G6.25.48"
+   ],
+   "example": "Earlier of A + 7 and B + 14, B still in the future",
+   "def": "Time",
+   "value": {
+    "kind": "choose",
+    "pick": "earliest",
+    "availability": "use_known_provisional",
+    "candidates": [
+     {
+      "label": "A + 7 days",
+      "time": {
+       "kind": "shift",
+       "from": {
+        "kind": "fact_time",
+        "fact": "event_a",
+        "select": "first",
+        "field": "occurred"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       }
+      }
+     },
+     {
+      "label": "B + 14 days",
+      "time": {
+       "kind": "shift",
+       "from": {
+        "kind": "fact_time",
+        "fact": "event_b",
+        "select": "first",
+        "field": "occurred"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 14,
+        "unit": "day",
+        "calendar": "site"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.26.05"
+   ],
+   "example": "Recovery or Day 28, whichever is later",
+   "def": "Time",
+   "value": {
+    "kind": "choose",
+    "pick": "latest",
+    "availability": "require_all",
+    "candidates": [
+     {
+      "label": "Recovery confirmed",
+      "time": {
+       "kind": "fact_time",
+       "fact": "recovery",
+       "select": "last",
+       "field": "confirmed"
+      }
+     },
+     {
+      "label": "Day 28",
+      "time": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "day1"
+       },
+       "day": 28
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.25.10"
+   ],
+   "example": "Progression or death, whichever first",
+   "def": "Trigger",
+   "value": {
+    "kind": "first_of",
+    "triggers": [
+     {
+      "kind": "fact_recorded",
+      "fact": "progression",
+      "basis": "confirmed"
+     },
+     {
+      "kind": "fact_recorded",
+      "fact": "death",
+      "basis": "occurred"
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.10.23"
+   ],
+   "example": "PK at end of infusion +1, +4 and +24 hours",
+   "def": "Activity",
+   "value": {
+    "label": "Post-infusion PK",
+    "kind": "sample",
+    "parent": "infusion_visit",
+    "schedule": {
+     "kind": "series",
+     "from": {
+      "kind": "occurrence_time",
+      "activity": "infusion",
+      "select": "same_index",
+      "basis": "actual_end",
+      "episode": "current"
+     },
+     "offsets": [
+      {
+       "kind": "elapsed",
+       "amount": 1,
+       "unit": "hour"
+      },
+      {
+       "kind": "elapsed",
+       "amount": 4,
+       "unit": "hour"
+      },
+      {
+       "kind": "elapsed",
+       "amount": 24,
+       "unit": "hour"
+      }
+     ],
+     "labels": [
+      "EOI+1h",
+      "EOI+4h",
+      "EOI+24h"
+     ],
+     "windowStatus": "unstated"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.13.40"
+   ],
+   "example": "Omit post-dose PK when the dose was not given",
+   "def": "Condition",
+   "value": {
+    "kind": "occurrence_status",
+    "activity": "dose",
+    "select": "same_index",
+    "status": "completed",
+    "asOf": {
+     "kind": "as_of"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.31.59",
+    "G6.31.62"
+   ],
+   "example": "Daily 8 AM participant local time, across a DST change",
+   "def": "Calendar",
+   "value": {
+    "timezone": "participant_local",
+    "nonWorkingWeekdays": [],
+    "holidaySource": "none",
+    "nonexistentTime": "next_valid",
+    "ambiguousTime": "earlier",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.31.59",
+    "G6.31.01"
+   ],
+   "example": "Daily at 08:00 local clock",
+   "def": "Schedule",
+   "value": {
+    "kind": "repeat",
+    "first": {
+     "target": {
+      "kind": "local_clock",
+      "date": {
+       "kind": "anchor",
+       "anchor": "day1"
+      },
+      "at": "08:00",
+      "calendar": "participant_tz"
+     },
+     "windowStatus": "unstated"
+    },
+    "repeat": {
+     "basis": "fixed_grid",
+     "step": {
+      "kind": "calendar",
+      "amount": 1,
+      "unit": "day",
+      "calendar": "participant_tz"
+     },
+     "count": 14,
+     "openEnded": false,
+     "indexOrigin": 1
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.21.53",
+    "G6.21.52"
+   ],
+   "example": "Event + exactly 24 elapsed hours",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "event",
+     "select": "triggering",
+     "field": "occurred"
+    },
+    "by": {
+     "kind": "elapsed",
+     "amount": 24,
+     "unit": "hour"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.31.40"
+   ],
+   "example": "Within one hour of the baseline collection clock time",
+   "def": "Timing",
+   "value": {
+    "target": {
+     "kind": "local_clock",
+     "date": {
+      "kind": "candidate_time",
+      "basis": "target"
+     },
+     "at": {
+      "clockOf": {
+       "kind": "occurrence_time",
+       "activity": "cortisol_sample",
+       "select": "first",
+       "basis": "actual_start",
+       "episode": "current"
+      }
+     },
+     "calendar": "site"
+    },
+    "window": {
+     "early": {
+      "kind": "elapsed",
+      "amount": 1,
+      "unit": "hour"
+     },
+     "late": {
+      "kind": "elapsed",
+      "amount": 1,
+      "unit": "hour"
+     },
+     "inclusive": true
+    },
+    "windowStatus": "stated"
+   }
+  },
+  {
+   "ids": [
+    "G6.33.36"
+   ],
+   "example": "+-10% of the elapsed interval",
+   "def": "Window",
+   "value": {
+    "early": {
+     "kind": "percent_of_offset",
+     "percent": 10
+    },
+    "late": {
+     "kind": "percent_of_offset",
+     "percent": 10
+    },
+    "inclusive": true
+   }
+  },
+  {
+   "ids": [
+    "G7.32.29"
+   ],
+   "example": "V3 cannot precede V2",
+   "def": "Activity",
+   "value": {
+    "label": "Visit 3",
+    "kind": "visit",
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "day1"
+       },
+       "day": 15
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 2,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 2,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "order": [
+     {
+      "relation": "after",
+      "activity": "visit_2",
+      "select": "last",
+      "minGap": {
+       "kind": "calendar",
+       "amount": 1,
+       "unit": "day",
+       "calendar": "site"
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.32.56"
+   ],
+   "example": "CBC valid 72 h before dosing (ECG 7 days is the same shape)",
+   "def": "Activity",
+   "value": {
+    "label": "Pre-dose CBC",
+    "kind": "assessment",
+    "parent": "dosing_visit",
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": null,
+      "bounds": [
+       {
+        "side": "earliest",
+        "at": {
+         "kind": "shift",
+         "from": {
+          "kind": "occurrence_time",
+          "activity": "dose",
+          "select": "same_index",
+          "basis": "target",
+          "episode": "current"
+         },
+         "by": {
+          "kind": "elapsed",
+          "amount": -72,
+          "unit": "hour"
+         }
+        },
+        "inclusive": true
+       },
+       {
+        "side": "latest",
+        "at": {
+         "kind": "occurrence_time",
+         "activity": "dose",
+         "select": "same_index",
+         "basis": "target",
+         "episode": "current"
+        },
+        "inclusive": true
+       }
+      ],
+      "windowStatus": "stated"
+     }
+    },
+    "validity": {
+     "accepts": [
+      "cbc_any"
+     ],
+     "validFor": {
+      "kind": "elapsed",
+      "amount": 72,
+      "unit": "hour"
+     },
+     "relativeTo": {
+      "kind": "occurrence_time",
+      "activity": "dose",
+      "select": "same_index",
+      "basis": "actual_start",
+      "episode": "current"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.32.61"
+   ],
+   "example": "Table and footnote differ on the window",
+   "def": "Precedence",
+   "value": {
+    "higher": "footnote_window",
+    "lower": "table_window",
+    "mode": "pending",
+    "issue": "oi_window_conflict",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.32.61"
+   ],
+   "example": "The open item behind the pending precedence",
+   "def": "OpenItem",
+   "value": {
+    "reason": "evidence_conflict",
+    "description": "The schedule table gives Day 28 +-3 days; footnote 4 gives +-7 days for the same visit.",
+    "affects": [
+     {
+      "collection": "activities",
+      "id": "day28_visit"
+     }
+    ],
+    "source": [
+     "src"
+    ],
+    "blocking": true
+   }
+  },
+  {
+   "ids": [
+    "G7.19.69",
+    "G7.19.68"
+   ],
+   "example": "Intra-participant escalation prohibited; new level for new participants only",
+   "def": "Dose",
+   "value": {
+    "label": "Drug A dose levels",
+    "component": "drug_a",
+    "levels": [
+     {
+      "id": "level_1",
+      "label": "Level 1",
+      "amount": {
+       "kind": "literal",
+       "value": 50,
+       "unit": "mg"
+      },
+      "basis": "flat"
+     },
+     {
+      "id": "level_2",
+      "label": "Level 2",
+      "amount": {
+       "kind": "literal",
+       "value": 100,
+       "unit": "mg"
+      },
+      "basis": "flat"
+     }
+    ],
+    "order": "lowest_first",
+    "start": null,
+    "belowLowest": "stop",
+    "intraParticipantEscalation": "prohibited",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.19.33",
+    "G5.20.34"
+   ],
+   "example": "Next cohort opens after all participants complete DLT and the committee decides",
+   "def": "Rule",
+   "value": {
+    "label": "Open the next dose level",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "escalation_decision",
+     "basis": "recorded"
+    },
+    "condition": {
+     "kind": "all",
+     "conditions": [
+      {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "cohort_dlt_complete",
+        "select": "last"
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": true
+       }
+      },
+      {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "escalation_decision",
+        "select": "triggering"
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": "escalate"
+       }
+      }
+     ]
+    },
+    "scope": "cohort",
+    "appliesTo": "new_participants",
+    "actions": [
+     {
+      "kind": "track_transition",
+      "track": "cohort_level_2",
+      "change": "open",
+      "episode": "current"
+     }
+    ],
+    "once": "per_scope",
+    "authorization": {
+     "roles": [
+      "committee"
+     ],
+     "all": true,
+     "decisionFact": "escalation_decision"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.18.11",
+    "G7.18.15"
+   ],
+   "example": "Response-adaptive randomization decided by the randomization system",
+   "def": "Calculation",
+   "value": {
+    "kind": "external",
+    "system": "Randomization service (IRT)",
+    "decides": [
+     "arm_assignment"
+    ],
+    "inputs": [
+     "response_status"
+    ],
+    "description": "Allocation probabilities are computed outside the schedule; the schedule reads the recorded arm.",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.31.55",
+    "G2.19.28",
+    "G2.19.29"
+   ],
+   "example": "Restart replaces the local cycle anchor; imaging keeps the randomization anchor",
+   "def": "Rule",
+   "value": {
+    "label": "Restart resets the cycle anchor",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "treatment_restart",
+     "basis": "occurred"
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "set_anchor",
+      "anchor": "cycle_anchor",
+      "mode": "replace",
+      "time": {
+       "kind": "fact_time",
+       "fact": "treatment_restart",
+       "select": "triggering",
+       "field": "occurred"
+      }
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.39.06"
+   ],
+   "example": "Count qualifying treatment days only (28 dosing days)",
+   "def": "Time",
+   "value": {
+    "kind": "counted_days",
+    "from": {
+     "kind": "anchor",
+     "anchor": "day1"
+    },
+    "count": 28,
+    "calendar": "site",
+    "counts": {
+     "kind": "occurrence_status",
+     "activity": "daily_dose",
+     "select": "current",
+     "status": "completed",
+     "asOf": {
+      "kind": "as_of"
+     }
+    }
+   }
+  },
+  {
+   "ids": [
+    "G7.15.59"
+   ],
+   "example": "Delay Drug B only; Drug A unchanged",
+   "def": "Action",
+   "value": {
+    "kind": "pause",
+    "target": {
+     "track": "cycle",
+     "occurrences": "current",
+     "components": [
+      "drug_b"
+     ]
+    },
+    "resumeAt": null,
+    "resumeWhen": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "platelets",
+      "select": "last"
+     },
+     "op": "gte",
+     "right": {
+      "kind": "literal",
+      "value": 75,
+      "unit": "10^9/L"
+     }
+    },
+    "onResume": "shift"
+   }
+  },
+  {
+   "ids": [
+    "G6.24.56"
+   ],
+   "example": "Treatment Day 1; surgery Day 0",
+   "def": "Anchor",
+   "value": {
+    "label": "Surgery",
+    "scope": "participant",
+    "time": {
+     "kind": "fact_time",
+     "fact": "surgery",
+     "select": "first",
+     "field": "occurred"
+    },
+    "numbering": {
+     "anchorDay": 0,
+     "beforeAnchor": "continuous",
+     "source": [
+      "src"
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.21.39",
+    "G5.21.36"
+   ],
+   "example": "Withdrawal with survival follow-up accepted",
+   "def": "Action",
+   "value": {
+    "kind": "end_participation",
+    "reason": "withdrawn",
+    "keep": [
+     "survival_call"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.09.44"
+   ],
+   "example": "Maximum two dose reductions",
+   "def": "Rule",
+   "value": {
+    "label": "Reduce one level for grade 3 toxicity",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "ae",
+     "basis": "occurred",
+     "qualifier": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "ae",
+       "select": "triggering",
+       "field": "grade"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": 3
+      }
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "dose_plan",
+      "target": {
+       "dose": "drug_a_levels",
+       "occurrences": "next"
+      },
+      "change": "step_down",
+      "steps": 1
+     }
+    ],
+    "once": "every_time",
+    "maxApplications": 2,
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.16.10",
+    "G5.16.12"
+   ],
+   "example": "Related or possibly related AE",
+   "def": "Condition",
+   "value": {
+    "kind": "in",
+    "value": {
+     "kind": "fact_value",
+     "fact": "ae",
+     "select": "triggering",
+     "field": "causality"
+    },
+    "values": [
+     {
+      "kind": "literal",
+      "value": "related"
+     },
+     {
+      "kind": "literal",
+      "value": "possibly_related"
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.01.11"
+   ],
+   "example": "Double-blind period, then open-label extension",
+   "def": "Track",
+   "value": {
+    "label": "Double-blind treatment",
+    "kind": "period",
+    "visibility": "blinded",
+    "next": [
+     {
+      "track": "ole",
+      "mode": "sequential"
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.12.11",
+    "G3.13.09"
+   ],
+   "example": "Blinded treatment kits",
+   "def": "Fact",
+   "value": {
+    "label": "Kit assignment",
+    "scope": "participant",
+    "valueType": "choice",
+    "choices": [
+     "kit_x",
+     "kit_y"
+    ],
+    "capture": "external",
+    "visibility": "blinded",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.11.19",
+    "G5.33.35"
+   ],
+   "example": "Booster appointment booked between Day 28 and Day 42 after the prime",
+   "def": "Schedule",
+   "value": {
+    "kind": "booked",
+    "bookingFact": "booster_appointment",
+    "bounds": [
+     {
+      "side": "earliest",
+      "at": {
+       "kind": "shift",
+       "from": {
+        "kind": "occurrence_time",
+        "activity": "prime_dose",
+        "select": "first",
+        "basis": "actual_start",
+        "episode": "current"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 28,
+        "unit": "day",
+        "calendar": "site"
+       }
+      },
+      "inclusive": true
+     },
+     {
+      "side": "latest",
+      "at": {
+       "kind": "shift",
+       "from": {
+        "kind": "occurrence_time",
+        "activity": "prime_dose",
+        "select": "first",
+        "basis": "actual_start",
+        "episode": "current"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 42,
+        "unit": "day",
+        "calendar": "site"
+       }
+      },
+      "inclusive": true
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.14.04"
+   ],
+   "example": "Compliance >= X% (X = 80 here), counted from dosing records",
+   "def": "Condition",
+   "value": {
+    "kind": "compare",
+    "op": "gte",
+    "right": {
+     "kind": "literal",
+     "value": 80,
+     "unit": "%"
+    },
+    "left": {
+     "kind": "math",
+     "op": "multiply",
+     "right": {
+      "kind": "literal",
+      "value": 100
+     },
+     "left": {
+      "kind": "math",
+      "op": "divide",
+      "left": {
+       "kind": "metric",
+       "op": "count",
+       "series": {
+        "kind": "occurrences",
+        "activity": "daily_dose",
+        "episode": "current",
+        "where": {
+         "kind": "candidate_status",
+         "status": "completed"
+        }
+       },
+       "to": {
+        "kind": "as_of"
+       },
+       "orderBy": "occurrence_index"
+      },
+      "right": {
+       "kind": "metric",
+       "op": "count",
+       "series": {
+        "kind": "occurrences",
+        "activity": "daily_dose",
+        "episode": "current"
+       },
+       "to": {
+        "kind": "as_of"
+       },
+       "orderBy": "occurrence_index"
+      }
+     }
+    }
+   }
+  },
+  {
+   "ids": [
+    "G5.26.17"
+   ],
+   "example": "A protocol-listed CYP inducer taken in the last 14 days",
+   "def": "Condition",
+   "value": {
+    "kind": "event_presence",
+    "fact": "conmed",
+    "expects": "present",
+    "from": {
+     "kind": "shift",
+     "from": {
+      "kind": "as_of"
+     },
+     "by": {
+      "kind": "calendar",
+      "amount": -14,
+      "unit": "day",
+      "calendar": "site"
+     }
+    },
+    "through": {
+     "kind": "as_of"
+    },
+    "where": {
+     "kind": "compare",
+     "left": {
+      "kind": "candidate_value",
+      "field": "class"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": "strong_cyp3a_inducer"
+     }
+    }
+   }
+  },
+  {
+   "ids": [
+    "G4.05.54"
+   ],
+   "example": "Arms A, B and C all continue into one open-label extension",
+   "def": "Track",
+   "value": {
+    "label": "Arm A",
+    "kind": "arm",
+    "next": [
+     {
+      "track": "ole",
+      "mode": "sequential",
+      "when": {
+       "kind": "track_state",
+       "track": "arm_a",
+       "state": "completed",
+       "at": {
+        "kind": "as_of"
+       }
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.07.02",
+    "G4.20.05"
+   ],
+   "example": "Investigator chooses regimen A, B or C",
+   "def": "Fact",
+   "value": {
+    "label": "Investigator's regimen choice",
+    "scope": "participant",
+    "valueType": "decision",
+    "choices": [
+     "regimen_a",
+     "regimen_b",
+     "regimen_c"
+    ],
+    "capture": "staff",
+    "captureRoles": [
+     "pi"
+    ],
+    "visibility": "site_team",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.27.47",
+    "G5.32.10"
+   ],
+   "example": "Optional biopsy; participant may decline",
+   "def": "Activity",
+   "value": {
+    "label": "Optional on-treatment biopsy",
+    "kind": "procedure",
+    "requirement": {
+     "level": "optional",
+     "decidedBy": [
+      "participant"
+     ]
+    },
+    "when": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "biopsy_consent",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "day1"
+       },
+       "day": 15
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 3,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 3,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.23.05",
+    "G5.23.06"
+   ],
+   "example": "Regulatory authority closes the study",
+   "def": "Rule",
+   "value": {
+    "label": "Study closed by regulator",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "study_closure",
+     "basis": "effective"
+    },
+    "scope": "study",
+    "appliesTo": "all_participants",
+    "actions": [
+     {
+      "kind": "end_participation",
+      "reason": "regulatory_decision",
+      "keep": [
+       "safety_follow_up"
+      ]
+     }
+    ],
+    "once": "per_scope",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.11.63",
+    "G7.15.14"
+   ],
+   "schema": "record",
+   "example": "Delay outside the protocol window recorded as a deviation",
+   "def": "Deviation",
+   "value": {
+    "activity": "cycle_day1_dose",
+    "index": 2,
+    "kind": "out_of_window",
+    "detectedAt": "2028-03-12T09:00:00Z",
+    "note": "C2D1 given 10 days after target; window -1/+3"
+   }
+  },
+  {
+   "ids": [
+    "G6.25.54",
+    "G5.29.41"
+   ],
+   "example": "One EOT visit even when two stopping criteria are met",
+   "def": "Rule",
+   "value": {
+    "label": "End of treatment visit",
+    "trigger": {
+     "kind": "first_of",
+     "triggers": [
+      {
+       "kind": "fact_recorded",
+       "fact": "progression",
+       "basis": "confirmed"
+      },
+      {
+       "kind": "fact_recorded",
+       "fact": "treatment_discontinuation",
+       "basis": "effective"
+      }
+     ]
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "activate",
+      "target": {
+       "activity": "eot_visit",
+       "occurrences": "all"
+      }
+     }
+    ],
+    "once": "per_participant",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.12.60",
+    "G5.12.59"
+   ],
+   "schema": "record",
+   "example": "Replacement visit kept alongside the original missed Visit 4",
+   "def": "OccurrenceRecord",
+   "value": {
+    "recordId": "occ-0042",
+    "activity": "makeup_visit",
+    "index": 1,
+    "status": "completed",
+    "replaces": {
+     "activity": "visit",
+     "index": 4
+    },
+    "actualStart": {
+     "date": "2028-02-10",
+     "precision": "date",
+     "estimated": false
+    },
+    "recordedAt": "2028-02-10T15:02:00Z",
+    "recordedBy": "crc-17",
+    "origin": "manual"
+   }
+  },
+  {
+   "ids": [
+    "G6.22.55",
+    "G7.32.68"
+   ],
+   "example": "Minimum interval exceeds the maximum: flag, do not guess",
+   "def": "Timing",
+   "value": {
+    "target": null,
+    "bounds": [
+     {
+      "id": "min_after_procedure",
+      "side": "earliest",
+      "at": {
+       "kind": "shift",
+       "from": {
+        "kind": "fact_time",
+        "fact": "procedure",
+        "select": "last",
+        "field": "ended"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 14,
+        "unit": "day",
+        "calendar": "site"
+       }
+      },
+      "inclusive": true
+     },
+     {
+      "id": "before_next_cycle",
+      "side": "latest",
+      "at": {
+       "kind": "track_time",
+       "track": "cycle",
+       "select": "next",
+       "edge": "start",
+       "basis": "target"
+      },
+      "inclusive": false
+     }
+    ],
+    "windowStatus": "stated",
+    "onConflict": "flag"
+   }
+  },
+  {
+   "ids": [
+    "G5.17.22",
+    "G6.15.22"
+   ],
+   "example": "Report an SAE within 24 hours of awareness",
+   "def": "Activity",
+   "value": {
+    "label": "SAE report to sponsor",
+    "kind": "obligation",
+    "visibility": "site_team",
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": null,
+      "bounds": [
+       {
+        "side": "latest",
+        "at": {
+         "kind": "shift",
+         "from": {
+          "kind": "fact_time",
+          "fact": "sae",
+          "select": "triggering",
+          "field": "awareness"
+         },
+         "by": {
+          "kind": "elapsed",
+          "amount": 24,
+          "unit": "hour"
+         }
+        },
+        "inclusive": true
+       }
+      ],
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.01.14",
+    "G3.16.36"
+   ],
+   "example": "Cycles until progression, no fixed end",
+   "def": "Repeat",
+   "value": {
+    "basis": "previous_actual",
+    "step": {
+     "kind": "calendar",
+     "amount": 28,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": null,
+    "until": {
+     "kind": "event_presence",
+     "fact": "progression",
+     "expects": "present",
+     "from": {
+      "kind": "anchor",
+      "anchor": "day1"
+     },
+     "through": {
+      "kind": "candidate_time",
+      "basis": "target"
+     }
+    },
+    "openEnded": true,
+    "showAhead": 3,
+    "indexOrigin": 1
+   }
+  },
+  {
+   "ids": [
+    "G6.33.13",
+    "G6.31.45"
+   ],
+   "example": "Glucose 2 hours after the actual start of a standard meal; fasting before",
+   "def": "Activity",
+   "value": {
+    "label": "Postprandial glucose",
+    "kind": "sample",
+    "prep": [
+     {
+      "kind": "fasting",
+      "span": {
+       "kind": "elapsed",
+       "amount": 10,
+       "unit": "hour"
+      }
+     },
+     {
+      "kind": "meal",
+      "text": "Standard breakfast"
+     }
+    ],
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "fact_time",
+        "fact": "meal",
+        "select": "last",
+        "field": "started"
+       },
+       "by": {
+        "kind": "elapsed",
+        "amount": 2,
+        "unit": "hour"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "elapsed",
+        "amount": 5,
+        "unit": "minute"
+       },
+       "late": {
+        "kind": "elapsed",
+        "amount": 5,
+        "unit": "minute"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.17.09",
+    "G6.17.10"
+   ],
+   "example": "Expected discharge Day 5 until the actual discharge is recorded",
+   "def": "Time",
+   "value": {
+    "kind": "estimate",
+    "required": {
+     "kind": "fact_time",
+     "fact": "hospitalization",
+     "select": "last",
+     "field": "ended"
+    },
+    "provisional": {
+     "kind": "study_day",
+     "from": {
+      "kind": "fact_time",
+      "fact": "hospitalization",
+      "select": "last",
+      "field": "started"
+     },
+     "day": 5
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.33.59"
+   ],
+   "schema": "record",
+   "example": "Administration time from the electronic dosing record",
+   "def": "FactRecord",
+   "value": {
+    "recordId": "f-1001",
+    "fact": "infusion_end",
+    "state": "known",
+    "occurred": {
+     "instant": "2028-02-01T10:17:00+01:00",
+     "precision": "minute",
+     "estimated": false,
+     "timezone": "Europe/Berlin"
+    },
+    "recordedAt": "2028-02-01T10:18:05Z",
+    "recordedBy": "pump-gateway",
+    "origin": "device"
+   }
+  },
+  {
+   "ids": [
+    "G6.17.60",
+    "G7.05.65"
+   ],
+   "schema": "record",
+   "example": "Discharge date known, time unknown",
+   "def": "FactRecord",
+   "value": {
+    "recordId": "f-1002",
+    "fact": "hospitalization",
+    "state": "known",
+    "ended": {
+     "date": "2028-02-05",
+     "precision": "date",
+     "estimated": false
+    },
+    "recordedAt": "2028-02-06T08:00:00Z",
+    "recordedBy": "crc-17",
+    "origin": "manual"
+   }
+  },
+  {
+   "ids": [
+    "G2.18.30"
+   ],
+   "example": "7-14 days rest between treatment blocks",
+   "def": "Track",
+   "value": {
+    "label": "Rest",
+    "kind": "period",
+    "parent": "cycle",
+    "duration": {
+     "min": {
+      "kind": "calendar",
+      "amount": 7,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "max": {
+      "kind": "calendar",
+      "amount": 14,
+      "unit": "day",
+      "calendar": "site"
+     }
+    },
+    "next": [
+     {
+      "track": "cycle",
+      "mode": "sequential"
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.22.23",
+    "G5.06.66"
+   ],
+   "example": "Indeterminate result: repeat the assay",
+   "def": "Rule",
+   "value": {
+    "label": "Repeat an indeterminate biomarker assay",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "biomarker",
+     "basis": "recorded",
+     "qualifier": {
+      "kind": "fact_state",
+      "fact": "biomarker",
+      "select": "triggering",
+      "state": "invalid"
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "activate",
+      "target": {
+       "activity": "repeat_assay",
+       "occurrences": "all"
+      }
+     }
+    ],
+    "once": "every_time",
+    "maxApplications": 2,
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.32.06",
+    "G7.15.01"
+   ],
+   "example": "Omit the Day 8 dose of this cycle only",
+   "def": "Action",
+   "value": {
+    "kind": "cancel",
+    "target": {
+     "activity": "day8_dose",
+     "occurrences": "current"
+    },
+    "reason": "Day 8 dose omitted for toxicity; later cycles unchanged"
+   }
+  },
+  {
+   "ids": [
+    "G5.24.18"
+   ],
+   "example": "Relapse within six months of remission",
+   "def": "Condition",
+   "value": {
+    "kind": "time_compare",
+    "left": {
+     "kind": "fact_time",
+     "fact": "relapse",
+     "select": "first",
+     "field": "occurred"
+    },
+    "op": "lte",
+    "right": {
+     "kind": "shift",
+     "from": {
+      "kind": "fact_time",
+      "fact": "remission",
+      "select": "last",
+      "field": "confirmed"
+     },
+     "by": {
+      "kind": "calendar",
+      "amount": 6,
+      "unit": "month",
+      "calendar": "site",
+      "missingDay": "clamp"
+     }
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.30.07",
+    "G6.30.49"
+   ],
+   "example": "ECG finding triggers an unscheduled visit",
+   "def": "Activity",
+   "value": {
+    "label": "Unscheduled ECG visit",
+    "kind": "visit",
+    "requirement": {
+     "level": "if_indicated",
+     "decidedBy": [
+      "pi"
+     ]
+    },
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": {
+       "kind": "trigger_time",
+       "basis": "effective"
+      },
+      "bounds": [
+       {
+        "side": "latest",
+        "at": {
+         "kind": "shift",
+         "from": {
+          "kind": "trigger_time",
+          "basis": "effective"
+         },
+         "by": {
+          "kind": "calendar",
+          "amount": 2,
+          "unit": "day",
+          "calendar": "site"
+         }
+        },
+        "inclusive": true
+       }
+      ],
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.30.54",
+    "G7.24.31"
+   ],
+   "example": "One CBC serves both the treatment and the substudy visit",
+   "def": "Activity",
+   "value": {
+    "label": "Substudy CBC",
+    "kind": "assessment",
+    "track": "pk_substudy",
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "occurrence_time",
+       "activity": "cycle_visit",
+       "select": "same_index",
+       "basis": "target",
+       "episode": "current"
+      },
+      "windowStatus": "exact"
+     }
+    },
+    "validity": {
+     "accepts": [
+      "cbc"
+     ],
+     "validFor": {
+      "kind": "calendar",
+      "amount": 3,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "relativeTo": {
+      "kind": "candidate_time",
+      "basis": "target"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.32.43"
+   ],
+   "example": "PK window nested inside the treatment visit",
+   "def": "Timing",
+   "value": {
+    "target": {
+     "kind": "shift",
+     "from": {
+      "kind": "occurrence_time",
+      "activity": "dose",
+      "select": "same_index",
+      "basis": "actual_end",
+      "episode": "current"
+     },
+     "by": {
+      "kind": "elapsed",
+      "amount": 2,
+      "unit": "hour"
+     }
+    },
+    "window": {
+     "early": {
+      "kind": "elapsed",
+      "amount": 5,
+      "unit": "minute"
+     },
+     "late": {
+      "kind": "elapsed",
+      "amount": 5,
+      "unit": "minute"
+     },
+     "inclusive": true
+    },
+    "bounds": [
+     {
+      "side": "earliest",
+      "at": {
+       "kind": "occurrence_time",
+       "activity": "treatment_visit",
+       "select": "same_index",
+       "basis": "actual_start",
+       "episode": "current"
+      },
+      "inclusive": true
+     },
+     {
+      "side": "latest",
+      "at": {
+       "kind": "occurrence_time",
+       "activity": "treatment_visit",
+       "select": "same_index",
+       "basis": "actual_end",
+       "episode": "current"
+      },
+      "inclusive": true
+     }
+    ],
+    "windowStatus": "stated",
+    "onConflict": "flag"
+   }
+  },
+  {
+   "ids": [
+    "G7.02.23",
+    "G2.17.15"
+   ],
+   "example": "Cycle visits +-3 days; Cycle 3 imaging visit +-7",
+   "def": "Repeat",
+   "value": {
+    "basis": "previous_actual",
+    "step": {
+     "kind": "calendar",
+     "amount": 21,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": 6,
+    "openEnded": false,
+    "indexOrigin": 1,
+    "overrides": [
+     {
+      "occurrences": {
+       "indices": [
+        3
+       ]
+      },
+      "timing": {
+       "target": {
+        "kind": "candidate_time",
+        "basis": "target"
+       },
+       "window": {
+        "early": {
+         "kind": "calendar",
+         "amount": 7,
+         "unit": "day",
+         "calendar": "site"
+        },
+        "late": {
+         "kind": "calendar",
+         "amount": 7,
+         "unit": "day",
+         "calendar": "site"
+        },
+        "inclusive": true
+       },
+       "windowStatus": "stated"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.14.52"
+   ],
+   "example": "Weekly reminder call while compliance is low",
+   "def": "Activity",
+   "value": {
+    "label": "Adherence reminder call",
+    "kind": "contact",
+    "modality": "phone",
+    "when": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "compliance_percent",
+      "select": "last"
+     },
+     "op": "lt",
+     "right": {
+      "kind": "literal",
+      "value": 80,
+      "unit": "%"
+     }
+    },
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": {
+       "kind": "trigger_time",
+       "basis": "effective"
+      },
+      "windowStatus": "unstated"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 7,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "count": null,
+      "until": {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "compliance_percent",
+        "select": "last"
+       },
+       "op": "gte",
+       "right": {
+        "kind": "literal",
+        "value": 80,
+        "unit": "%"
+       }
+      },
+      "openEnded": true,
+      "showAhead": 2,
+      "indexOrigin": 1
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G1.02.02"
+   ],
+   "example": "Week 0, 4, 8, 12",
+   "def": "Schedule",
+   "value": {
+    "kind": "series",
+    "from": {
+     "kind": "anchor",
+     "anchor": "baseline"
+    },
+    "offsets": [
+     {
+      "kind": "calendar",
+      "amount": 0,
+      "unit": "week",
+      "calendar": "site"
+     },
+     {
+      "kind": "calendar",
+      "amount": 4,
+      "unit": "week",
+      "calendar": "site"
+     },
+     {
+      "kind": "calendar",
+      "amount": 8,
+      "unit": "week",
+      "calendar": "site"
+     },
+     {
+      "kind": "calendar",
+      "amount": 12,
+      "unit": "week",
+      "calendar": "site"
+     }
+    ],
+    "labels": [
+     "W0",
+     "W4",
+     "W8",
+     "W12"
+    ],
+    "windowStatus": "unstated"
+   }
+  },
+  {
+   "ids": [
+    "G1.04.02"
+   ],
+   "example": "Day 1, 7, 14; Month 3, 6",
+   "def": "Schedule",
+   "value": {
+    "kind": "series",
+    "from": {
+     "kind": "anchor",
+     "anchor": "day1"
+    },
+    "offsets": [
+     {
+      "studyDay": 1
+     },
+     {
+      "studyDay": 7
+     },
+     {
+      "studyDay": 14
+     },
+     {
+      "kind": "calendar",
+      "amount": 3,
+      "unit": "month",
+      "calendar": "site",
+      "missingDay": "clamp"
+     },
+     {
+      "kind": "calendar",
+      "amount": 6,
+      "unit": "month",
+      "calendar": "site",
+      "missingDay": "clamp"
+     }
+    ],
+    "labels": [
+     "D1",
+     "D7",
+     "D14",
+     "M3",
+     "M6"
+    ],
+    "windowStatus": "unstated"
+   }
+  },
+  {
+   "ids": [
+    "G1.05.03"
+   ],
+   "example": "Every 5 days (no end stated: count pending)",
+   "def": "Schedule",
+   "value": {
+    "kind": "repeat",
+    "first": {
+     "target": {
+      "kind": "study_day",
+      "from": {
+       "kind": "anchor",
+       "anchor": "day1"
+      },
+      "day": 1
+     },
+     "windowStatus": "unstated"
+    },
+    "repeat": {
+     "basis": "fixed_grid",
+     "step": {
+      "kind": "calendar",
+      "amount": 5,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "count": {
+      "kind": "pending",
+      "issue": "oi_count"
+     },
+     "openEnded": false,
+     "indexOrigin": 1
+    }
+   }
+  },
+  {
+   "ids": [
+    "G1.06.01"
+   ],
+   "example": "Day 1, 3, 10, 30",
+   "def": "Schedule",
+   "value": {
+    "kind": "series",
+    "from": {
+     "kind": "anchor",
+     "anchor": "day1"
+    },
+    "offsets": [
+     {
+      "studyDay": 1
+     },
+     {
+      "studyDay": 3
+     },
+     {
+      "studyDay": 10
+     },
+     {
+      "studyDay": 30
+     }
+    ],
+    "windowStatus": "unstated"
+   }
+  },
+  {
+   "ids": [
+    "G1.07.01"
+   ],
+   "example": "Screening Day 0; visit Day 7",
+   "def": "Activity",
+   "value": {
+    "label": "Screening follow-up visit",
+    "kind": "visit",
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "screening"
+       },
+       "day": 7,
+       "numbering": {
+        "anchorDay": 0,
+        "beforeAnchor": "continuous",
+        "source": [
+         "src"
+        ]
+       }
+      },
+      "windowStatus": "unstated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G1.08.02"
+   ],
+   "example": "Day 1, 8, 15 from randomization",
+   "def": "Schedule",
+   "value": {
+    "kind": "series",
+    "from": {
+     "kind": "anchor",
+     "anchor": "randomization"
+    },
+    "offsets": [
+     {
+      "studyDay": 1
+     },
+     {
+      "studyDay": 8
+     },
+     {
+      "studyDay": 15
+     }
+    ],
+    "windowStatus": "unstated"
+   }
+  },
+  {
+   "ids": [
+    "G1.09.02"
+   ],
+   "example": "Treatment Day 1 = first actual dose",
+   "def": "Anchor",
+   "value": {
+    "label": "Day 1",
+    "scope": "participant",
+    "time": {
+     "kind": "occurrence_time",
+     "activity": "dose",
+     "select": "first",
+     "basis": "actual_start",
+     "episode": "current"
+    },
+    "numbering": {
+     "anchorDay": 1,
+     "beforeAnchor": "skip_zero",
+     "source": [
+      "src"
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G1.10.02"
+   ],
+   "example": "Day 14 +-2 days",
+   "def": "Timing",
+   "value": {
+    "target": {
+     "kind": "study_day",
+     "from": {
+      "kind": "anchor",
+      "anchor": "day1"
+     },
+     "day": 14
+    },
+    "window": {
+     "early": {
+      "kind": "calendar",
+      "amount": 2,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "late": {
+      "kind": "calendar",
+      "amount": 2,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "inclusive": true
+    },
+    "windowStatus": "stated"
+   }
+  },
+  {
+   "ids": [
+    "G1.12.01"
+   ],
+   "example": "Day 7 +-1; Day 28 +-3",
+   "def": "Schedule",
+   "value": {
+    "kind": "series",
+    "from": {
+     "kind": "anchor",
+     "anchor": "day1"
+    },
+    "offsets": [
+     {
+      "studyDay": 7
+     },
+     {
+      "studyDay": 28
+     }
+    ],
+    "windows": [
+     {
+      "early": {
+       "kind": "calendar",
+       "amount": 1,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "late": {
+       "kind": "calendar",
+       "amount": 1,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "inclusive": true
+     },
+     {
+      "early": {
+       "kind": "calendar",
+       "amount": 3,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "late": {
+       "kind": "calendar",
+       "amount": 3,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "inclusive": true
+     }
+    ],
+    "windowStatus": "stated"
+   }
+  },
+  {
+   "ids": [
+    "G1.14.01"
+   ],
+   "example": "Vitals, ECG and examination at the same visit",
+   "def": "Activity",
+   "value": {
+    "label": "ECG",
+    "kind": "assessment",
+    "parent": "day1_visit",
+    "order": [
+     {
+      "relation": "after",
+      "activity": "vitals",
+      "select": "same_index"
+     }
+    ],
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "occurrence_time",
+       "activity": "day1_visit",
+       "select": "same_index",
+       "basis": "actual_start",
+       "episode": "current"
+      },
+      "windowStatus": "exact"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G1.16.01"
+   ],
+   "example": "Additional assessment at PI discretion",
+   "def": "Activity",
+   "value": {
+    "label": "Unscheduled assessment",
+    "kind": "visit",
+    "requirement": {
+     "level": "if_indicated",
+     "decidedBy": [
+      "pi"
+     ]
+    },
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": {
+       "kind": "trigger_time",
+       "basis": "effective"
+      },
+      "windowStatus": "unstated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.01.03"
+   ],
+   "example": "21-day cycles (number of cycles not stated)",
+   "def": "Track",
+   "value": {
+    "label": "Cycle",
+    "kind": "cycle",
+    "repeat": {
+     "basis": "previous_actual",
+     "step": {
+      "kind": "calendar",
+      "amount": 21,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "count": {
+      "kind": "pending",
+      "issue": "oi_cycle_count"
+     },
+     "openEnded": false,
+     "indexOrigin": 1
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.02.01"
+   ],
+   "example": "First three cycles 21 days; later cycles 28 days",
+   "def": "Repeat",
+   "value": {
+    "basis": "previous_actual",
+    "step": {
+     "kind": "calendar",
+     "amount": 21,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": null,
+    "openEnded": true,
+    "indexOrigin": 1,
+    "stages": [
+     {
+      "fromIndex": 5,
+      "step": {
+       "kind": "calendar",
+       "amount": 28,
+       "unit": "day",
+       "calendar": "site"
+      }
+     }
+    ],
+    "showAhead": 3
+   }
+  },
+  {
+   "ids": [
+    "G2.03.02"
+   ],
+   "example": "Two 21-day cycles",
+   "def": "Repeat",
+   "value": {
+    "basis": "previous_actual",
+    "step": {
+     "kind": "calendar",
+     "amount": 21,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": 2,
+    "openEnded": false,
+    "indexOrigin": 1
+   }
+  },
+  {
+   "ids": [
+    "G2.04.01"
+   ],
+   "example": "Every 28 days until a stopping criterion",
+   "def": "Repeat",
+   "value": {
+    "basis": "previous_actual",
+    "step": {
+     "kind": "calendar",
+     "amount": 28,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": null,
+    "openEnded": true,
+    "indexOrigin": 1,
+    "until": {
+     "kind": "event_presence",
+     "fact": "treatment_stop",
+     "expects": "present",
+     "from": {
+      "kind": "anchor",
+      "anchor": "day1"
+     },
+     "through": {
+      "kind": "candidate_time",
+      "basis": "target"
+     }
+    },
+    "showAhead": 3
+   }
+  },
+  {
+   "ids": [
+    "G2.05.02"
+   ],
+   "example": "Cycle Days 1, 8, 15",
+   "def": "Activity",
+   "value": {
+    "label": "Cycle dosing visits",
+    "kind": "visit",
+    "track": "cycle",
+    "schedule": {
+     "kind": "series",
+     "from": {
+      "kind": "track_time",
+      "track": "cycle",
+      "select": "current",
+      "edge": "start",
+      "basis": "actual"
+     },
+     "offsets": [
+      {
+       "kind": "calendar",
+       "amount": 0,
+       "unit": "day",
+       "calendar": "site"
+      },
+      {
+       "kind": "calendar",
+       "amount": 7,
+       "unit": "day",
+       "calendar": "site"
+      },
+      {
+       "kind": "calendar",
+       "amount": 14,
+       "unit": "day",
+       "calendar": "site"
+      }
+     ],
+     "labels": [
+      "D1",
+      "D8",
+      "D15"
+     ],
+     "window": {
+      "early": {
+       "kind": "calendar",
+       "amount": 1,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "late": {
+       "kind": "calendar",
+       "amount": 1,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "inclusive": true
+     },
+     "windowStatus": "stated"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.08.02"
+   ],
+   "example": "Current cycle becomes the last after progression; final-cycle safety visit",
+   "def": "Activity",
+   "value": {
+    "label": "Final-cycle safety assessment",
+    "kind": "assessment",
+    "track": "cycle",
+    "occursIn": "last",
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "track_time",
+       "track": "cycle",
+       "select": "current",
+       "edge": "end",
+       "basis": "target"
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 3,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 3,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.12.02"
+   ],
+   "example": "Weekly for 52 weeks",
+   "def": "Repeat",
+   "value": {
+    "basis": "fixed_grid",
+    "step": {
+     "kind": "calendar",
+     "amount": 7,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": null,
+    "openEnded": false,
+    "indexOrigin": 1,
+    "maxSpan": {
+     "kind": "calendar",
+     "amount": 52,
+     "unit": "week",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G2.13.01"
+   ],
+   "example": "Treatment every 3 weeks until progression",
+   "def": "Schedule",
+   "value": {
+    "kind": "repeat",
+    "first": {
+     "target": {
+      "kind": "study_day",
+      "from": {
+       "kind": "anchor",
+       "anchor": "day1"
+      },
+      "day": 1
+     },
+     "windowStatus": "unstated"
+    },
+    "repeat": {
+     "basis": "previous_actual",
+     "step": {
+      "kind": "calendar",
+      "amount": 21,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "count": null,
+     "openEnded": true,
+     "indexOrigin": 1,
+     "until": {
+      "kind": "event_presence",
+      "fact": "progression",
+      "expects": "present",
+      "from": {
+       "kind": "anchor",
+       "anchor": "day1"
+      },
+      "through": {
+       "kind": "candidate_time",
+       "basis": "target"
+      }
+     },
+     "showAhead": 3
+    }
+   }
+  },
+  {
+   "ids": [
+    "G2.15.01"
+   ],
+   "example": "C3D1, C3D8, C3D15",
+   "def": "Activity",
+   "value": {
+    "label": "Cycle 3 PK visits",
+    "kind": "visit",
+    "track": "cycle",
+    "occursIn": {
+     "indices": [
+      3
+     ]
+    },
+    "schedule": {
+     "kind": "series",
+     "from": {
+      "kind": "track_time",
+      "track": "cycle",
+      "select": "current",
+      "edge": "start",
+      "basis": "actual"
+     },
+     "offsets": [
+      {
+       "kind": "calendar",
+       "amount": 0,
+       "unit": "day",
+       "calendar": "site"
+      },
+      {
+       "kind": "calendar",
+       "amount": 7,
+       "unit": "day",
+       "calendar": "site"
+      },
+      {
+       "kind": "calendar",
+       "amount": 14,
+       "unit": "day",
+       "calendar": "site"
+      }
+     ],
+     "labels": [
+      "C3D1",
+      "C3D8",
+      "C3D15"
+     ],
+     "windowStatus": "unstated"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G2.20.02"
+   ],
+   "example": "Weekly CBC independent of treatment cycles",
+   "def": "Activity",
+   "value": {
+    "label": "Weekly CBC",
+    "kind": "assessment",
+    "track": "lab_stream",
+    "schedule": {
+     "kind": "repeat",
+     "first": {
+      "target": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "day1"
+       },
+       "day": 1
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 1,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 1,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 7,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "count": null,
+      "openEnded": true,
+      "indexOrigin": 1,
+      "showAhead": 4,
+      "until": {
+       "kind": "track_state",
+       "track": "treatment",
+       "state": "completed",
+       "at": {
+        "kind": "candidate_time",
+        "basis": "target"
+       }
+      }
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.02.02"
+   ],
+   "example": "Three periods of 14/28/84 days",
+   "def": "Track",
+   "value": {
+    "label": "Period 1",
+    "kind": "period",
+    "order": 1,
+    "duration": {
+     "nominal": {
+      "kind": "calendar",
+      "amount": 14,
+      "unit": "day",
+      "calendar": "site"
+     }
+    },
+    "next": [
+     {
+      "track": "period_2",
+      "mode": "sequential"
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.03.28"
+   ],
+   "example": "P2 fixed; P3 recovery-dependent",
+   "def": "Track",
+   "value": {
+    "label": "Period 3",
+    "kind": "period",
+    "order": 3,
+    "next": [
+     {
+      "track": "period_4",
+      "mode": "sequential",
+      "when": {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "recovered",
+        "select": "last"
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": true
+       }
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.05.02"
+   ],
+   "example": "ABC, BCA, CAB",
+   "def": "Track",
+   "value": {
+    "label": "Three-treatment crossover",
+    "kind": "sequence",
+    "sequences": [
+     [
+      "a",
+      "b",
+      "c"
+     ],
+     [
+      "b",
+      "c",
+      "a"
+     ],
+     [
+      "c",
+      "a",
+      "b"
+     ]
+    ],
+    "sequenceFact": "sequence_assignment",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.06.02"
+   ],
+   "example": "TRR, RTR, RRT",
+   "def": "Track",
+   "value": {
+    "label": "Partial replicate",
+    "kind": "sequence",
+    "sequences": [
+     [
+      "t1",
+      "r1",
+      "r2"
+     ],
+     [
+      "r1",
+      "t1",
+      "r2"
+     ],
+     [
+      "r1",
+      "r2",
+      "t1"
+     ]
+    ],
+    "sequenceFact": "sequence_assignment",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.07.01"
+   ],
+   "example": "24-hour washout after the dose",
+   "def": "Track",
+   "value": {
+    "label": "Washout",
+    "kind": "period",
+    "start": {
+     "target": {
+      "kind": "occurrence_time",
+      "activity": "dose",
+      "select": "last",
+      "basis": "actual_start",
+      "episode": "current"
+     },
+     "windowStatus": "exact"
+    },
+    "duration": {
+     "nominal": {
+      "kind": "elapsed",
+      "amount": 24,
+      "unit": "hour"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.11.02"
+   ],
+   "example": "Fourteen-day run-in",
+   "def": "Track",
+   "value": {
+    "label": "Run-in",
+    "kind": "period",
+    "duration": {
+     "nominal": {
+      "kind": "calendar",
+      "amount": 14,
+      "unit": "day",
+      "calendar": "site"
+     }
+    },
+    "next": [
+     {
+      "track": "randomized_treatment",
+      "mode": "sequential"
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.14.02"
+   ],
+   "example": "Increase the dose at Weeks 1, 2 and 3",
+   "def": "Rule",
+   "value": {
+    "label": "Weekly up-titration",
+    "trigger": {
+     "kind": "track_event",
+     "track": "titration_week",
+     "event": "occurrence_started"
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "dose_plan",
+      "target": {
+       "dose": "titration_levels",
+       "occurrences": "all_future"
+      },
+      "change": "step_up",
+      "steps": 1
+     }
+    ],
+    "once": "every_time",
+    "maxApplications": 3,
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.15.03"
+   ],
+   "example": "Four weeks of stability before the next period",
+   "def": "Track",
+   "value": {
+    "label": "Stabilization",
+    "kind": "period",
+    "exit": {
+     "kind": "holds_for",
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "clinical_status",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": "stable"
+      }
+     },
+     "span": {
+      "kind": "calendar",
+      "amount": 4,
+      "unit": "week",
+      "calendar": "site"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.17.01"
+   ],
+   "example": "Induction -> consolidation",
+   "def": "Track",
+   "value": {
+    "label": "Induction",
+    "kind": "phase",
+    "order": 1,
+    "next": [
+     {
+      "track": "consolidation",
+      "mode": "sequential",
+      "when": {
+       "kind": "in",
+       "value": {
+        "kind": "fact_value",
+        "fact": "response",
+        "select": "last"
+       },
+       "values": [
+        {
+         "kind": "literal",
+         "value": "CR"
+        },
+        {
+         "kind": "literal",
+         "value": "CRi"
+        }
+       ]
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.18.02"
+   ],
+   "example": "Actual treatment end + 30 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "track_time",
+     "track": "treatment",
+     "select": "current",
+     "edge": "end",
+     "basis": "actual"
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 30,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G3.19.02"
+   ],
+   "example": "Active/placebo -> active open-label extension",
+   "def": "Track",
+   "value": {
+    "label": "Open-label extension",
+    "kind": "period",
+    "entry": {
+     "kind": "track_state",
+     "track": "double_blind",
+     "state": "completed",
+     "at": {
+      "kind": "as_of"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.20.01"
+   ],
+   "example": "Period 2 weekly visits",
+   "def": "Activity",
+   "value": {
+    "label": "Period 2 weekly visit",
+    "kind": "visit",
+    "track": "period_2",
+    "schedule": {
+     "kind": "repeat",
+     "first": {
+      "target": {
+       "kind": "track_time",
+       "track": "period_2",
+       "select": "current",
+       "edge": "start",
+       "basis": "actual"
+      },
+      "windowStatus": "unstated"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 7,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "count": null,
+      "openEnded": false,
+      "indexOrigin": 1,
+      "until": {
+       "kind": "track_state",
+       "track": "period_2",
+       "state": "completed",
+       "at": {
+        "kind": "candidate_time",
+        "basis": "target"
+       }
+      }
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.21.01"
+   ],
+   "example": "Start Period 2 on Day 29",
+   "def": "Track",
+   "value": {
+    "label": "Period 2",
+    "kind": "period",
+    "start": {
+     "target": {
+      "kind": "study_day",
+      "from": {
+       "kind": "anchor",
+       "anchor": "day1"
+      },
+      "day": 29
+     },
+     "windowStatus": "exact"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.22.03"
+   ],
+   "example": "Treatment within three days of randomization",
+   "def": "Track",
+   "value": {
+    "label": "Treatment",
+    "kind": "phase",
+    "start": {
+     "target": null,
+     "windowStatus": "stated",
+     "bounds": [
+      {
+       "side": "earliest",
+       "at": {
+        "kind": "anchor",
+        "anchor": "randomization"
+       },
+       "inclusive": true
+      },
+      {
+       "side": "latest",
+       "at": {
+        "kind": "shift",
+        "from": {
+         "kind": "anchor",
+         "anchor": "randomization"
+        },
+        "by": {
+         "kind": "calendar",
+         "amount": 3,
+         "unit": "day",
+         "calendar": "site"
+        }
+       },
+       "inclusive": true
+      }
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G3.23.01"
+   ],
+   "example": "Eligible -> Period 2, otherwise follow-up",
+   "def": "Track",
+   "value": {
+    "label": "Period 1",
+    "kind": "period",
+    "next": [
+     {
+      "track": "period_2",
+      "mode": "branch",
+      "when": {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "eligible_p2",
+        "select": "last"
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": true
+       }
+      }
+     },
+     {
+      "track": "follow_up",
+      "mode": "branch",
+      "when": {
+       "kind": "not",
+       "condition": {
+        "kind": "compare",
+        "left": {
+         "kind": "fact_value",
+         "fact": "eligible_p2",
+         "select": "last"
+        },
+        "op": "eq",
+        "right": {
+         "kind": "literal",
+         "value": true
+        }
+       }
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.02.01"
+   ],
+   "example": "Drug A versus placebo, same visits",
+   "def": "Fact",
+   "value": {
+    "label": "Treatment assignment",
+    "scope": "participant",
+    "valueType": "choice",
+    "choices": [
+     "drug_a",
+     "placebo"
+    ],
+    "capture": "external",
+    "visibility": "blinded",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.03.01"
+   ],
+   "example": "Arm A daily; Arm B weekly",
+   "def": "Activity",
+   "value": {
+    "label": "Arm B weekly dose",
+    "kind": "administration",
+    "track": "arm_b",
+    "schedule": {
+     "kind": "repeat",
+     "first": {
+      "target": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "day1"
+       },
+       "day": 1
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 1,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 1,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 7,
+       "unit": "day",
+       "calendar": "site"
+      },
+      "count": 12,
+      "openEnded": false,
+      "indexOrigin": 1
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.04.01"
+   ],
+   "example": "Three arms with identical visits",
+   "def": "Track",
+   "value": {
+    "label": "Arm C",
+    "kind": "arm",
+    "concurrency": "exclusive",
+    "entry": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "arm_assignment",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": "C"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.06.02"
+   ],
+   "example": "Randomization to A, B or C",
+   "def": "Design",
+   "value": {
+    "allocation": "randomized",
+    "allocationCalculation": "irt",
+    "blinding": "double",
+    "masterProtocol": "none",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.08.02"
+   ],
+   "example": "Low/intermediate/high category selects the pathway",
+   "def": "Track",
+   "value": {
+    "label": "High-risk pathway",
+    "kind": "pathway",
+    "entry": {
+     "kind": "in",
+     "value": {
+      "kind": "fact_value",
+      "fact": "risk_category",
+      "select": "last"
+     },
+     "values": [
+      {
+       "kind": "literal",
+       "value": "high"
+      }
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.09.01"
+   ],
+   "example": "Positive -> A; negative -> B",
+   "def": "Track",
+   "value": {
+    "label": "Biomarker-positive arm",
+    "kind": "arm",
+    "entry": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "biomarker_status",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": "positive"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.10.01"
+   ],
+   "example": "Mild -> A; severe -> B",
+   "def": "Fact",
+   "value": {
+    "label": "Disease severity at baseline",
+    "scope": "participant",
+    "valueType": "choice",
+    "choices": [
+     "mild",
+     "severe"
+    ],
+    "capture": "staff",
+    "captureRoles": [
+     "pi"
+    ],
+    "visibility": "site_team",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.11.01"
+   ],
+   "example": "Cohort 2 monthly visits",
+   "def": "Activity",
+   "value": {
+    "label": "Cohort 2 monthly visit",
+    "kind": "visit",
+    "track": "cohort_2",
+    "schedule": {
+     "kind": "repeat",
+     "first": {
+      "target": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "day1"
+       },
+       "day": 1
+      },
+      "windowStatus": "unstated"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 1,
+       "unit": "month",
+       "calendar": "site",
+       "missingDay": "clamp"
+      },
+      "count": 12,
+      "openEnded": false,
+      "indexOrigin": 1
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.12.01"
+   ],
+   "example": "Extra ECG at the high dose",
+   "def": "Activity",
+   "value": {
+    "label": "High-dose ECG",
+    "kind": "assessment",
+    "when": {
+     "kind": "compare",
+     "left": {
+      "kind": "dose_level",
+      "dose": "drug_levels",
+      "which": "current",
+      "field": "amount"
+     },
+     "op": "gte",
+     "right": {
+      "kind": "literal",
+      "value": 200,
+      "unit": "mg"
+     }
+    },
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "occurrence_time",
+       "activity": "dose",
+       "select": "same_index",
+       "basis": "actual_end",
+       "episode": "current"
+      },
+      "windowStatus": "unstated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.15.03"
+   ],
+   "example": "Seven-day rescue course",
+   "def": "Track",
+   "value": {
+    "label": "Rescue course",
+    "kind": "course",
+    "entry": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "rescue_criteria_met",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "duration": {
+     "nominal": {
+      "kind": "calendar",
+      "amount": 7,
+      "unit": "day",
+      "calendar": "site"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.16.02"
+   ],
+   "example": "Maximum three total courses",
+   "def": "Track",
+   "value": {
+    "label": "Treatment course",
+    "kind": "course",
+    "maxOccurrences": 3,
+    "numbering": {
+     "pattern": "Course {n}",
+     "startAt": 1
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.17.01"
+   ],
+   "example": "Standard -> intensified",
+   "def": "Track",
+   "value": {
+    "label": "Standard treatment",
+    "kind": "pathway",
+    "next": [
+     {
+      "track": "intensified",
+      "mode": "switch",
+      "when": {
+       "kind": "in",
+       "value": {
+        "kind": "fact_value",
+        "fact": "response",
+        "select": "last"
+       },
+       "values": [
+        {
+         "kind": "literal",
+         "value": "SD"
+        },
+        {
+         "kind": "literal",
+         "value": "PD"
+        }
+       ]
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.18.01"
+   ],
+   "example": "High -> low dose",
+   "def": "Action",
+   "value": {
+    "kind": "dose_plan",
+    "target": {
+     "dose": "drug_levels",
+     "occurrences": "all_future"
+    },
+    "change": "step_down",
+    "steps": 1
+   }
+  },
+  {
+   "ids": [
+    "G4.19.01"
+   ],
+   "example": "Responders A; nonresponders B",
+   "def": "Track",
+   "value": {
+    "label": "Induction",
+    "kind": "phase",
+    "next": [
+     {
+      "track": "maintenance_a",
+      "mode": "branch",
+      "when": {
+       "kind": "in",
+       "value": {
+        "kind": "fact_value",
+        "fact": "response",
+        "select": "last"
+       },
+       "values": [
+        {
+         "kind": "literal",
+         "value": "CR"
+        },
+        {
+         "kind": "literal",
+         "value": "PR"
+        }
+       ]
+      }
+     },
+     {
+      "track": "salvage_b",
+      "mode": "branch",
+      "when": {
+       "kind": "in",
+       "value": {
+        "kind": "fact_value",
+        "fact": "response",
+        "select": "last"
+       },
+       "values": [
+        {
+         "kind": "literal",
+         "value": "SD"
+        },
+        {
+         "kind": "literal",
+         "value": "PD"
+        }
+       ]
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.21.02"
+   ],
+   "example": "Optional imaging substudy",
+   "def": "Track",
+   "value": {
+    "label": "Imaging substudy",
+    "kind": "substudy",
+    "concurrency": "parallel",
+    "entry": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "imaging_substudy_consent",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.23.01"
+   ],
+   "example": "Mutation X across tumour types",
+   "def": "Track",
+   "value": {
+    "label": "Mutation X basket",
+    "kind": "group",
+    "entry": {
+     "kind": "all",
+     "conditions": [
+      {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "mutation_x",
+        "select": "last"
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": "positive"
+       }
+      },
+      {
+       "kind": "in",
+       "value": {
+        "kind": "fact_value",
+        "fact": "tumour_type",
+        "select": "last"
+       },
+       "values": [
+        {
+         "kind": "literal",
+         "value": "nsclc"
+        },
+        {
+         "kind": "literal",
+         "value": "crc"
+        },
+        {
+         "kind": "literal",
+         "value": "melanoma"
+        }
+       ]
+      }
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G4.24.01"
+   ],
+   "example": "Assignment 1 -> Assignment 2",
+   "def": "Action",
+   "value": {
+    "kind": "track_transition",
+    "track": "assignment_2",
+    "change": "switch",
+    "from": "assignment_1",
+    "episode": "new"
+   }
+  },
+  {
+   "ids": [
+    "G4.25.02"
+   ],
+   "example": "Treatment + PK + imaging streams",
+   "def": "Track",
+   "value": {
+    "label": "PK stream",
+    "kind": "stream",
+    "parent": "on_study",
+    "concurrency": "parallel",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.01.03"
+   ],
+   "example": "All required inclusion criteria met",
+   "def": "Condition",
+   "value": {
+    "kind": "all",
+    "conditions": [
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "incl_age",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "incl_diagnosis",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "incl_measurable",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.02.02"
+   ],
+   "example": "Abnormal screening result: repeat once",
+   "def": "Rule",
+   "value": {
+    "label": "Repeat abnormal screening lab",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "screening_lab",
+     "basis": "recorded",
+     "qualifier": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "screening_lab",
+       "select": "triggering"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": "abnormal"
+      }
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "activate",
+      "target": {
+       "activity": "repeat_screening_lab",
+       "occurrences": "all"
+      }
+     }
+    ],
+    "once": "every_time",
+    "maxApplications": 1,
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.04.02"
+   ],
+   "example": "Abnormal safety finding: extra safety visit",
+   "def": "Rule",
+   "value": {
+    "label": "Extra visit for high blood pressure",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "vitals",
+     "basis": "recorded",
+     "qualifier": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "vitals",
+       "select": "triggering",
+       "field": "systolic"
+      },
+      "op": "gt",
+      "right": {
+       "kind": "literal",
+       "value": 160,
+       "unit": "mmHg"
+      }
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "activate",
+      "target": {
+       "activity": "safety_visit",
+       "occurrences": "all"
+      }
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.07.01"
+   ],
+   "example": "Progression stops treatment and starts follow-up",
+   "def": "Rule",
+   "value": {
+    "label": "Progression",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "progression",
+     "basis": "confirmed"
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "track_transition",
+      "track": "treatment",
+      "change": "exit",
+      "episode": "current"
+     },
+     {
+      "kind": "track_transition",
+      "track": "follow_up",
+      "change": "enter",
+      "episode": "current"
+     }
+    ],
+    "once": "per_participant",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.08.01"
+   ],
+   "example": "Hold the Day 8 dose",
+   "def": "Action",
+   "value": {
+    "kind": "pause",
+    "target": {
+     "activity": "day8_dose",
+     "occurrences": "current"
+    },
+    "resumeAt": null,
+    "onResume": "skip"
+   }
+  },
+  {
+   "ids": [
+    "G5.10.01"
+   ],
+   "example": "Level 1 -> Level 2",
+   "def": "Action",
+   "value": {
+    "kind": "dose_plan",
+    "target": {
+     "dose": "drug_levels",
+     "occurrences": "next"
+    },
+    "change": "step_up",
+    "steps": 1
+   }
+  },
+  {
+   "ids": [
+    "G5.18.02"
+   ],
+   "example": "Investigator: continue, hold or discontinue",
+   "def": "Fact",
+   "value": {
+    "label": "Investigator treatment decision",
+    "scope": "participant",
+    "valueType": "decision",
+    "choices": [
+     "continue",
+     "hold",
+     "discontinue"
+    ],
+    "capture": "staff",
+    "captureRoles": [
+     "pi"
+    ],
+    "visibility": "site_team",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.22.03"
+   ],
+   "example": "Stop Drug A only",
+   "def": "Action",
+   "value": {
+    "kind": "cancel",
+    "target": {
+     "track": "drug_a",
+     "occurrences": "all_future"
+    },
+    "reason": "Drug A discontinued; other components continue"
+   }
+  },
+  {
+   "ids": [
+    "G5.25.01"
+   ],
+   "example": "Planned inpatient period (BA/BE)",
+   "def": "Activity",
+   "value": {
+    "label": "Confinement",
+    "kind": "observation",
+    "modality": "inpatient",
+    "duration": {
+     "kind": "elapsed",
+     "amount": 72,
+     "unit": "hour"
+    },
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "occurrence_time",
+        "activity": "dose",
+        "select": "first",
+        "basis": "target",
+        "episode": "current"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": -1,
+        "unit": "day",
+        "calendar": "site"
+       }
+      },
+      "windowStatus": "exact"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.28.02"
+   ],
+   "example": "A AND B AND C",
+   "def": "Condition",
+   "value": {
+    "kind": "all",
+    "conditions": [
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "criterion_a",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "criterion_b",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "criterion_c",
+       "select": "last"
+      },
+      "op": "eq",
+      "right": {
+       "kind": "literal",
+       "value": true
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.30.01"
+   ],
+   "example": "If A, evaluate B",
+   "def": "Rule",
+   "value": {
+    "label": "Response leads to toxicity review",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "response",
+     "basis": "confirmed",
+     "qualifier": {
+      "kind": "in",
+      "value": {
+       "kind": "fact_value",
+       "fact": "response",
+       "select": "triggering"
+      },
+      "values": [
+       {
+        "kind": "literal",
+        "value": "CR"
+       },
+       {
+        "kind": "literal",
+        "value": "PR"
+       }
+      ]
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "request_input",
+      "fact": "toxicity_review",
+      "roles": [
+       "pi"
+      ]
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G5.34.02"
+   ],
+   "example": "Stop future cycles",
+   "def": "Action",
+   "value": {
+    "kind": "cancel",
+    "target": {
+     "track": "cycle",
+     "occurrences": "all_future"
+    },
+    "reason": "Progression"
+   }
+  },
+  {
+   "ids": [
+    "G5.35.03"
+   ],
+   "example": "Hold -> active after recovery",
+   "def": "Rule",
+   "value": {
+    "label": "Resume after recovery",
+    "trigger": {
+     "kind": "condition_became_true",
+     "condition": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "ae",
+       "select": "last",
+       "field": "grade"
+      },
+      "op": "lte",
+      "right": {
+       "kind": "literal",
+       "value": 1
+      }
+     },
+     "asOf": {
+      "kind": "as_of"
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "resume",
+      "target": {
+       "track": "cycle",
+       "occurrences": "all_future"
+      }
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.01.02"
+   ],
+   "example": "Screening completion + 3 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "track_time",
+     "track": "screening",
+     "select": "current",
+     "edge": "end",
+     "basis": "actual"
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 3,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.02.01"
+   ],
+   "example": "Randomization + 28 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "arm_assignment",
+     "select": "first",
+     "field": "effective"
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 28,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.03.02"
+   ],
+   "example": "First dose + 24 hours",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "occurrence_time",
+     "activity": "dose",
+     "select": "first",
+     "basis": "actual_start",
+     "episode": "current"
+    },
+    "by": {
+     "kind": "elapsed",
+     "amount": 24,
+     "unit": "hour"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.05.02"
+   ],
+   "example": "PK after every dose",
+   "def": "Activity",
+   "value": {
+    "label": "Post-dose PK",
+    "kind": "sample",
+    "parent": "dose",
+    "occursIn": "all",
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "occurrence_time",
+        "activity": "dose",
+        "select": "same_index",
+        "basis": "actual_end",
+        "episode": "current"
+       },
+       "by": {
+        "kind": "elapsed",
+        "amount": 1,
+        "unit": "hour"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "elapsed",
+        "amount": 10,
+        "unit": "minute"
+       },
+       "late": {
+        "kind": "elapsed",
+        "amount": 10,
+        "unit": "minute"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.06.02"
+   ],
+   "example": "Visit 2 + 28 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "occurrence_time",
+     "activity": "visit_2",
+     "select": "first",
+     "basis": "actual_start",
+     "episode": "current"
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 28,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.07.03"
+   ],
+   "example": "Procedure completion + 24 hours",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "occurrence_time",
+     "activity": "biopsy",
+     "select": "last",
+     "basis": "actual_end",
+     "episode": "current"
+    },
+    "by": {
+     "kind": "elapsed",
+     "amount": 24,
+     "unit": "hour"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.08.01"
+   ],
+   "example": "Surgery + 7 days",
+   "def": "Activity",
+   "value": {
+    "label": "Postoperative visit",
+    "kind": "visit",
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "fact_time",
+        "fact": "surgery",
+        "select": "first",
+        "field": "occurred"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 1,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 1,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.09.03"
+   ],
+   "example": "Transplant is Day 0",
+   "def": "Anchor",
+   "value": {
+    "label": "Transplant",
+    "scope": "participant",
+    "time": {
+     "kind": "fact_time",
+     "fact": "transplant",
+     "select": "first",
+     "field": "occurred"
+    },
+    "numbering": {
+     "anchorDay": 0,
+     "beforeAnchor": "continuous",
+     "source": [
+      "src"
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.11.02"
+   ],
+   "example": "Observe 30 minutes after vaccination",
+   "def": "Activity",
+   "value": {
+    "label": "Post-vaccination observation",
+    "kind": "observation",
+    "duration": {
+     "kind": "elapsed",
+     "amount": 30,
+     "unit": "minute"
+    },
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "occurrence_time",
+       "activity": "vaccination",
+       "select": "same_index",
+       "basis": "actual_end",
+       "episode": "current"
+      },
+      "windowStatus": "exact"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.12.01"
+   ],
+   "example": "Implantation + 30 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "implantation",
+     "select": "first",
+     "field": "occurred"
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 30,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.13.01"
+   ],
+   "example": "Device removal + 7 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "device_removal",
+     "select": "last",
+     "field": "occurred"
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 7,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.14.03"
+   ],
+   "example": "Clinical event onset + 48 hours",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "clinical_event",
+     "select": "triggering",
+     "field": "started"
+    },
+    "by": {
+     "kind": "elapsed",
+     "amount": 48,
+     "unit": "hour"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.16.03"
+   ],
+   "example": "Admission is Day 0",
+   "def": "Anchor",
+   "value": {
+    "label": "Admission",
+    "scope": "participant",
+    "time": {
+     "kind": "fact_time",
+     "fact": "hospitalization",
+     "select": "last",
+     "field": "started"
+    },
+    "numbering": {
+     "anchorDay": 0,
+     "beforeAnchor": "continuous",
+     "source": [
+      "src"
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G6.18.03"
+   ],
+   "example": "Discontinuation decision + 7 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "treatment_discontinuation",
+     "select": "last",
+     "field": "occurred"
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 7,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.19.01"
+   ],
+   "example": "Progression + 7 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "progression",
+     "select": "first",
+     "field": "occurred"
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 7,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.20.02"
+   ],
+   "example": "Confirmed response + 7 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "response",
+     "select": "first",
+     "field": "confirmed",
+     "where": {
+      "kind": "in",
+      "value": {
+       "kind": "candidate_value"
+      },
+      "values": [
+       {
+        "kind": "literal",
+        "value": "CR"
+       },
+       {
+        "kind": "literal",
+        "value": "PR"
+       }
+      ]
+     }
+    },
+    "by": {
+     "kind": "calendar",
+     "amount": 7,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.23.02"
+   ],
+   "example": "At least thirty minutes after the event",
+   "def": "Bound",
+   "value": {
+    "side": "earliest",
+    "at": {
+     "kind": "shift",
+     "from": {
+      "kind": "trigger_time",
+      "basis": "effective"
+     },
+     "by": {
+      "kind": "elapsed",
+      "amount": 30,
+      "unit": "minute"
+     }
+    },
+    "inclusive": true
+   }
+  },
+  {
+   "ids": [
+    "G6.28.02"
+   ],
+   "example": "Treatment reset; imaging retained",
+   "def": "Action",
+   "value": {
+    "kind": "set_anchor",
+    "anchor": "treatment_start",
+    "mode": "replace",
+    "time": {
+     "kind": "fact_time",
+     "fact": "new_course",
+     "select": "triggering",
+     "field": "occurred"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G6.29.01"
+   ],
+   "example": "Stop weekly CBC",
+   "def": "Action",
+   "value": {
+    "kind": "cancel",
+    "target": {
+     "activity": "repeat_cbc",
+     "occurrences": "all_future"
+    },
+    "reason": "Recovered"
+   }
+  },
+  {
+   "ids": [
+    "G6.32.02"
+   ],
+   "example": "-60, -30 and -5 minutes before the dose",
+   "def": "Schedule",
+   "value": {
+    "kind": "series",
+    "from": {
+     "kind": "occurrence_time",
+     "activity": "dose",
+     "select": "same_index",
+     "basis": "target",
+     "episode": "current"
+    },
+    "offsets": [
+     {
+      "kind": "elapsed",
+      "amount": -60,
+      "unit": "minute"
+     },
+     {
+      "kind": "elapsed",
+      "amount": -30,
+      "unit": "minute"
+     },
+     {
+      "kind": "elapsed",
+      "amount": -5,
+      "unit": "minute"
+     }
+    ],
+    "labels": [
+     "-60 min",
+     "-30 min",
+     "-5 min"
+    ],
+    "windowStatus": "unstated"
+   }
+  },
+  {
+   "ids": [
+    "G7.01.01"
+   ],
+   "example": "Days 7, 14 and 28 +-2 days",
+   "def": "Schedule",
+   "value": {
+    "kind": "series",
+    "from": {
+     "kind": "anchor",
+     "anchor": "day1"
+    },
+    "offsets": [
+     {
+      "studyDay": 7
+     },
+     {
+      "studyDay": 14
+     },
+     {
+      "studyDay": 28
+     }
+    ],
+    "window": {
+     "early": {
+      "kind": "calendar",
+      "amount": 2,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "late": {
+      "kind": "calendar",
+      "amount": 2,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "inclusive": true
+    },
+    "windowStatus": "stated"
+   }
+  },
+  {
+   "ids": [
+    "G7.03.02"
+   ],
+   "example": "Next cycle only with ANC and platelets acceptable",
+   "def": "Track",
+   "value": {
+    "label": "Cycle",
+    "kind": "cycle",
+    "entry": {
+     "kind": "all",
+     "conditions": [
+      {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "anc",
+        "select": "last"
+       },
+       "op": "gte",
+       "right": {
+        "kind": "literal",
+        "value": 1.5,
+        "unit": "10^9/L"
+       }
+      },
+      {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "platelets",
+        "select": "last"
+       },
+       "op": "gte",
+       "right": {
+        "kind": "literal",
+        "value": 100,
+        "unit": "10^9/L"
+       }
+      }
+     ]
+    },
+    "repeat": {
+     "basis": "previous_actual",
+     "step": {
+      "kind": "calendar",
+      "amount": 21,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "count": 6,
+     "openEnded": false,
+     "indexOrigin": 1
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.04.03"
+   ],
+   "example": "PK on C1D1 and C3D1",
+   "def": "Activity",
+   "value": {
+    "label": "PK",
+    "kind": "sample",
+    "track": "cycle",
+    "occursIn": {
+     "indices": [
+      1,
+      3
+     ]
+    },
+    "schedule": {
+     "kind": "series",
+     "from": {
+      "kind": "occurrence_time",
+      "activity": "dose",
+      "select": "same_index",
+      "basis": "actual_end",
+      "episode": "current"
+     },
+     "offsets": [
+      {
+       "kind": "elapsed",
+       "amount": 0,
+       "unit": "hour"
+      },
+      {
+       "kind": "elapsed",
+       "amount": 2,
+       "unit": "hour"
+      },
+      {
+       "kind": "elapsed",
+       "amount": 6,
+       "unit": "hour"
+      }
+     ],
+     "labels": [
+      "EOI",
+      "EOI+2h",
+      "EOI+6h"
+     ],
+     "windowStatus": "unstated"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.06.01"
+   ],
+   "example": "P1 -> P2 if eligible",
+   "def": "Track",
+   "value": {
+    "label": "Period 1",
+    "kind": "period",
+    "next": [
+     {
+      "track": "period_2",
+      "mode": "branch",
+      "when": {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "eligible_p2",
+        "select": "last"
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": true
+       }
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.07.01"
+   ],
+   "example": "Period 1 completion + 14 days",
+   "def": "Track",
+   "value": {
+    "label": "Period 2",
+    "kind": "period",
+    "start": {
+     "target": {
+      "kind": "shift",
+      "from": {
+       "kind": "track_time",
+       "track": "period_1",
+       "select": "last",
+       "edge": "end",
+       "basis": "actual"
+      },
+      "by": {
+       "kind": "calendar",
+       "amount": 14,
+       "unit": "day",
+       "calendar": "site"
+      }
+     },
+     "windowStatus": "unstated"
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.08.01"
+   ],
+   "example": "Arm B 28-day cycles",
+   "def": "Track",
+   "value": {
+    "label": "Arm B cycle",
+    "kind": "cycle",
+    "parent": "arm_b",
+    "repeat": {
+     "basis": "previous_actual",
+     "step": {
+      "kind": "calendar",
+      "amount": 28,
+      "unit": "day",
+      "calendar": "site"
+     },
+     "count": null,
+     "openEnded": true,
+     "indexOrigin": 1,
+     "showAhead": 3
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.09.01"
+   ],
+   "example": "Arm A needs an extra laboratory test",
+   "def": "Activity",
+   "value": {
+    "label": "Arm A extra lab",
+    "kind": "assessment",
+    "track": "arm_a",
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "study_day",
+       "from": {
+        "kind": "anchor",
+        "anchor": "day1"
+       },
+       "day": 1
+      },
+      "windowStatus": "unstated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.10.03"
+   ],
+   "example": "Common event; Arm A +7, Arm B +14 days",
+   "def": "Time",
+   "value": {
+    "kind": "shift",
+    "from": {
+     "kind": "fact_time",
+     "fact": "event",
+     "select": "triggering",
+     "field": "occurred"
+    },
+    "by": {
+     "kind": "computed",
+     "arithmetic": "calendar",
+     "calendar": "site",
+     "unit": "day",
+     "amount": {
+      "kind": "case",
+      "cases": [
+       {
+        "when": {
+         "kind": "compare",
+         "left": {
+          "kind": "fact_value",
+          "fact": "arm_assignment",
+          "select": "last"
+         },
+         "op": "eq",
+         "right": {
+          "kind": "literal",
+          "value": "A"
+         }
+        },
+        "value": {
+         "kind": "literal",
+         "value": 7
+        }
+       },
+       {
+        "when": {
+         "kind": "compare",
+         "left": {
+          "kind": "fact_value",
+          "fact": "arm_assignment",
+          "select": "last"
+         },
+         "op": "eq",
+         "right": {
+          "kind": "literal",
+          "value": "B"
+         }
+        },
+        "value": {
+         "kind": "literal",
+         "value": 14
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "ids": [
+    "G7.11.02"
+   ],
+   "example": "A <-> B switching",
+   "def": "Track",
+   "value": {
+    "label": "Arm B",
+    "kind": "arm",
+    "next": [
+     {
+      "track": "arm_a",
+      "mode": "switch",
+      "when": {
+       "kind": "compare",
+       "left": {
+        "kind": "fact_value",
+        "fact": "switch_decision",
+        "select": "last"
+       },
+       "op": "eq",
+       "right": {
+        "kind": "literal",
+        "value": "switch"
+       }
+      }
+     }
+    ],
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.12.01"
+   ],
+   "example": "Physician's-choice arm with regimen X",
+   "def": "Track",
+   "value": {
+    "label": "Regimen X",
+    "kind": "regimen",
+    "parent": "physician_choice_arm",
+    "entry": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "investigator_choice",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": "regimen_x"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.13.02"
+   ],
+   "example": "Arm A imaging every six weeks",
+   "def": "Activity",
+   "value": {
+    "label": "Arm A CT",
+    "kind": "assessment",
+    "track": "arm_a",
+    "schedule": {
+     "kind": "repeat",
+     "first": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "anchor",
+        "anchor": "randomization"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 6,
+        "unit": "week",
+        "calendar": "site"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 6,
+       "unit": "week",
+       "calendar": "site"
+      },
+      "count": null,
+      "openEnded": true,
+      "indexOrigin": 1,
+      "until": {
+       "kind": "event_presence",
+       "fact": "progression",
+       "expects": "present",
+       "from": {
+        "kind": "anchor",
+        "anchor": "randomization"
+       },
+       "through": {
+        "kind": "candidate_time",
+        "basis": "target"
+       }
+      },
+      "showAhead": 3
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.14.01"
+   ],
+   "example": "Level 3 -> Level 2 from the next cycle",
+   "def": "Rule",
+   "value": {
+    "label": "Reduce from next cycle",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "ae",
+     "basis": "occurred",
+     "qualifier": {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "ae",
+       "select": "triggering",
+       "field": "grade"
+      },
+      "op": "gte",
+      "right": {
+       "kind": "literal",
+       "value": 3
+      }
+     }
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "dose_plan",
+      "target": {
+       "dose": "drug_levels",
+       "occurrences": "next"
+      },
+      "change": "step_down",
+      "steps": 1
+     }
+    ],
+    "once": "every_time",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.16.01"
+   ],
+   "example": "Hold Cycle 3",
+   "def": "Action",
+   "value": {
+    "kind": "pause",
+    "target": {
+     "track": "cycle",
+     "occurrences": {
+      "indices": [
+       3
+      ]
+     }
+    },
+    "resumeAt": null,
+    "resumeWhen": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "ae",
+      "select": "last",
+      "field": "grade"
+     },
+     "op": "lte",
+     "right": {
+      "kind": "literal",
+      "value": 1
+     }
+    },
+    "onResume": "shift"
+   }
+  },
+  {
+   "ids": [
+    "G7.17.01"
+   ],
+   "example": "Responders versus nonresponders",
+   "def": "Track",
+   "value": {
+    "label": "Maintenance",
+    "kind": "phase",
+    "entry": {
+     "kind": "in",
+     "value": {
+      "kind": "fact_value",
+      "fact": "response",
+      "select": "last"
+     },
+     "values": [
+      {
+       "kind": "literal",
+       "value": "CR"
+      },
+      {
+       "kind": "literal",
+       "value": "PR"
+      }
+     ]
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.20.03"
+   ],
+   "example": "Stepwise 4 -> 3 -> 2",
+   "def": "Rule",
+   "value": {
+    "label": "Stepwise de-escalation",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "dlt",
+     "basis": "confirmed"
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "dose_plan",
+      "target": {
+       "dose": "drug_levels",
+       "occurrences": "all_future"
+      },
+      "change": "step_down",
+      "steps": 1
+     }
+    ],
+    "once": "every_time",
+    "maxApplications": 2,
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.21.01"
+   ],
+   "example": "Disease A basket",
+   "def": "Track",
+   "value": {
+    "label": "Basket A",
+    "kind": "group",
+    "entry": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "tumour_type",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": "A"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.23.02"
+   ],
+   "example": "Arm C added to the platform",
+   "def": "Track",
+   "value": {
+    "label": "Arm C",
+    "kind": "arm",
+    "availability": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "arm_c_open",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.25.01"
+   ],
+   "example": "Treatment and imaging streams, combined when windows overlap",
+   "def": "Activity",
+   "value": {
+    "label": "CT",
+    "kind": "assessment",
+    "track": "imaging_stream",
+    "combine": {
+     "with": [
+      "cycle_visit"
+     ],
+     "policy": "same_encounter_when_windows_overlap"
+    },
+    "schedule": {
+     "kind": "repeat",
+     "first": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "anchor",
+        "anchor": "randomization"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 8,
+        "unit": "week",
+        "calendar": "site"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 8,
+       "unit": "week",
+       "calendar": "site"
+      },
+      "count": null,
+      "openEnded": true,
+      "indexOrigin": 1,
+      "showAhead": 3
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.26.01"
+   ],
+   "example": "Drug A follow-up while Drug B continues",
+   "def": "Activity",
+   "value": {
+    "label": "Drug A 30-day safety follow-up",
+    "kind": "visit",
+    "track": "drug_a",
+    "schedule": {
+     "kind": "triggered",
+     "timing": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "occurrence_time",
+        "activity": "drug_a_dose",
+        "select": "last",
+        "basis": "actual_start",
+        "episode": "current"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 30,
+        "unit": "day",
+        "calendar": "site"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 3,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.27.01"
+   ],
+   "example": "Survival follow-up counted from randomization",
+   "def": "Activity",
+   "value": {
+    "label": "Survival contact",
+    "kind": "contact",
+    "modality": "phone",
+    "track": "follow_up",
+    "schedule": {
+     "kind": "repeat",
+     "first": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "anchor",
+        "anchor": "randomization"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 12,
+        "unit": "week",
+        "calendar": "site"
+       }
+      },
+      "windowStatus": "unstated"
+     },
+     "repeat": {
+      "basis": "fixed_grid",
+      "step": {
+       "kind": "calendar",
+       "amount": 12,
+       "unit": "week",
+       "calendar": "site"
+      },
+      "count": null,
+      "openEnded": true,
+      "indexOrigin": 1,
+      "showAhead": 2
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.28.01"
+   ],
+   "example": "A -> B: Drug A follow-up continues",
+   "def": "Rule",
+   "value": {
+    "label": "Keep Drug A follow-up after switch",
+    "trigger": {
+     "kind": "track_event",
+     "track": "arm_b",
+     "event": "entered"
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "activate",
+      "target": {
+       "activity": "drug_a_safety_fu",
+       "occurrences": "all"
+      }
+     }
+    ],
+    "once": "per_episode",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.29.01"
+   ],
+   "example": "Response, then toxicity",
+   "def": "Condition",
+   "value": {
+    "kind": "all",
+    "conditions": [
+     {
+      "kind": "in",
+      "value": {
+       "kind": "fact_value",
+       "fact": "response",
+       "select": "last"
+      },
+      "values": [
+       {
+        "kind": "literal",
+        "value": "CR"
+       },
+       {
+        "kind": "literal",
+        "value": "PR"
+       }
+      ]
+     },
+     {
+      "kind": "compare",
+      "left": {
+       "kind": "fact_value",
+       "fact": "ae",
+       "select": "last",
+       "field": "grade"
+      },
+      "op": "lte",
+      "right": {
+       "kind": "literal",
+       "value": 2
+      }
+     }
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.33.02"
+   ],
+   "example": "Until recovery or a maximum of 28 days",
+   "def": "Repeat",
+   "value": {
+    "basis": "previous_actual",
+    "step": {
+     "kind": "calendar",
+     "amount": 7,
+     "unit": "day",
+     "calendar": "site"
+    },
+    "count": null,
+    "openEnded": false,
+    "indexOrigin": 1,
+    "until": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "recovered",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "maxSpan": {
+     "kind": "calendar",
+     "amount": 28,
+     "unit": "day",
+     "calendar": "site"
+    }
+   }
+  },
+  {
+   "ids": [
+    "G7.34.01"
+   ],
+   "example": "Screening 2",
+   "def": "Action",
+   "value": {
+    "kind": "track_transition",
+    "track": "screening",
+    "change": "enter",
+    "episode": "new"
+   }
+  },
+  {
+   "ids": [
+    "G7.35.01"
+   ],
+   "example": "Course 2 after relapse",
+   "def": "Rule",
+   "value": {
+    "label": "Re-treatment course",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "relapse",
+     "basis": "confirmed"
+    },
+    "scope": "participant",
+    "condition": {
+     "kind": "track_state",
+     "track": "course",
+     "state": "completed",
+     "at": {
+      "kind": "as_of"
+     }
+    },
+    "actions": [
+     {
+      "kind": "track_transition",
+      "track": "course",
+      "change": "enter",
+      "episode": "new"
+     }
+    ],
+    "once": "every_time",
+    "maxApplications": 1,
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.36.02"
+   ],
+   "example": "ABC, BCA, CAB with washouts",
+   "def": "Track",
+   "value": {
+    "label": "Sequence with washouts",
+    "kind": "sequence",
+    "sequences": [
+     [
+      "a",
+      "wash_1",
+      "b",
+      "wash_2",
+      "c"
+     ],
+     [
+      "b",
+      "wash_1",
+      "c",
+      "wash_2",
+      "a"
+     ],
+     [
+      "c",
+      "wash_1",
+      "a",
+      "wash_2",
+      "b"
+     ]
+    ],
+    "sequenceFact": "sequence_assignment",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.37.02"
+   ],
+   "example": "Arm assignment starts the cycles",
+   "def": "Rule",
+   "value": {
+    "label": "Start cycles at randomization",
+    "trigger": {
+     "kind": "fact_recorded",
+     "fact": "arm_assignment",
+     "basis": "effective"
+    },
+    "scope": "participant",
+    "actions": [
+     {
+      "kind": "track_transition",
+      "track": "cycle",
+      "change": "enter",
+      "episode": "current"
+     }
+    ],
+    "once": "per_participant",
+    "source": [
+     "src"
+    ]
+   }
+  },
+  {
+   "ids": [
+    "G7.38.01"
+   ],
+   "example": "Week 8 +-7 days if eligible",
+   "def": "Activity",
+   "value": {
+    "label": "Week 8 visit",
+    "kind": "visit",
+    "when": {
+     "kind": "compare",
+     "left": {
+      "kind": "fact_value",
+      "fact": "eligible",
+      "select": "last"
+     },
+     "op": "eq",
+     "right": {
+      "kind": "literal",
+      "value": true
+     }
+    },
+    "schedule": {
+     "kind": "once",
+     "timing": {
+      "target": {
+       "kind": "shift",
+       "from": {
+        "kind": "anchor",
+        "anchor": "randomization"
+       },
+       "by": {
+        "kind": "calendar",
+        "amount": 8,
+        "unit": "week",
+        "calendar": "site"
+       }
+      },
+      "window": {
+       "early": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "late": {
+        "kind": "calendar",
+        "amount": 7,
+        "unit": "day",
+        "calendar": "site"
+       },
+       "inclusive": true
+      },
+      "windowStatus": "stated"
+     }
+    },
+    "source": [
+     "src"
+    ]
+   }
+  }
+ ]
+}

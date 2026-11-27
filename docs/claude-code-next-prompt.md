@@ -1,7 +1,90 @@
 # Current continuation prompt
 
-Updated 10 November 2026. **Current next action: any protocol in, correct patient schedule out** (goal, approach and
-problem stated; the solution is left to the session). Preserve the current uncommitted work on `kit/protocol-rules`.
+**Current launcher (27 November 2026):** paste the prompt in
+[protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md](protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md).
+The launcher text below for the same work is kept for reference.
+
+Updated 27 November 2026. **Current next action: the owner reviews the first NCT01852942 condition-inventory
+run and decides on finishing it, the proposed cost and instruction changes, and any further runs.** The stage
+is built (`backend/app/protocol_v3/conditions/`); the one approved live run stopped at 32 of 35 calls when the
+OpenAI credit ran out. No further paid calls (finishing the run, more NCT01852942 runs, Syneos, ARENA) without
+the owner's approval.
+
+```text
+Read AGENTS.md and docs/audits/nct01852942-condition-inventory-evaluation-2026-11-27.md (including "Changes
+applied after the evaluation"), then docs/protocol-v3-condition-inventory-design-2026-11-27.md (revision 3.1).
+The cost and instruction changes are in the code (explicit cache breakpoints, shared review titles, ci-2
+wording); the pathway/summary switches are off until tested. Ask me whether to finish the first run
+(--instructions ci-1, about $0.25) and whether to make a ci-2 test run (estimate $2.38 for NCT01852942,
+--plan; ci-2 also asks for compact JSON). Both need OpenAI credit. Do not make paid AI calls without my approval.
+Artifacts: .tmp/condition-inventory/nct01852942/.
+```
+
+- [Evaluation of the first run](audits/nct01852942-condition-inventory-evaluation-2026-11-27.md)
+- [NCT01852942 reference set](audits/nct01852942-condition-reference-2026-11-27.json)
+
+Previous launcher text for this work (design approval, now done):
+
+```text
+Read AGENTS.md, docs/protocol-v3-condition-inventory-requirement-2026-11-27.md,
+docs/protocol-v3-condition-inventory-simplification-request-2026-11-27.md,
+docs/protocol-v3-condition-inventory-caching-request-2026-11-27.md and
+docs/protocol-v3-condition-inventory-design-2026-11-27.md (revision 3.1). Check with me that revision 3.1 and its
+section 14 decisions are approved, then build phases 1-3 in order (no paid AI calls; the phase 4 NCT01852942
+and ARENA runs need separate approval). Check git status yourself. Keep the existing v3 tests passing.
+```
+
+- [Requirement, saved unchanged](protocol-v3-condition-inventory-requirement-2026-11-27.md)
+- [Simplification request, saved unchanged (current direction)](protocol-v3-condition-inventory-simplification-request-2026-11-27.md)
+- [Caching request, saved unchanged](protocol-v3-condition-inventory-caching-request-2026-11-27.md)
+- [Design, revision 3.1 (current)](protocol-v3-condition-inventory-design-2026-11-27.md);
+  superseded: [revision 3](protocol-v3-condition-inventory-design-2026-11-27-rev3.md),
+  [revision 1](protocol-v3-condition-inventory-design-2026-11-27-rev1.md),
+  [revision 2](protocol-v3-condition-inventory-design-2026-11-27-rev2.md) and its
+  [revision request](protocol-v3-condition-inventory-revision-request-2026-11-27.md)
+- [v3 PDF preservation handover](protocol-v3-pdf-preservation-handover-2026-11-27.md)
+
+## Previous launcher: CBS offline corpus, 15 November 2026 (superseded as the next action)
+
+Updated 15 November 2026. **Current next action: source-completeness and independent review after the
+eleven-protocol offline CBS batch.** Use assistant intelligence without paid LLM API calls. Keep CBS separate.
+
+```text
+Read AGENTS.md, prototypes/cbs/README.md, docs/cbs-eleven-protocol-offline-results-2026-11-15.md and
+docs/cbs-offline-corpus-continuation-2026-11-15.md. The eleven-protocol batch passed 401 focused checks;
+complete coverage and independent acceptance remain unfinished. Keep provider calls disabled.
+Do not integrate CBS into kit or treat historical app-integration approvals as CBS blockers.
+```
+
+- [Current offline corpus continuation](cbs-offline-corpus-continuation-2026-11-15.md)
+- [Eleven-protocol results](cbs-eleven-protocol-offline-results-2026-11-15.md)
+- [Previous CBS testing prompt, preserved](cbs-testing-continuation-prompt-2026-11-15.md)
+- [CBS implementation status](cbs-implementation-status-2026-11-15.md)
+- [CBS setup and guardrails](../prototypes/cbs/README.md)
+
+## Previous launcher: protocol as code, 14 November 2026 (superseded for current CBS scope)
+
+The text below is historical. Its kit-integration direction and pending seven decisions are not the
+current independent CBS task.
+
+Updated 14 November 2026. **Current next action: protocol as code, Phase 2 onward, only after the owner approves the
+design.** Phase 1 (read and plan) is done. Do not start Phase 2 until the owner has answered the seven decisions in
+section 9 of the design.
+
+```text
+Read AGENTS.md, docs/protocol-as-code-prompt-2026-11-14.md and docs/protocol-as-code-design-2026-11-14.md.
+Phase 1 is done. Check with me that the design and the decisions in its section 9 are approved, then
+continue from Phase 2 as the design's build order says. Check git status yourself.
+```
+
+- [Protocol as code prompt](protocol-as-code-prompt-2026-11-14.md)
+- [Protocol as code design](protocol-as-code-design-2026-11-14.md)
+- [Kit schema element inventory](kit-schema-element-inventory.md)
+
+## Previous launcher (10 November 2026, superseded as the next action; preserved)
+
+Updated 10 November 2026. Next action then: any protocol in, correct patient schedule out (goal, approach and
+problem stated; the solution left to the session). Its work was committed as `766d933`.
 
 ```text
 Read AGENTS.md and docs/kit-schedule-fidelity-prompt-2026-11-10.md, then carry out the prompt in that
@@ -9,7 +92,7 @@ file from the actual working tree. Check git status yourself; do not commit unle
 ```
 
 - [Kit schedule fidelity prompt](kit-schedule-fidelity-prompt-2026-11-10.md)
-- [Kit schema element inventory](kit-schema-element-inventory.md)
+- [Kit schedule fidelity log](kit-schedule-fidelity-log.md)
 
 ## Previous launcher (28 October 2026, superseded as the next action; preserved)
 

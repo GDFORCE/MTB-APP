@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mtb:kit:participant-record:3.0",
+  "title": "MTB participant schedule record, version 3",
+  "description": "What has happened to one participant, read by the schedule engine together with a kit-protocol-schedule-v3 definition. Append-only: a correction is a new record that supersedes an earlier one, so history and audit come from the records themselves. Ids in fact, activity, track and anchor refer to the definition.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {"const": "3.0"},
+    "definition": {
+      "type": "object",
+      "properties": {"protocolIdentifier": {"type": "string", "minLength": 1}, "revision": {"type": "integer", "minimum": 1}, "contentSha256": {"$ref": "#/$defs/Hash"}},
+      "required": ["protocolIdentifier", "revision", "contentSha256"],
+      "additionalProperties": false
+    },
+    "participant": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "site": {"type": "string", "minLength": 1},
+        "timezone": {"type": "string", "minLength": 1},
+        "identifiers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"kind": {"enum": ["screening", "enrolment", "randomization", "other"]}, "value": {"type": "string", "minLength": 1}, "episode": {"type": "integer", "minimum": 1}},
+            "required": ["kind", "value"], "additionalProperties": false
+          }
+        }
+      },
+      "required": ["id", "site", "timezone"],
+      "additionalProperties": false
+    },
+    "facts": {"type": "array", "items": {"$ref": "#/$defs/FactRecord"}},
+    "occurrences": {"type": "array", "items": {"$ref": "#/$defs/OccurrenceRecord"}},
+    "tracks": {"type": "array", "items": {"$ref": "#/$defs/TrackRecord"}},
+    "anchors": {"type": "array", "items": {"$ref": "#/$defs/AnchorRecord"}},
+    "contacts": {"type": "array", "items": {"$ref": "#/$defs/ContactAttempt"}},
+    "deviations": {"type": "array", "items": {"$ref": "#/$defs/Deviation"}}
+  },
+  "required": ["schemaVersion", "definition", "participant", "facts", "occurrences", "tracks", "anchors"],
+  "additionalProperties": false,
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,79}$"},
+    "RecordId": {"type": "string", "minLength": 1, "maxLength": 80},
+    "Hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "TimeValue": {
+      "description": "A recorded time with its precision. A date-only entry keeps precision 'date'; a timing rule that needs minutes then waits for the time instead of guessing it.",
+      "type": "object",
+      "properties": {
+        "date": {"type": "string", "format": "date"},
+        "instant": {"type": "string", "format": "date-time"},
+        "precision": {"enum": ["year", "month", "date", "hour", "minute", "second"]},
+        "estimated": {"type": "boolean"},
+        "timezone": {"type": "string", "minLength": 1}
+      },
+      "required": ["precision", "estimated"],
+      "additionalProperties": false,
+      "oneOf": [{"required": ["date"]}, {"required": ["instant"]}]
+    },
+    "FactRecord": {
+      "type": "object",
+      "properties": {
+        "recordId": {"$ref": "#/$defs/RecordId"},
+        "fact": {"$ref": "#/$defs/Id"},
+        "index": {"type": "integer", "minimum": 1},
+        "episode": {"type": "integer", "minimum": 1},
+        "state": {"enum": ["known", "pending", "unknown", "not_applicable", "invalid"]},
+        "value": {"type": ["string", "number", "boolean", "null"]},
+        "unit": {"type": "string", "minLength": 1},
+        "fields": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"type": ["string", "number", "boolean", "null"]}},
+        "occurred": {"$ref": "#/$defs/TimeValue"},
+        "ended": {"$ref": "#/$defs/TimeValue"},
+        "confirmed": {"$ref": "#/$defs/TimeValue"},
+        "effective": {"$ref": "#/$defs/TimeValue"},
+        "awareness": {"$ref": "#/$defs/TimeValue"},
+        "recordedAt": {"type": "string", "format": "date-time"},
+        "recordedBy": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "origin": {"enum": ["manual", "device", "external", "import", "engine"]},
+        "supersedes": {"$ref": "#/$defs/RecordId"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["recordId", "fact", "state", "recordedAt", "recordedBy", "origin"],
+      "additionalProperties": false,
+      "allOf": [{"if": {"required": ["supersedes"]}, "then": {"required": ["reason"]}}]
+    },
+    "OccurrenceRecord": {
+      "type": "object",
+      "properties": {
+        "recordId": {"$ref": "#/$defs/RecordId"},
+        "activity": {"$ref": "#/$defs/Id"},
+        "index": {"type": "integer", "minimum": 0},
+        "episode": {"type": "integer", "minimum": 1},
+        "status": {"enum": ["planned", "booked", "completed", "partial", "missed", "cancelled", "not_done", "failed", "withheld", "not_given", "refused"]},
+        "booked": {"$ref": "#/$defs/TimeValue"},
+        "actualStart": {"$ref": "#/$defs/TimeValue"},
+        "actualEnd": {"$ref": "#/$defs/TimeValue"},
+        "modality": {"enum": ["site", "home", "phone", "video", "remote", "inpatient", "local_lab"]},
+        "replaces": {
+          "type": "object",
+          "properties": {"activity": {"$ref": "#/$defs/Id"}, "index": {"type": "integer", "minimum": 0}},
+          "required": ["activity", "index"], "additionalProperties": false
+        },
+        "combinedWith": {"type": "array", "items": {"$ref": "#/$defs/RecordId"}},
+        "doseLevel": {"$ref": "#/$defs/Id"},
+        "recordedAt": {"type": "string", "format": "date-time"},
+        "recordedBy": {"type": "string", "minLength": 1},
+        "role": {"type": "string", "minLength": 1},
+        "origin": {"enum": ["manual", "device", "external", "import", "engine"]},
+        "supersedes": {"$ref": "#/$defs/RecordId"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["recordId", "activity", "index", "status", "recordedAt", "recordedBy", "origin"],
+      "additionalProperties": false,
+      "allOf": [{"if": {"required": ["supersedes"]}, "then": {"required": ["reason"]}}]
+    },
+    "TrackRecord": {
+      "type": "object",
+      "properties": {
+        "recordId": {"$ref": "#/$defs/RecordId"},
+        "track": {"$ref": "#/$defs/Id"},
+        "episode": {"type": "integer", "minimum": 1},
+        "identifier": {"type": "string", "minLength": 1},
+        "entered": {"$ref": "#/$defs/TimeValue"},
+        "exited": {"$ref": "#/$defs/TimeValue"},
+        "exitReason": {"type": "string", "minLength": 1},
+        "recordedAt": {"type": "string", "format": "date-time"},
+        "recordedBy": {"type": "string", "minLength": 1},
+        "origin": {"enum": ["manual", "device", "external", "import", "engine"]},
+        "supersedes": {"$ref": "#/$defs/RecordId"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["recordId", "track", "episode", "recordedAt", "recordedBy", "origin"],
+      "additionalProperties": false
+    },
+    "AnchorRecord": {
+      "type": "object",
+      "properties": {
+        "recordId": {"$ref": "#/$defs/RecordId"},
+        "anchor": {"$ref": "#/$defs/Id"},
+        "time": {"$ref": "#/$defs/TimeValue"},
+        "mode": {"enum": ["set", "replace", "restore_original"]},
+        "byRule": {"$ref": "#/$defs/Id"},
+        "recordedAt": {"type": "string", "format": "date-time"},
+        "recordedBy": {"type": "string", "minLength": 1},
+        "origin": {"enum": ["manual", "device", "external", "import", "engine"]},
+        "supersedes": {"$ref": "#/$defs/RecordId"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["recordId", "anchor", "mode", "recordedAt", "recordedBy", "origin"],
+      "additionalProperties": false
+    },
+    "ContactAttempt": {
+      "type": "object",
+      "properties": {
+        "activity": {"$ref": "#/$defs/Id"},
+        "index": {"type": "integer", "minimum": 0},
+        "at": {"$ref": "#/$defs/TimeValue"},
+        "method": {"enum": ["phone", "email", "sms", "letter", "home_visit", "other"]},
+        "outcome": {"enum": ["reached", "no_answer", "declined", "wrong_contact", "other"]},
+        "recordedBy": {"type": "string", "minLength": 1}
+      },
+      "required": ["activity", "at", "method", "outcome"],
+      "additionalProperties": false
+    },
+    "Deviation": {
+      "type": "object",
+      "properties": {
+        "activity": {"$ref": "#/$defs/Id"},
+        "index": {"type": "integer", "minimum": 0},
+        "kind": {"enum": ["out_of_window", "missed", "wrong_order", "minimum_gap", "precondition_not_met", "other"]},
+        "detectedAt": {"type": "string", "format": "date-time"},
+        "note": {"type": "string", "minLength": 1}
+      },
+      "required": ["activity", "kind", "detectedAt"],
+      "additionalProperties": false
+    }
+  }
+}
