@@ -1,0 +1,7 @@
+{
+  "name": "mtb-cbs-isolated-runtime",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test runtime.test.mjs"},
+  "dependencies": {"acorn": "8.15.0", "quickjs-emscripten": "0.31.0"}
+}

@@ -1,0 +1,15 @@
+function schedule(ctx,c){const v=ctx.values,w=writer(),{add,pending}=w,accounted={screen:'Seven-day screening',cycle:'Actual cycle starts',ic:'Seven-day actual chain',next:'Requires entered next cycle',overlap:'Conflicting start convention pending',imaging:'Only2/4/6IC3',hold:'Inclusive thresholds and PI approval',reduction:'Explicit recorded reductions',first_anc:'No forced first-event reduction',microscopy:'Positive urine only',csf:'Selected24–72h interval',stop:'Early final assessment'};
+ const actual={};for(const x of v.actual){if(!x.date||actual[x.key])throw Error('Invalid actual visit');actual[x.key]=x.date;}
+ const exhausted=v.arm.startsWith('PICN')&&v.reductions>2;
+ for(let n=1;n<=v.preview;n++){const key='c'+n,date=actual[key]||(n===1?v.first:null),cancel=exhausted||Boolean(v.stop&&date&&date>v.stop);
+ if(date)add(key,'Recorded/initial cycle visit','visit',['cycle','next'],date,{status:cancel?'cancelled':'planned'});else pending(key,'Actual cycle appointment required; no invented rebase policy','visit',['next']);
+ const level=v.arm==='PICN295'?[295,260,220][Math.min(v.reductions,2)]:v.arm==='PICN260'?[260,220,175][Math.min(v.reductions,2)]:null;
+ if(cancel)add(key+'.dose','No further treatment after stop/third PICN reduction','dose',['stop','reduction'],date,{status:'cancelled',parent:key});
+ else if(!date||n>1&&(!v.pi_approved||v.anc==null||v.anc<1.5||v.platelets==null||v.platelets<100))pending(key+'.dose','Cycle start, qualifying counts and PI approval required','dose',date?['hold']:['next'],{parent:key});
+ else add(key+'.dose','Assigned study infusion; simulation only','dose',['cycle','reduction'],date,{parent:key,details:{level}});
+ let previous=date;for(let i=1;i<=3;i++){const id=key+'.ic'+i,t=actual[id]||(previous?c.days(previous,7):null);if(t)add(id,'Intra-cycle '+i+' safety visit','visit',['ic'],t,{status:v.stop&&t>v.stop?'cancelled':'planned'});else pending(id,'Prior actual cycle/visit date required','visit',['ic']);if(i===3&&[2,4,6].includes(n)){if(t)add(id+'.imaging','Response imaging with consistent baseline modality','assessment',['imaging'],t,{parent:id,status:v.stop&&t>v.stop?'cancelled':'planned'});else pending(id+'.imaging','IC3 date required','assessment',['imaging'],{parent:id});}previous=t;}
+ if(v.csf_selected&&n>=2&&date&&!cancel)add(key+'.csf','PI-selected CSF; actual clock still needed for precise24–72h window','instruction',['csf'],null,{earliest:c.days(date,1),latest:c.days(date,3)});}
+ if(v.anc==null)w.questions.push(question('anc','Enter ANC for subsequent-cycle eligibility','number','runtime',['hold']));if(v.platelets==null)w.questions.push(question('platelets','Enter platelets for subsequent-cycle eligibility','number','runtime',['hold']));
+ if(v.urine_positive)add('urine.microscopy','Urinary sediment microscopy for positive protein/blood','assessment',['microscopy']);
+ if(v.stop||exhausted)pending('final','Arrange final study assessment as far as possible; actual date required','visit',['stop']);
+ return{rows:w.rows,questions:w.questions,accounted};}
