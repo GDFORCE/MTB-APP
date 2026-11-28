@@ -76,10 +76,12 @@ Waiting on me:
     (python -m app.protocol_v3.conditions ../.tmp/condition-inventory/nct01852942/step1 --instructions ci-1,
     about $0.25) and/or one ci-2 test run (about $2.38).
 (b) My review of the reference set.
-(c) The next issue: turn the inventory into rules the schedule engine can run (each linked to its
-    quotation, with checks that each rule can act), test that the schedule reacts as each quotation says,
-    and fix the engine gaps (a visit waiting on an unknown prerequisite shows "overdue"; an event without a
-    date is skipped instead of waiting; the order of steps within a visit is not checked).
+(c) The next stage (Issues 5-10): turn the inventory into inputs and executable rules. My requirement is
+    docs/protocol-v3-executable-rules-requirement-2026-11-27.md and its design is
+    docs/protocol-v3-executable-rules-design-2026-11-27.md; the design awaits my approval and its section 8
+    decisions. The Issues 1-3 work is committed as 3252e86.
+    Later stages, not yet started: patient-scenario testing of the rules, and engine fixes (a visit waiting
+    on an unknown prerequisite shows "overdue"; the order of steps within a visit is not checked).
 
 Start by confirming what you read, run the tests, and give me a short status (about 10 lines). Then ask me
 what to do next. Do not start building or calling the model before I answer.

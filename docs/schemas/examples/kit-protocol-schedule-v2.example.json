@@ -1,0 +1,472 @@
+{
+  "schemaVersion": "2.0",
+  "protocol": {
+    "title": "Synthetic MTB protocol",
+    "identifier": "SYN-MTB-001",
+    "versionLabel": "1",
+    "primaryDocument": "protocol_pdf",
+    "source": ["overview"]
+  },
+  "revision": {"number":1, "state": "draft"},
+  "documents": {
+    "protocol_pdf": {
+      "sha256": "d34399a0abd407fc22b62cb94ddb67cdb600992fe08293e1406e1e995e5e5968",
+      "name": "kit-protocol-schedule-v2.synthetic.pdf",
+      "mediaType": "application/pdf",
+      "physicalPages": 3
+    }
+  },
+  "evidence": {
+    "overview": {
+      "document": "protocol_pdf",
+      "page": 1,
+      "quote": "Study SYN-MTB-001, version 1. This is a synthetic scheduling example.",
+      "verification": "exact_text"
+    },
+    "sessions": {
+      "document": "protocol_pdf",
+      "page": 1,
+      "quote": "On the confirmed baseline day, run a separate site visit at 09:00 and at 17:00 in site local time.",
+      "verification": "exact_text"
+    },
+    "treatment": {
+      "document": "protocol_pdf",
+      "page": 1,
+      "quote": "Plan treatment administrations every 21 calendar days from baseline until treatment stops.",
+      "verification": "exact_text"
+    },
+    "imaging": {
+      "document": "protocol_pdf",
+      "page": 1,
+      "quote": "Plan imaging 56 calendar days after baseline and every 56 calendar days thereafter, independently of treatment.",
+      "verification": "exact_text"
+    },
+    "timezone": {
+      "document": "protocol_pdf",
+      "page": 1,
+      "quote": "For this example site use Asia/Kolkata time.",
+      "verification": "exact_text"
+    },
+    "followup": {
+      "document": "protocol_pdf",
+      "page": 2,
+      "quote": "When treatment stops, cancel future treatment administrations. Keep the safety follow-up 30 calendar days after the last actual administration ended.",
+      "verification": "exact_text"
+    },
+    "reviews": {
+      "document": "protocol_pdf",
+      "page": 2,
+      "quote": "Book the safety review three through seven calendar days after the later of safety clearance and eligibility confirmation. It must occur strictly before the recorded lab-validity deadline.",
+      "verification": "exact_text"
+    },
+    "missed": {
+      "document": "protocol_pdf",
+      "page": 2,
+      "quote": "After two consecutive missed dosing visits, pause future dosing visits pending documented clearance. After clearance, skip missed slots and keep the remaining dates.",
+      "verification": "exact_text"
+    },
+    "priority": {
+      "document": "protocol_pdf",
+      "page": 2,
+      "quote": "A permanent treatment stop takes priority over a temporary pause.",
+      "verification": "exact_text"
+    },
+    "closeout": {
+      "document": "protocol_pdf",
+      "page": 3,
+      "quote": "After a study-team member confirms closeout, add a site booking task for participants in safety follow-up.",
+      "verification": "exact_text"
+    },
+    "annex": {
+      "document": "protocol_pdf",
+      "page": 3,
+      "quote": "A further assessment uses a timing algorithm in a local annex. The annex is required to determine its date.",
+      "verification": "exact_text"
+    }
+  },
+  "coverage": [
+    {
+      "document": "protocol_pdf",
+      "area": "Baseline sessions and parallel visit streams",
+      "firstPage": 1,
+      "lastPage": 1,
+      "state": "captured",
+      "source": ["sessions","treatment","imaging"]
+    },
+    {
+      "document": "protocol_pdf",
+      "area": "Safety timing and treatment changes",
+      "firstPage": 2,
+      "lastPage": 2,
+      "state": "captured",
+      "source": ["followup","reviews","missed","priority"]
+    },
+    {
+      "document": "protocol_pdf",
+      "area": "Study closeout and referenced annex",
+      "firstPage": 3,
+      "lastPage": 3,
+      "state": "captured",
+      "source": ["closeout","annex"]
+    }
+  ],
+  "calendars": {
+    "site": {
+      "timezone": "Asia/Kolkata",
+      "nonWorkingWeekdays": [],
+      "holidays": [],
+      "nonexistentTime": "review",
+      "ambiguousTime": "review",
+      "source": ["timezone"]
+    }
+  },
+  "facts": {
+    "baseline_day": {
+      "label": "Baseline day",
+      "scope": "participant",
+      "valueType": "date",
+      "capture": "staff",
+      "captureRoles": ["pi","crc"],
+      "visibility": "site_team",
+      "source": ["sessions"]
+    },
+    "treatment_stop": {
+      "label": "Permanent treatment stop",
+      "scope": "participant",
+      "valueType": "event",
+      "capture": "staff",
+      "captureRoles": ["pi"],
+      "visibility": "site_team",
+      "source": ["followup"]
+    },
+    "safety_clearance": {
+      "label": "Safety clearance",
+      "scope": "participant",
+      "valueType": "event",
+      "capture": "staff",
+      "captureRoles": ["pi"],
+      "visibility": "site_team",
+      "source": ["reviews"]
+    },
+    "eligibility": {
+      "label": "Eligibility confirmation",
+      "scope": "participant",
+      "valueType": "event",
+      "capture": "staff",
+      "captureRoles": ["pi"],
+      "visibility": "site_team",
+      "source": ["reviews"]
+    },
+    "lab_valid_until": {
+      "label": "Lab validity deadline",
+      "scope": "participant",
+      "valueType": "event",
+      "capture": "staff",
+      "captureRoles": ["pi","crc"],
+      "visibility": "site_team",
+      "source": ["reviews"]
+    },
+    "review_booking": {
+      "label": "Safety review booking",
+      "scope": "participant",
+      "valueType": "instant",
+      "capture": "staff",
+      "captureRoles": ["pi","crc"],
+      "visibility": "site_team",
+      "source": ["reviews"]
+    },
+    "dose_clearance": {
+      "label": "Clearance after missed administrations",
+      "scope": "participant",
+      "valueType": "event",
+      "capture": "staff",
+      "captureRoles": ["pi"],
+      "visibility": "site_team",
+      "source": ["missed"]
+    },
+    "study_closeout": {
+      "label": "Study closeout confirmation",
+      "scope": "study",
+      "valueType": "event",
+      "capture": "staff",
+      "captureRoles": ["study_team"],
+      "visibility": "site_team",
+      "source": ["closeout"]
+    }
+  },
+  "anchors": {
+    "baseline": {
+      "label": "Confirmed baseline day",
+      "scope": "participant",
+      "time": {"kind": "fact_date", "fact": "baseline_day", "select": {"kind": "first"}},
+      "source": ["sessions"]
+    },
+    "last_actual_dose": {
+      "label": "Last actual administration ended",
+      "scope": "participant",
+      "time": {
+        "kind": "occurrence_time",
+        "activity": "dose",
+        "select": {"kind": "last"},
+        "basis": "actual_end",
+        "episode": "current"
+      },
+      "source": ["followup"]
+    },
+    "review_ready": {
+      "label": "Later of both review confirmations",
+      "scope": "participant",
+      "time": {
+        "kind": "choose",
+        "pick": "latest",
+        "availability": "require_all",
+        "from": [
+          {"kind": "fact_time", "fact": "safety_clearance", "select": {"kind": "last"}, "field": "confirmed"},
+          {"kind": "fact_time", "fact": "eligibility", "select": {"kind": "last"}, "field": "confirmed"}
+        ]
+      },
+      "source": ["reviews"]
+    }
+  },
+  "tracks": {
+    "baseline_sessions": {"label": "Baseline sessions", "kind": "phase", "source": ["sessions"]},
+    "treatment": {"label": "Treatment", "kind": "phase", "source": ["treatment"]},
+    "imaging": {"label": "Independent imaging", "kind": "series", "source": ["imaging"]},
+    "safety": {"label": "Safety follow-up", "kind": "phase", "source": ["followup"]}
+  },
+  "activities": {
+    "day1_am": {
+      "label": "Morning site visit",
+      "kind": "visit",
+      "code": "D1-AM",
+      "track": "baseline_sessions",
+      "visibility": "participant",
+      "modality": "site",
+      "source": ["sessions"],
+      "schedule": {
+        "kind": "once",
+        "timing": {
+          "target": {"kind": "local_clock", "date": {"kind": "anchor", "anchor": "baseline"}, "at": "09:00", "calendar": "site"},
+          "bounds": [],
+          "windowStatus": "exact"
+        }
+      }
+    },
+    "day1_pm": {
+      "label": "Evening site visit",
+      "kind": "visit",
+      "code": "D1-PM",
+      "track": "baseline_sessions",
+      "visibility": "participant",
+      "modality": "site",
+      "source": ["sessions"],
+      "schedule": {
+        "kind": "once",
+        "timing": {
+          "target": {"kind": "local_clock", "date": {"kind": "anchor", "anchor": "baseline"}, "at": "17:00", "calendar": "site"},
+          "bounds": [],
+          "windowStatus": "exact"
+        }
+      }
+    },
+    "dose": {
+      "label": "Treatment administration",
+      "kind": "administration",
+      "track": "treatment",
+      "visibility": "participant",
+      "source": ["treatment"],
+      "schedule": {
+        "kind": "repeat",
+        "first": {"target": {"kind": "anchor", "anchor": "baseline"}, "bounds": [], "windowStatus": "unstated"},
+        "repeat": {
+          "basis": "fixed_grid",
+          "step": {"kind": "calendar", "amount":21, "unit": "day", "calendar": "site"},
+          "count": null,
+          "openEnded": true,
+          "indexOrigin": 1
+        }
+      }
+    },
+    "imaging": {
+      "label": "Imaging",
+      "kind": "visit",
+      "track": "imaging",
+      "visibility": "participant",
+      "source": ["imaging"],
+      "schedule": {
+        "kind": "repeat",
+        "first": {
+          "target": {
+            "kind": "shift",
+            "from": {"kind": "anchor", "anchor": "baseline"},
+            "by": {"kind": "calendar", "amount":56, "unit": "day", "calendar": "site"}
+          },
+          "bounds": [],
+          "windowStatus": "unstated"
+        },
+        "repeat": {
+          "basis": "fixed_grid",
+          "step": {"kind": "calendar", "amount":56, "unit": "day", "calendar": "site"},
+          "count": null,
+          "openEnded": true,
+          "indexOrigin": 1
+        }
+      }
+    },
+    "safety_follow_up": {
+      "label": "Safety follow-up",
+      "kind": "visit",
+      "track": "safety",
+      "visibility": "participant",
+      "source": ["followup"],
+      "schedule": {
+        "kind": "triggered",
+        "timing": {
+          "target": {
+            "kind": "shift",
+            "from": {"kind": "anchor", "anchor": "last_actual_dose"},
+            "by": {"kind": "calendar", "amount":30, "unit": "day", "calendar": "site"}
+          },
+          "bounds": [],
+          "windowStatus": "unstated"
+        }
+      }
+    },
+    "safety_review": {
+      "label": "Site books the safety review in the feasible window",
+      "kind": "visit",
+      "track": "safety",
+      "visibility": "participant",
+      "source": ["reviews"],
+      "schedule": {
+        "kind": "booked",
+        "bookingFact": "review_booking",
+        "timing": {
+          "target": null,
+          "windowStatus": "stated",
+          "bounds": [
+            {
+              "side": "earliest",
+              "at": {
+                "kind": "shift",
+                "from": {"kind": "anchor", "anchor": "review_ready"},
+                "by": {"kind": "calendar", "amount":3, "unit": "day", "calendar": "site"}
+              },
+              "inclusive": true
+            },
+            {
+              "side": "latest",
+              "at": {
+                "kind": "shift",
+                "from": {"kind": "anchor", "anchor": "review_ready"},
+                "by": {"kind": "calendar", "amount":7, "unit": "day", "calendar": "site"}
+              },
+              "inclusive": true
+            },
+            {
+              "side": "latest",
+              "at": {"kind": "fact_time", "fact": "lab_valid_until", "select": {"kind": "last"}, "field": "effective"},
+              "inclusive": false
+            }
+          ]
+        }
+      }
+    },
+    "closeout_booking": {
+      "label": "Book the study closeout appointment",
+      "kind": "staff_task",
+      "track": "safety",
+      "visibility": "site_team",
+      "source": ["closeout"],
+      "schedule": {
+        "kind": "triggered",
+        "timing": {"target": {"kind": "trigger_time", "basis": "effective"}, "bounds": [], "windowStatus": "unstated"}
+      },
+      "responsibleRoles": ["crc","pi"]
+    },
+    "annex_assessment": {
+      "label": "Additional assessment",
+      "kind": "assessment",
+      "track": "safety",
+      "visibility": "site_team",
+      "source": ["annex"],
+      "schedule": {"kind": "pending", "issue": "missing_annex"}
+    }
+  },
+  "rules": {
+    "stop_and_follow_up": {
+      "label": "Stop future doses and activate safety follow-up",
+      "trigger": {"kind": "fact_recorded", "fact": "treatment_stop", "basis": "effective"},
+      "scope": "participant",
+      "once": "per_episode",
+      "source": ["followup"],
+      "actions": [
+        {
+          "kind": "cancel",
+          "target": {"activity": "dose", "occurrences": {"kind": "all_future", "sameTime": "exclude"}},
+          "reason": "Permanent treatment stop"
+        },
+        {"kind": "track_transition", "track": "safety", "change": "start", "episode": "new"},
+        {"kind": "activate", "target": {"activity": "safety_follow_up", "occurrences": {"kind": "triggering"}}}
+      ]
+    },
+    "misses_hold": {
+      "label": "Pause after two consecutive misses",
+      "trigger": {
+        "kind": "condition_became_true",
+        "asOf": {"kind": "as_of"},
+        "condition": {
+          "kind": "compare",
+          "left": {
+            "kind": "metric",
+            "op": "consecutive",
+            "series": {"kind": "occurrences", "activity": "dose", "episode": "current"},
+            "to": {"kind": "as_of"},
+            "where": {"kind": "candidate_status", "status": "missed"},
+            "orderBy": "occurrence_index"
+          },
+          "op": "gte",
+          "right": {"kind": "literal", "value":2}
+        }
+      },
+      "scope": "participant",
+      "once": "per_trigger",
+      "source": ["missed"],
+      "actions": [
+        {
+          "kind": "pause",
+          "target": {"activity": "dose", "occurrences": {"kind": "all_future", "sameTime": "exclude"}},
+          "resumeAt": {"kind": "fact_time", "fact": "dose_clearance", "select": {"kind": "last"}, "field": "effective"},
+          "onResume": "skip"
+        },
+        {"kind": "request_input", "fact": "dose_clearance"}
+      ]
+    },
+    "closeout_for_safety": {
+      "label": "Ask the site to book closeout during safety follow-up",
+      "trigger": {"kind": "fact_recorded", "fact": "study_closeout", "basis": "effective"},
+      "scope": "study",
+      "appliesWhen": {"kind": "track_active", "track": "safety", "at": {"kind": "trigger_time", "basis": "effective"}},
+      "once": "per_trigger",
+      "source": ["closeout"],
+      "actions": [{"kind": "activate", "target": {"activity": "closeout_booking", "occurrences": {"kind": "triggering"}}}]
+    }
+  },
+  "precedence": [
+    {
+      "higherRule": "stop_and_follow_up",
+      "lowerRule": "misses_hold",
+      "mode": "wins_on_overlap",
+      "source": ["priority"]
+    }
+  ],
+  "openItems": {
+    "missing_annex": {
+      "reason": "missing_protocol_detail",
+      "description": "The annex that defines the additional assessment timing is missing from the supplied source.",
+      "affects": [{"collection": "activities", "id": "annex_assessment"}],
+      "source": ["annex"],
+      "blocking": true
+    }
+  }
+}

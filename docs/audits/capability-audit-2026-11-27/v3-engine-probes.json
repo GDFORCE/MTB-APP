@@ -1,0 +1,350 @@
+[
+ {
+  "probe": "any",
+  "capability": "OR logic (any)",
+  "expected": "grade-2 neutropenia applies; grade-2 rash does not",
+  "actual": "1 / 0 applications",
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "not_nested",
+  "capability": "NOT over nested AND with 'in'",
+  "expected": "related grade 2 applies; unrelated grade 2 does not",
+  "actual": "1 / 0",
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "between",
+  "capability": "numeric range (between, inclusive)",
+  "expected": "0.5, 0.8, 1.0 apply; 1.2 does not",
+  "actual": "[1, 1, 1, 0]",
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "duration",
+  "capability": "time between two inputs (duration value)",
+  "expected": "41 days after consent applies; 21 days does not",
+  "actual": "1 / 0",
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "compare_inputs",
+  "capability": "compare one input with another (baseline x factor, math)",
+  "expected": "the fall to 1.5 from 4.0 applies once",
+  "actual": "1 application(s)",
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "history_metric",
+  "capability": "count of earlier records meeting a condition (history)",
+  "expected": "applies at the second grade>=3 event only",
+  "actual": [
+   "2028-03-20"
+  ],
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "change_timing",
+  "capability": "reschedule the next occurrence (change_timing)",
+  "expected": "the next CT moves to 2028-03-15",
+  "actual": {
+   "before": [
+    "2028-03-30",
+    "2028-05-25",
+    "2028-07-20"
+   ],
+   "after": [
+    "2028-03-15",
+    "2028-05-25",
+    "2028-07-20"
+   ],
+   "error": null
+  },
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "change_interval",
+  "capability": "change a repeat's interval from a date (change_interval)",
+  "expected": "CT every 12 weeks after the event",
+  "actual": {
+   "before": [
+    "2028-03-30",
+    "2028-05-25",
+    "2028-07-20",
+    "2028-09-14"
+   ],
+   "after": [
+    "2028-03-30",
+    "2028-06-22",
+    "2028-09-14",
+    "2028-12-07"
+   ],
+   "error": null
+  },
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "combine",
+  "capability": "combine two appointments (combine_appointments)",
+  "expected": "some occurrence shows it is combined",
+  "actual": {
+   "applied": 1,
+   "occurrencesMarked": 0,
+   "timesChanged": 0,
+   "sample": []
+  },
+  "pass": false,
+  "note": "only a note is added; times are not changed and 'when' is not evaluated"
+ },
+ {
+  "probe": "business_days",
+  "capability": "business-day offsets (Mon-Fri, site calendar)",
+  "expected": "Friday 3 March + 5 business days = 2028-03-10",
+  "actual": [
+   "2028-03-10"
+  ],
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "cancel",
+  "capability": "cancel the next occurrence (cancel)",
+  "expected": "the 2028-03-30 CT is cancelled",
+  "actual": [
+   [
+    "2028-03-30",
+    "cancelled"
+   ],
+   [
+    "2028-05-25",
+    "due"
+   ],
+   [
+    "2028-07-20",
+    "planned"
+   ],
+   [
+    "2028-09-14",
+    "planned"
+   ],
+   [
+    "2028-11-09",
+    "planned"
+   ]
+  ],
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "substitute",
+  "capability": "change how a visit is done (substitute modality)",
+  "expected": "the next CT shows modality phone",
+  "actual": {
+   "occurrencesShowingPhone": 1,
+   "error": null
+  },
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "rule_chain",
+  "capability": "one rule's result triggers another (set_fact -> fact_recorded)",
+  "expected": "EOT visit activated",
+  "actual": {
+   "applied": [
+    "a_stop",
+    "b_eot"
+   ],
+   "eot": 1,
+   "error": null
+  },
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "set_anchor",
+  "capability": "move a reference date (set_anchor replace)",
+  "expected": "Day 1 becomes 2028-03-08",
+  "actual": {
+   "before": "2028-02-07T09:05+01:00",
+   "after": "2028-03-08"
+  },
+  "pass": true,
+  "note": "dates counted from actual doses do not move, as defined"
+ },
+ {
+  "probe": "became_true",
+  "capability": "trigger when a condition becomes true (condition_became_true)",
+  "expected": "applies once, on 2028-03-10",
+  "actual": [
+   "2028-03-10"
+  ],
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "correction",
+  "capability": "a corrected record replaces the original (supersedes)",
+  "expected": "applies before the correction, not after",
+  "actual": "1 / 0",
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "repeat_trigger",
+  "capability": "repeated events: every time vs once vs a limit",
+  "expected": "every_time 2, per_participant 1, limit 1",
+  "actual": {
+   "every_time": 2,
+   "per_participant": 1,
+   "maxApplications=1": 1
+  },
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "missing_waits",
+  "capability": "missing value waits, is not treated as 'no'",
+  "expected": "rule listed as waiting for the grade",
+  "actual": [
+   {
+    "rule": "probe",
+    "at": "2028-03-01",
+    "waitingFor": [
+     "Adverse event grade not recorded"
+    ]
+   }
+  ],
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "absence",
+  "capability": "'no SAE within 7 days' with nothing recorded",
+  "expected": "decided once the 7 days have passed",
+  "actual": {
+   "nothingElseRecorded": {
+    "applied": 0,
+    "waiting": [
+     [
+      "whether Serious adverse event happens by then"
+     ]
+    ]
+   },
+   "afterAnUnrelatedLaterEntry": {
+    "applied": 1
+   }
+  },
+  "pass": false,
+  "note": "the absence is decided only when some other record is entered after the period; then no record counts as absent"
+ },
+ {
+  "probe": "derived",
+  "capability": "a calculated (derived) input",
+  "expected": "computed by the engine from its calculation",
+  "actual": {
+   "calculation": "irt",
+   "waiting": [
+    {
+     "rule": "probe",
+     "at": "2028-03-01",
+     "waitingFor": [
+      "BMI not recorded yet"
+     ]
+    }
+   ],
+   "applied": 0,
+   "error": null
+  },
+  "pass": false,
+  "note": "the engine never runs calculations: the derived input stays unknown"
+ },
+ {
+  "probe": "pending",
+  "capability": "a rule with a 'pending' placeholder",
+  "expected": "never applies; listed as waiting on the open item",
+  "actual": {
+   "applied": 0,
+   "waiting": [
+    {
+     "rule": "probe",
+     "at": "2028-03-01",
+     "waitingFor": [
+      "open item oi_survival_window"
+     ]
+    }
+   ],
+   "error": null
+  },
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "hours_deadline",
+  "capability": "reporting deadline in hours (24 h from awareness)",
+  "expected": "latest = 2028-03-02T15:30",
+  "actual": [
+   {
+    "status": "overdue",
+    "earliest": "2028-03-01T15:30+01:00",
+    "latest": "2028-03-02T15:30+01:00"
+   }
+  ],
+  "pass": true,
+  "note": ""
+ },
+ {
+  "probe": "asymmetric_window",
+  "capability": "asymmetric window (-3/+10 days)",
+  "expected": "earliest = target - 3, latest = target + 10",
+  "actual": [
+   {
+    "target": "2028-03-30",
+    "earliest": "2028-03-27",
+    "latest": "2028-04-09"
+   }
+  ],
+  "pass": true,
+  "note": "checked by reading the three dates"
+ },
+ {
+  "probe": "study_scope",
+  "capability": "study-wide event",
+  "expected": "applies only when the study event is in this participant's record",
+  "actual": "without the record: 0; with it: 1",
+  "pass": true,
+  "note": "nothing in v3 copies a study event into every participant's record"
+ },
+ {
+  "probe": "precedence",
+  "capability": "two rules acting on the same occurrence, one declared higher",
+  "expected": "the higher rule's effect wins",
+  "actual": {
+   "order": [
+    "r_b",
+    "r_a"
+   ],
+   "ct": [
+    [
+     "2028-03-04",
+     "overdue"
+    ],
+    [
+     "2028-03-30",
+     "cancelled"
+    ]
+   ],
+   "error": null
+  },
+  "pass": false,
+  "note": "precedence only orders application; read the outcome"
+ }
+]

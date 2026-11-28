@@ -1,0 +1,1045 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mtb:kit:protocol-schedule:2.0",
+  "title": "MTB protocol schedule artifact",
+  "description": "Versioned, source-backed draft or reviewed definition extracted from a protocol. Runtime records are stored separately.",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {"const": "2.0"},
+    "protocol": {"$ref": "#/$defs/Protocol"},
+    "revision": {"$ref": "#/$defs/Revision"},
+    "documents": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/Id"},
+      "additionalProperties": {"$ref": "#/$defs/SourceDocument"},
+      "minProperties": 1
+    },
+    "evidence": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/Id"},
+      "additionalProperties": {"$ref": "#/$defs/Evidence"}
+    },
+    "coverage": {"type": "array", "items": {"$ref": "#/$defs/Coverage"}},
+    "calendars": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/Id"},
+      "additionalProperties": {"$ref": "#/$defs/Calendar"}
+    },
+    "facts": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Fact"}},
+    "anchors": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Anchor"}},
+    "tracks": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Track"}},
+    "activities": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/Id"},
+      "additionalProperties": {"$ref": "#/$defs/Activity"}
+    },
+    "rules": {"type": "object", "propertyNames": {"$ref": "#/$defs/Id"}, "additionalProperties": {"$ref": "#/$defs/Rule"}},
+    "precedence": {"type": "array", "items": {"$ref": "#/$defs/Precedence"}},
+    "openItems": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/Id"},
+      "additionalProperties": {"$ref": "#/$defs/OpenItem"}
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "protocol",
+    "revision",
+    "documents",
+    "evidence",
+    "coverage",
+    "calendars",
+    "facts",
+    "anchors",
+    "tracks",
+    "activities",
+    "rules",
+    "precedence",
+    "openItems"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"revision": {"properties": {"state": {"enum": ["approved","superseded"]}}}}},
+      "then": {
+        "properties": {
+          "revision": {"required": ["approval"]},
+          "openItems": {"additionalProperties": {"properties": {"blocking": {"const":false}}}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "Id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,79}$"},
+    "Hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "Date": {"type": "string", "format": "date"},
+    "Instant": {"type": "string", "format": "date-time"},
+    "Pending": {
+      "type": "object",
+      "properties": {"kind": {"const": "pending"}, "issue": {"$ref": "#/$defs/Id"}},
+      "required": ["kind","issue"],
+      "additionalProperties": false
+    },
+    "SourceDocument": {
+      "type": "object",
+      "properties": {
+        "sha256": {"$ref": "#/$defs/Hash"},
+        "name": {"type": "string", "minLength":1},
+        "mediaType": {"enum": ["application/pdf","text/plain"]},
+        "physicalPages": {"type": "integer", "minimum":1}
+      },
+      "required": ["sha256","name","mediaType"],
+      "additionalProperties": false
+    },
+    "Evidence": {
+      "type": "object",
+      "properties": {
+        "document": {"$ref": "#/$defs/Id"},
+        "page": {"type": "integer", "minimum":1},
+        "section": {"type": "string", "minLength":1},
+        "table": {"type": "string", "minLength":1},
+        "row": {"type": "string", "minLength":1},
+        "column": {"type": "string", "minLength":1},
+        "footnote": {"type": "string", "minLength":1},
+        "quote": {"type": "string", "minLength":1},
+        "verification": {"enum": ["exact_text","visual_verified","awaiting_review","conflict"]},
+        "pageLabel": {"type": "string", "minLength":1}
+      },
+      "required": ["document","page","quote","verification"],
+      "additionalProperties": false
+    },
+    "Coverage": {
+      "type": "object",
+      "properties": {
+        "document": {"$ref": "#/$defs/Id"},
+        "area": {"type": "string", "minLength":1},
+        "firstPage": {"type": "integer", "minimum":1},
+        "lastPage": {"type": "integer", "minimum":1},
+        "state": {"enum": ["captured","verified_absent","unreviewed","unreadable","conflict"]},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+      },
+      "required": ["document","area","firstPage","lastPage","state"],
+      "additionalProperties": false
+    },
+    "Protocol": {
+      "type": "object",
+      "properties": {
+        "title": {"anyOf": [{"type": "string", "minLength":1},{"type": "null"}]},
+        "identifier": {"anyOf": [{"type": "string", "minLength":1},{"type": "null"}]},
+        "versionLabel": {"anyOf": [{"type": "string", "minLength":1},{"type": "null"}]},
+        "registryIds": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/Id"},
+          "additionalProperties": {"type": "string", "minLength":1}
+        },
+        "primaryDocument": {"$ref": "#/$defs/Id"},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+      },
+      "required": ["title","identifier","versionLabel","primaryDocument"],
+      "additionalProperties": false
+    },
+    "Revision": {
+      "type": "object",
+      "properties": {
+        "number": {"type": "integer", "minimum":1},
+        "state": {"enum": ["draft","approved","superseded"]},
+        "previousContentSha256": {"$ref": "#/$defs/Hash"},
+        "approval": {
+          "type": "object",
+          "properties": {
+            "by": {"$ref": "#/$defs/Id"},
+            "at": {"$ref": "#/$defs/Instant"},
+            "contentSha256": {"$ref": "#/$defs/Hash"}
+          },
+          "required": ["by","at","contentSha256"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["number","state"],
+      "additionalProperties": false
+    },
+    "Calendar": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "timezone": {"type": "string", "minLength":1},
+            "nonWorkingWeekdays": {"type": "array", "items": {"$ref": "#/$defs/Weekday"}, "uniqueItems":true},
+            "holidays": {"type": "array", "items": {"$ref": "#/$defs/Date"}, "uniqueItems":true},
+            "nonexistentTime": {"enum": ["review","next_valid"]},
+            "ambiguousTime": {"enum": ["review","earlier","later"]},
+            "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+          },
+          "required": ["timezone","nonWorkingWeekdays","holidays","nonexistentTime","ambiguousTime","source"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "site_binding"},
+            "label": {"type": "string", "minLength":1},
+            "source": {"$ref": "#/$defs/EvidenceIds"}
+          },
+          "required": ["kind","label","source"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Weekday": {"enum": ["mon","tue","wed","thu","fri","sat","sun"]},
+    "Span": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "elapsed"},
+            "amount": {"type": "number"},
+            "unit": {"enum": ["second","minute","hour","day","week"]}
+          },
+          "required": ["kind","amount","unit"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "calendar"},
+            "amount": {"type": "integer"},
+            "unit": {"enum": ["day","week","month","year"]},
+            "calendar": {"$ref": "#/$defs/Id"},
+            "missingDay": {"enum": ["clamp","next_month","review"]}
+          },
+          "required": ["kind","amount","unit","calendar"],
+          "additionalProperties": false,
+          "allOf": [{"if": {"properties": {"unit": {"enum": ["month","year"]}}}, "then": {"required": ["missingDay"]}}]
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "business"}, "amount": {"type": "integer"}, "calendar": {"$ref": "#/$defs/Id"}},
+          "required": ["kind","amount","calendar"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Fact": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength":1},
+        "scope": {"enum": ["participant","site","cohort","study"]},
+        "valueType": {"enum": ["boolean","choice","number","quantity","date","instant","event","text"]},
+        "choices": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true},
+        "unit": {"type": "string", "minLength":1},
+        "capture": {"enum": ["staff","participant","external","derived"]},
+        "captureRoles": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true},
+        "visibility": {"enum": ["participant","site_team","restricted"]},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+      },
+      "required": ["label","scope","valueType","capture","visibility","source"],
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"valueType": {"const": "choice"}}}, "then": {"required": ["choices"]}},
+        {"if": {"properties": {"valueType": {"const": "quantity"}}}, "then": {"required": ["unit"]}},
+        {"if": {"properties": {"capture": {"const": "staff"}}}, "then": {"required": ["captureRoles"]}}
+      ]
+    },
+    "FactSeries": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "facts"},
+        "fact": {"$ref": "#/$defs/Id"},
+        "where": {"$ref": "#/$defs/Condition"},
+        "observedBy": {"$ref": "#/$defs/Time"}
+      },
+      "required": ["kind","fact"],
+      "additionalProperties": false
+    },
+    "ActivitySeries": {
+      "type": "object",
+      "properties": {
+        "kind": {"const": "occurrences"},
+        "activity": {"$ref": "#/$defs/Id"},
+        "where": {"$ref": "#/$defs/Condition"},
+        "episode": {"enum": ["current","all"]}
+      },
+      "required": ["kind","activity","episode"],
+      "additionalProperties": false
+    },
+    "Series": {"oneOf": [{"$ref": "#/$defs/FactSeries"},{"$ref": "#/$defs/ActivitySeries"}]},
+    "Selection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "first"}},
+          "required": ["kind"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "last"}},
+          "required": ["kind"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "previous"}},
+          "required": ["kind"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "same_index"}},
+          "required": ["kind"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "nth"}, "number": {"type": "integer", "minimum":1}},
+          "required": ["kind","number"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "triggering"}},
+          "required": ["kind"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Time": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "as_of"}},
+          "required": ["kind"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "candidate_time"},
+            "basis": {"enum": ["target","booked","actual_start","actual_end","completed","effective","recorded"]}
+          },
+          "required": ["kind","basis"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "date"}, "value": {"$ref": "#/$defs/Date"}},
+          "required": ["kind","value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "instant"}, "value": {"$ref": "#/$defs/Instant"}},
+          "required": ["kind","value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "anchor"}, "anchor": {"$ref": "#/$defs/Id"}},
+          "required": ["kind","anchor"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "fact_time"},
+            "fact": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "field": {"enum": ["occurred","started","ended","detected","confirmed","effective","recorded","resolved"]},
+            "where": {"$ref": "#/$defs/Condition"}
+          },
+          "required": ["kind","fact","select","field"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "fact_date"}, "fact": {"$ref": "#/$defs/Id"}, "select": {"$ref": "#/$defs/Selection"}},
+          "required": ["kind","fact","select"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "occurrence_time"},
+            "activity": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "basis": {"enum": ["target","booked","actual_start","actual_end","completed"]},
+            "episode": {"enum": ["current","all"]},
+            "where": {"$ref": "#/$defs/Condition"}
+          },
+          "required": ["kind","activity","select","basis","episode"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "trigger_time"}, "basis": {"enum": ["effective","recorded"]}},
+          "required": ["kind","basis"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "shift"}, "from": {"$ref": "#/$defs/Time"}, "by": {"$ref": "#/$defs/Span"}},
+          "required": ["kind","from","by"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "choose"},
+            "pick": {"enum": ["earliest","latest"]},
+            "availability": {"enum": ["require_all","available_provisional","available_confirmed"]},
+            "from": {"type": "array", "items": {"$ref": "#/$defs/Time"}, "minItems":2}
+          },
+          "required": ["kind","pick","availability","from"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "estimate"},
+            "required": {"$ref": "#/$defs/Time"},
+            "provisional": {"$ref": "#/$defs/Time"}
+          },
+          "required": ["kind","required","provisional"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "study_day"},
+            "from": {"$ref": "#/$defs/Time"},
+            "day": {"type": "integer"},
+            "dayOne": {"enum": ["day_0","day_1"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind","from","day","dayOne","calendar"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "local_clock"},
+            "date": {"$ref": "#/$defs/Time"},
+            "at": {"type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind","date","at","calendar"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "align_weekday"},
+            "from": {"$ref": "#/$defs/Time"},
+            "weekday": {"$ref": "#/$defs/Weekday"},
+            "direction": {"enum": ["on_or_before","on_or_after","nearest"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind","from","weekday","direction","calendar"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "weekday_in_month"},
+            "month": {"$ref": "#/$defs/Time"},
+            "weekday": {"$ref": "#/$defs/Weekday"},
+            "ordinal": {"enum": [1,2,3,4,5,"last"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind","month","weekday","ordinal","calendar"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "align_business_day"},
+            "from": {"$ref": "#/$defs/Time"},
+            "direction": {"enum": ["on_or_before","on_or_after","nearest"]},
+            "calendar": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind","from","direction","calendar"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "Value": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "literal"},
+            "value": {"type": ["string","number","boolean"]},
+            "unit": {"type": "string", "minLength":1}
+          },
+          "required": ["kind","value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "fact_value"},
+            "fact": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "where": {"$ref": "#/$defs/Condition"}
+          },
+          "required": ["kind","fact","select"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "candidate_value"}},
+          "required": ["kind"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "metric"},
+            "op": {"enum": ["count","consecutive","sum","minimum","maximum","average"]},
+            "series": {"$ref": "#/$defs/Series"},
+            "from": {"$ref": "#/$defs/Time"},
+            "to": {"$ref": "#/$defs/Time"},
+            "where": {"$ref": "#/$defs/Condition"},
+            "orderBy": {"enum": ["occurrence_index","effective_time"]}
+          },
+          "required": ["kind","op","series","orderBy"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "duration"},
+            "from": {"$ref": "#/$defs/Time"},
+            "to": {"$ref": "#/$defs/Time"},
+            "unit": {"enum": ["second","minute","hour","day","week"]}
+          },
+          "required": ["kind","from","to","unit"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "math"},
+            "op": {"enum": ["add","subtract","multiply","divide"]},
+            "left": {"$ref": "#/$defs/Value"},
+            "right": {"$ref": "#/$defs/Value"}
+          },
+          "required": ["kind","op","left","right"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "Condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "candidate_status"},
+            "status": {"enum": ["planned","booked","completed","missed","cancelled","withheld","not_given"]}
+          },
+          "required": ["kind","status"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "literal"}, "value": {"type": "boolean"}},
+          "required": ["kind","value"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "all"},
+            "conditions": {"type": "array", "items": {"$ref": "#/$defs/Condition"}, "minItems":1}
+          },
+          "required": ["kind","conditions"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "any"},
+            "conditions": {"type": "array", "items": {"$ref": "#/$defs/Condition"}, "minItems":1}
+          },
+          "required": ["kind","conditions"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "not"}, "condition": {"$ref": "#/$defs/Condition"}},
+          "required": ["kind","condition"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "compare"},
+            "left": {"$ref": "#/$defs/Value"},
+            "op": {"enum": ["eq","ne","lt","lte","gt","gte"]},
+            "right": {"$ref": "#/$defs/Value"}
+          },
+          "required": ["kind","left","op","right"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "time_compare"},
+            "left": {"$ref": "#/$defs/Time"},
+            "op": {"enum": ["eq","ne","lt","lte","gt","gte"]},
+            "right": {"$ref": "#/$defs/Time"}
+          },
+          "required": ["kind","left","op","right"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "occurrence_status"},
+            "activity": {"$ref": "#/$defs/Id"},
+            "select": {"$ref": "#/$defs/Selection"},
+            "status": {"enum": ["planned","booked","completed","missed","cancelled","withheld","not_given"]},
+            "asOf": {"$ref": "#/$defs/Time"}
+          },
+          "required": ["kind","activity","select","status","asOf"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "event_presence"},
+            "fact": {"$ref": "#/$defs/Id"},
+            "expects": {"enum": ["present","absent"]},
+            "from": {"$ref": "#/$defs/Time"},
+            "through": {"$ref": "#/$defs/Time"},
+            "confirmedCompleteBy": {"$ref": "#/$defs/Id"}
+          },
+          "required": ["kind","fact","expects","from","through","confirmedCompleteBy"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "track_active"}, "track": {"$ref": "#/$defs/Id"}, "at": {"$ref": "#/$defs/Time"}},
+          "required": ["kind","track","at"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "Track": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength":1},
+        "kind": {"enum": ["phase","arm","cohort","regimen","series","substudy"]},
+        "parent": {"$ref": "#/$defs/Id"},
+        "entry": {"$ref": "#/$defs/Condition"},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+      },
+      "required": ["label","kind","source"],
+      "additionalProperties": false
+    },
+    "Anchor": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength":1},
+        "scope": {"enum": ["participant","site","cohort","study"]},
+        "time": {"$ref": "#/$defs/Time"},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+      },
+      "required": ["label","scope","time","source"],
+      "additionalProperties": false
+    },
+    "Bound": {
+      "type": "object",
+      "properties": {
+        "side": {"enum": ["earliest","latest"]},
+        "at": {"$ref": "#/$defs/Time"},
+        "inclusive": {"type": "boolean"},
+        "when": {"$ref": "#/$defs/Condition"},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+      },
+      "required": ["side","at","inclusive"],
+      "additionalProperties": false
+    },
+    "Timing": {
+      "type": "object",
+      "properties": {
+        "target": {"anyOf": [{"$ref": "#/$defs/Time"},{"type": "null"}]},
+        "bounds": {"type": "array", "items": {"$ref": "#/$defs/Bound"}},
+        "windowStatus": {"enum": ["stated","unstated","exact","pending"]},
+        "issue": {"$ref": "#/$defs/Id"}
+      },
+      "required": ["target","bounds","windowStatus"],
+      "additionalProperties": false,
+      "allOf": [
+        {"if": {"properties": {"windowStatus": {"const": "pending"}}}, "then": {"required": ["issue"]}},
+        {
+          "if": {"properties": {"windowStatus": {"const": "exact"}}},
+          "then": {"properties": {"target": {"$ref": "#/$defs/Time"}}}
+        },
+        {
+          "if": {"properties": {"target": {"type": "null"}, "windowStatus": {"const": "stated"}}},
+          "then": {"properties": {"bounds": {"minItems":1}}}
+        }
+      ]
+    },
+    "Repeat": {
+      "type": "object",
+      "properties": {
+        "basis": {"enum": ["fixed_grid","previous_actual","previous_target"]},
+        "step": {"$ref": "#/$defs/Span"},
+        "count": {"anyOf": [{"type": "integer", "minimum":1},{"type": "null"}]},
+        "until": {"$ref": "#/$defs/Condition"},
+        "maxSpan": {"$ref": "#/$defs/Span"},
+        "openEnded": {"type": "boolean"},
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"fromIndex": {"type": "integer", "minimum":1}, "step": {"$ref": "#/$defs/Span"}},
+            "required": ["fromIndex","step"],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "indexOrigin": {"enum": [0,1]}
+      },
+      "required": ["basis","step","count","openEnded","indexOrigin"],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"openEnded": {"const":false}, "count": {"type": "null"}}},
+          "then": {"anyOf": [{"required": ["until"]},{"required": ["maxSpan"]}]}
+        }
+      ]
+    },
+    "Schedule": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "once"}, "timing": {"$ref": "#/$defs/Timing"}},
+          "required": ["kind","timing"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "repeat"}, "first": {"$ref": "#/$defs/Timing"}, "repeat": {"$ref": "#/$defs/Repeat"}},
+          "required": ["kind","first","repeat"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "triggered"},
+            "timing": {"$ref": "#/$defs/Timing"},
+            "repeat": {"$ref": "#/$defs/Repeat"}
+          },
+          "required": ["kind","timing"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "booked"},
+            "bookingFact": {"$ref": "#/$defs/Id"},
+            "timing": {"allOf": [{"$ref": "#/$defs/Timing"},{"properties": {"target": {"type": "null"}}}]}
+          },
+          "required": ["kind","bookingFact","timing"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "Activity": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength":1},
+        "kind": {
+          "enum": ["visit","procedure","administration","assessment","monitoring_period","obligation","staff_task"]
+        },
+        "code": {"type": "string", "minLength":1},
+        "track": {"$ref": "#/$defs/Id"},
+        "parent": {"$ref": "#/$defs/Id"},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true},
+        "visibility": {"enum": ["participant","site_team","restricted"]},
+        "when": {"$ref": "#/$defs/Condition"},
+        "schedule": {"$ref": "#/$defs/Schedule"},
+        "duration": {"$ref": "#/$defs/Span"},
+        "completionFact": {"$ref": "#/$defs/Id"},
+        "modality": {"enum": ["site","home","phone","remote"]},
+        "resultReuse": {
+          "type": "object",
+          "properties": {
+            "fact": {"$ref": "#/$defs/Id"},
+            "validFor": {"$ref": "#/$defs/Span"},
+            "relativeTo": {"$ref": "#/$defs/Time"}
+          },
+          "required": ["fact","validFor","relativeTo"],
+          "additionalProperties": false
+        },
+        "instructions": {"type": "array", "items": {"type": "string", "minLength":1}},
+        "responsibleRoles": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems": 1, "uniqueItems": true}
+      },
+      "required": ["label","kind","track","source","visibility","schedule"],
+      "additionalProperties": false
+    },
+    "Trigger": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "fact_recorded"},
+            "fact": {"$ref": "#/$defs/Id"},
+            "basis": {"enum": ["occurred","confirmed","effective","recorded"]}
+          },
+          "required": ["kind","fact","basis"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "activity_status"},
+            "activity": {"$ref": "#/$defs/Id"},
+            "status": {"enum": ["planned","booked","completed","missed","cancelled","withheld","not_given"]}
+          },
+          "required": ["kind","activity","status"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "time_reached"}, "at": {"$ref": "#/$defs/Time"}},
+          "required": ["kind","at"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "condition_became_true"},
+            "condition": {"$ref": "#/$defs/Condition"},
+            "asOf": {"$ref": "#/$defs/Time"}
+          },
+          "required": ["kind","condition","asOf"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "EffectTarget": {
+      "type": "object",
+      "properties": {
+        "activity": {"$ref": "#/$defs/Id"},
+        "occurrences": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "triggering"}},
+              "required": ["kind"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "next"}},
+              "required": ["kind"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "next_n"}, "count": {"type": "integer", "minimum":1}},
+              "required": ["kind","count"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "nth"}, "n": {"type": "integer", "minimum":1}},
+              "required": ["kind","n"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "all_future"}, "sameTime": {"enum": ["include","exclude"]}},
+              "required": ["kind","sameTime"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "until"}, "at": {"$ref": "#/$defs/Time"}, "inclusive": {"type": "boolean"}},
+              "required": ["kind","at","inclusive"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {"kind": {"const": "matching"}, "where": {"$ref": "#/$defs/Condition"}},
+              "required": ["kind","where"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["activity","occurrences"],
+      "additionalProperties": false
+    },
+    "Action": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "activate"}, "target": {"$ref": "#/$defs/EffectTarget"}},
+          "required": ["kind","target"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "cancel"},
+            "target": {"$ref": "#/$defs/EffectTarget"},
+            "reason": {"type": "string", "minLength":1}
+          },
+          "required": ["kind","target","reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "change_timing"},
+            "target": {"$ref": "#/$defs/EffectTarget"},
+            "timing": {"$ref": "#/$defs/Timing"}
+          },
+          "required": ["kind","target","timing"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "change_interval"},
+            "target": {"$ref": "#/$defs/EffectTarget"},
+            "step": {"$ref": "#/$defs/Span"},
+            "from": {"$ref": "#/$defs/Time"}
+          },
+          "required": ["kind","target","step","from"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "pause"},
+            "target": {"$ref": "#/$defs/EffectTarget"},
+            "resumeAt": {"anyOf": [{"$ref": "#/$defs/Time"},{"type": "null"}]},
+            "onResume": {"enum": ["shift","skip","unchanged"]}
+          },
+          "required": ["kind","target","resumeAt","onResume"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "resume"}, "target": {"$ref": "#/$defs/EffectTarget"}},
+          "required": ["kind","target"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "track_transition"},
+            "track": {"$ref": "#/$defs/Id"},
+            "change": {"enum": ["start","end"]},
+            "episode": {"enum": ["current","new"]}
+          },
+          "required": ["kind","track","change","episode"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"kind": {"const": "request_input"}, "fact": {"$ref": "#/$defs/Id"}},
+          "required": ["kind","fact"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "dose_plan"},
+            "target": {"$ref": "#/$defs/EffectTarget"},
+            "change": {"enum": ["step","set","hold","omit","discontinue"]},
+            "value": {"$ref": "#/$defs/Value"}
+          },
+          "required": ["kind","target","change"],
+          "additionalProperties": false,
+          "allOf": [{"if": {"properties": {"change": {"enum": ["step","set"]}}}, "then": {"required": ["value"]}}]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "combine_appointments"},
+            "first": {"$ref": "#/$defs/EffectTarget"},
+            "second": {"$ref": "#/$defs/EffectTarget"},
+            "when": {"$ref": "#/$defs/Condition"},
+            "keepTimeFrom": {"enum": ["first","second"]}
+          },
+          "required": ["kind","first","second","when","keepTimeFrom"],
+          "additionalProperties": false
+        },
+        {"$ref": "#/$defs/Pending"}
+      ]
+    },
+    "Rule": {
+      "type": "object",
+      "properties": {
+        "label": {"type": "string", "minLength":1},
+        "trigger": {"$ref": "#/$defs/Trigger"},
+        "condition": {"$ref": "#/$defs/Condition"},
+        "scope": {"enum": ["participant","site","cohort","study"]},
+        "appliesWhen": {"$ref": "#/$defs/Condition"},
+        "actions": {"type": "array", "items": {"$ref": "#/$defs/Action"}, "minItems":1},
+        "once": {"enum": ["per_trigger","per_episode","per_scope"]},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+      },
+      "required": ["label","trigger","scope","actions","once","source"],
+      "additionalProperties": false
+    },
+    "Precedence": {
+      "type": "object",
+      "properties": {
+        "higherRule": {"$ref": "#/$defs/Id"},
+        "lowerRule": {"$ref": "#/$defs/Id"},
+        "mode": {"enum": ["apply_first","wins_on_overlap"]},
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+      },
+      "required": ["higherRule","lowerRule","mode","source"],
+      "additionalProperties": false
+    },
+    "OpenItem": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "enum": [
+            "ambiguous",
+            "missing_protocol_detail",
+            "evidence_conflict",
+            "unreadable",
+            "unimplemented_operation",
+            "missing_reference",
+            "unsupported"
+          ]
+        },
+        "description": {"type": "string", "minLength":1},
+        "affects": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "collection": {"enum": ["facts","anchors","tracks","activities","rules"]},
+              "id": {"$ref": "#/$defs/Id"}
+            },
+            "required": ["collection","id"],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "source": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true},
+        "blocking": {"type": "boolean"}
+      },
+      "required": ["reason","description","affects","blocking"],
+      "additionalProperties": false
+    },
+    "EvidenceIds": {"type": "array", "items": {"$ref": "#/$defs/Id"}, "minItems":1, "uniqueItems":true}
+  }
+}

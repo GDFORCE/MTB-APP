@@ -1,0 +1,107 @@
+{
+ "requirements": 748,
+ "conditions": 394,
+ "inventoryComplete": false,
+ "byKind": {},
+ "byClass": {
+  "RECORDING": 46,
+  "EXCEPTION": 24,
+  "OUTSIDE": 188,
+  "ELIGIBILITY": 89,
+  "BRANCH": 38,
+  "TREATMENT_CHANGE": 49,
+  "VISIT_PROCEDURE": 176,
+  "EVENT_FOLLOWUP": 29,
+  "PROHIBITION": 12,
+  "SEQUENCE": 6,
+  "REPORTING": 55,
+  "WITHDRAWAL_END": 15,
+  "STUDY_LEVEL": 21
+ },
+ "timingStated": 346,
+ "kit": {
+  "all": {
+   "Outside scheduling scope": 234,
+   "Supported through composition": 219,
+   "Fully supported": 188,
+   "Unverified": 14,
+   "Partially supported": 93
+  },
+  "action": {
+   "Outside scheduling scope": 219,
+   "Supported through composition": 151,
+   "Fully supported": 179,
+   "Unverified": 10,
+   "Partially supported": 84
+  },
+  "branch_action": {
+   "Supported through composition": 10,
+   "Fully supported": 9,
+   "Outside scheduling scope": 15,
+   "Partially supported": 9
+  },
+  "branch": {
+   "Supported through composition": 38
+  },
+  "exception": {
+   "Supported through composition": 20,
+   "Unverified": 4
+  },
+  "timing": {
+   "Supported through composition": 106,
+   "Fully supported": 96,
+   "Unverified": 4,
+   "Outside scheduling scope": 84,
+   "Partially supported": 56
+  },
+  "conditions": {
+   "Outside scheduling scope": 109,
+   "Supported through composition": 127,
+   "Fully supported": 80,
+   "Unverified": 8,
+   "Partially supported": 70
+  }
+ },
+ "v3": {
+  "all": {
+   "Outside scheduling scope": 234,
+   "Supported through composition": 459,
+   "Unverified": 14,
+   "Partially supported": 35,
+   "Schema only": 6
+  },
+  "action": {
+   "Outside scheduling scope": 219,
+   "Supported through composition": 379,
+   "Unverified": 10,
+   "Partially supported": 29,
+   "Schema only": 6
+  },
+  "branch_action": {
+   "Supported through composition": 22,
+   "Outside scheduling scope": 15,
+   "Partially supported": 6
+  },
+  "branch": {
+   "Supported through composition": 38
+  },
+  "exception": {
+   "Supported through composition": 20,
+   "Unverified": 4
+  },
+  "timing": {
+   "Supported through composition": 230,
+   "Unverified": 4,
+   "Outside scheduling scope": 84,
+   "Partially supported": 22,
+   "Schema only": 6
+  },
+  "conditions": {
+   "Outside scheduling scope": 109,
+   "Supported through composition": 247,
+   "Unverified": 8,
+   "Partially supported": 26,
+   "Schema only": 4
+  }
+ }
+}
