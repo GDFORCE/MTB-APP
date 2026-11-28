@@ -33,12 +33,13 @@ function windowLine(row: KitVisitRow) {
  * withoutEvents  the same with no events logged (to find visits an event cancelled)
  * baseline       the plan with no visits recorded and no events (to find visits that moved)
  */
-export function patientTimeline({ model, participant, current, withoutEvents, baseline, today, conditionOf }: {
+export function patientTimeline({ model, participant, current, withoutEvents, baseline, today, conditionOf, groupByMonth = false }: {
   model: KitModel; participant: KitParticipant; current: KitSchedule; withoutEvents: KitSchedule; baseline: KitSchedule;
   today: string; conditionOf: (visitId: string) => string | null;
+  groupByMonth?: boolean;
 }) {
   const defs = new Map(model.visits.map((v) => [v.id, v]));
-  const askAnchors = new Set(model.anchors.filter((a) => a.kind === "ask" && a.scope !== "study").map((a) => a.id));
+  const askAnchors = new Set(model.anchors.filter((a) => a.kind === "ask" && (groupByMonth || a.scope !== "study")).map((a) => a.id));
   const visitsOf = (s: KitSchedule) => s.rows.filter((r): r is KitVisitRow => r.type === "visit");
   const planned = new Map(visitsOf(baseline).map((r) => [r.key, r.date]));
   const currentVisits = visitsOf(current);
@@ -189,9 +190,11 @@ export function patientTimeline({ model, participant, current, withoutEvents, ba
       const y = parts(d.date).y;
       if (y !== lastYear) { d.year = y; lastYear = y; }
     }
+    const label = groupByMonth ? (d.date ? monthYear(d.date) : "Dates to enter") : d.phase;
+    const key = phaseKey(label);
     const last = groups[groups.length - 1];
-    if (last && last.key === phaseKey(d.phase)) last.rows.push(d);
-    else groups.push({ label: d.phase, key: phaseKey(d.phase), rows: [d] });
+    if (last?.key === key) last.rows.push(d);
+    else groups.push({ label, key, rows: [d] });
   }
 
   const sections: PatientSection[] = groups.map((g, gi) => {

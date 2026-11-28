@@ -357,3 +357,22 @@ def test_the_analysis_job_reports_blockers_with_the_model(monkeypatch):
     assert rules["MISSED_VISIT_TESTS_CARRIED_OVER"]["quote_found"] is True
     assert rules["WEEKDAY"]["quote_found"] is False and "blocked" not in rules["WEEKDAY"]
     assert result["model"]["pattern_rules"][0]["blocked"] == "no_handler"
+
+
+def test_business_days_keep_working_days_only_when_the_protocol_names_them():
+    """Counting standard (28 Nov 2026): Monday to Friday is never assumed; the protocol or the site states it."""
+    raw = sample()
+    vid = first_visit(raw)
+    base = {"pattern": "BUSINESS_DAYS", "visits": [vid], "quote": "q", "page": 1}
+    model = saved(with_rules(
+        {**base, "id": "named", "params": {"business_days": 3, "within": True, "excludes_holidays": False,
+                                           "working_days": ["Thursday", "sunday", "monday", "tuesday", "wednesday"]}},
+        {**base, "id": "unnamed", "params": {"business_days": 3, "within": True, "excludes_holidays": True}},
+        {**base, "id": "bad", "params": {"business_days": 3, "within": True, "excludes_holidays": False,
+                                         "working_days": ["funday"]}},
+    ))
+    rules = {r["id"]: r for r in model["pattern_rules"]}
+    assert rules["named"]["params"]["working_days"] == ["monday", "tuesday", "wednesday", "thursday", "sunday"]
+    assert "working_days" not in rules["unnamed"]["params"] and "blocked" not in rules["unnamed"]
+    assert "working_days" in rules["bad"]["blocked"]
+    assert "never assumed" in patterns.PATTERNS["BUSINESS_DAYS"].prompt

@@ -200,7 +200,7 @@ export type KitModel = {
   protocol: { title?: string; number?: string | null; sponsor?: string | null; phase?: string | null;
     indication?: string | null; version?: string | null; date?: string | null; design?: string };
   arms: { id: string; name: string; description: string }[];
-  anchors: { id: string; label: string; kind: "start" | "relative" | "ask" | "last_visit"; question?: string | null; optional?: boolean;
+  anchors: { id: string; label: string; kind: "start" | "relative" | "ask" | "last_visit"; question?: string | null; optional?: boolean; note?: string | null;
     /** "last_visit": the date of the last of these visits still on the schedule (last dose given). */
     last_of?: string[];
     /** "last_visit" with daily dosing between visits: a logged early stop (a rule ending the schedule) is the last dose. */
@@ -276,6 +276,9 @@ export type KitParticipant = {
   withheld?: Record<string, string>;
   /** Server-owned: confirmed study-wide events applied to this participant (never sent back). */
   studyEffects?: KitStudyEffect[];
+  /** The participant's site calendar: working days ("monday" … "sunday") and holidays (YYYY-MM-DD). Business-day
+   * rules use it when the protocol does not name the working days itself; nothing is assumed without it. */
+  calendar?: { workingDays?: string[]; holidays?: string[] };
 };
 /** What a row still needs before it can be dated (a finding, a recommendation, a booking). */
 export type KitNeed = { input: string; label: string; kind: string; roles: string[]; at: string; options?: number[] };

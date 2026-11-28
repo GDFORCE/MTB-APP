@@ -159,7 +159,7 @@ export default function KitScheduleScreen() {
     </Text>}
     {draft && <>
       {!!preview?.error && <Text style={f.error}>{preview.error}</Text>}
-      {preview?.preview && <WorkflowReview workflow={preview.preview.workflow} model={preview.preview.model}
+      {preview?.preview && <WorkflowReview initialTab="Sample calendar" workflow={preview.preview.workflow} model={preview.preview.model}
         previous={saved?.workflow} site={draft.siteAnswers} resolutions={draft.resolutions}
         onEdit={(key, op) => setDraft((prior) => prior && { ...prior, blockEdits: { ...prior.blockEdits, [key]: op } })}
         onResolve={(key, value) => setDraft((prior) => prior && { ...prior, resolutions: { ...prior.resolutions, [key]: value } })} />}

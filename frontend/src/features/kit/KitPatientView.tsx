@@ -164,6 +164,8 @@ export function KitPatientView({ record, loadError, canEdit, onBack, persist, mo
           <Text style={f.hint}>{q.options.find((o) => o.value === p.answers[q.id])?.label || p.answers[q.id] || "Pending input"}</Text>
         </Pressable>)}
       {canEdit && <Baselines record={record} onSet={(measureId) => open({ kind: "baseline", id: measureId })} />}
+      {canEdit && <SiteCalendarCard model={record.model} calendar={p.calendar} saving={saving}
+        onSave={(calendar) => save({ ...p, calendar })} />}
     </>}
 
     {sheet?.kind === "visit" && p && <VisitSheet row={sheet.row} saving={saving} error={sheetError} onClose={() => setSheet(null)}
@@ -286,6 +288,52 @@ function answerText(check: NonNullable<KitVisitRow["check"]>, a: NonNullable<Kit
 }
 
 /** A decision answered with a number ("Eosinophil count, × ULN"). */
+const CALENDAR_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
+/** What the site calendar must hold for this model's business-day rules: the working days when the protocol does
+ * not name them, and the holiday list when the protocol skips holidays. Nothing is assumed without it. */
+export function siteCalendarNeeds(model: KitPatientRecord["model"]): { workingDays: boolean; holidays: boolean } {
+  const rules = (model.pattern_rules || []).filter((r) => r.pattern === "BUSINESS_DAYS" && !r.blocked);
+  return {
+    workingDays: rules.some((r) => !(Array.isArray(r.params?.working_days) && r.params.working_days.length)),
+    holidays: rules.some((r) => !!r.params?.excludes_holidays),
+  };
+}
+
+function SiteCalendarCard({ model, calendar, saving, onSave }: {
+  model: KitPatientRecord["model"]; calendar?: KitParticipant["calendar"]; saving: boolean;
+  onSave: (calendar: NonNullable<KitParticipant["calendar"]>) => void;
+}) {
+  const needs = siteCalendarNeeds(model);
+  const [days, setDays] = useState<string[]>(calendar?.workingDays || []);
+  const [holidays, setHolidays] = useState((calendar?.holidays || []).join(", "));
+  if (!needs.workingDays && !needs.holidays) return null;
+  const parsedHolidays = holidays.split(",").map((h) => h.trim()).filter(Boolean);
+  const holidaysOk = parsedHolidays.every((h) => /^\d{4}-\d{2}-\d{2}$/.test(h));
+  return <View style={s.check}>
+    <Text style={f.label}>Site calendar</Text>
+    <Text style={f.hint}>The protocol counts business days{needs.holidays ? " and skips public holidays" : ""}. Enter this site's
+      {needs.workingDays ? " working days" : ""}{needs.workingDays && needs.holidays ? " and" : ""}{needs.holidays ? " holidays" : ""}; until then those visits have no date.</Text>
+    {needs.workingDays && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+      {CALENDAR_DAYS.map((d) => {
+        const on = days.includes(d);
+        return <Pressable key={d} accessibilityRole="button" accessibilityState={{ selected: on }}
+          onPress={() => setDays(on ? days.filter((x) => x !== d) : [...days, d])}
+          style={{ borderWidth: 1, borderColor: on ? G.accent : "#C9D2DD", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 }}>
+          <Text style={[f.hint, on && { color: G.accent }]}>{d.slice(0, 3)}</Text>
+        </Pressable>;
+      })}
+    </View>}
+    {needs.holidays && <TextInput value={holidays} onChangeText={setHolidays} placeholder="Holidays: YYYY-MM-DD, YYYY-MM-DD"
+      autoCapitalize="none" style={{ borderWidth: 1, borderColor: "#C9D2DD", borderRadius: 8, padding: 8, marginTop: 6 }} />}
+    {needs.holidays && !holidaysOk && <Text style={f.error}>Write each holiday as YYYY-MM-DD, separated by commas.</Text>}
+    <FlowButton label="Save site calendar" variant="secondary" loading={saving}
+      disabled={(needs.workingDays && !days.length) || !holidaysOk}
+      onPress={() => onSave({ ...(needs.workingDays || calendar?.workingDays ? { workingDays: CALENDAR_DAYS.filter((d) => days.includes(d)) } : {}),
+                             ...(needs.holidays ? { holidays: parsedHolidays } : {}) })} />
+  </View>;
+}
+
 function NumberAnswer({ value, saving, onSave }: { value: string | null; saving: boolean; onSave: (value: string) => void }) {
   const [text, setText] = useState(value ?? "");
   const parsed = parseMeasured(text, "value");
