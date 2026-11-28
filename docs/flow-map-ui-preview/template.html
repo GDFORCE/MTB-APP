@@ -1,0 +1,426 @@
+<title>Flow Map Preview</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Spline+Sans+Mono:wght@500&display=swap">
+<style>
+/* Layout: the app's own screens (kit's "Focus" look: frontend/src/features/kit/focus.ts, FlowScreen.tsx,
+   PatientTimeline.tsx) as phones on a pale green ground, each beside a short explanation, in pipeline order.
+   Light only, by choice: the app itself has no dark theme, and this page shows it as it is. */
+:root {
+  color-scheme: light;
+  --bg: #FFFFFF; --ground: #EEF2EC; --ink: #16352A; --muted: #5C6B63; --accent: #2E6B4F; --line: #DCE3DA;
+  --soft: #EEF2EC; --track: #E4EBDD; --tag: #E7EFDF; --tag-ink: #3B5A2E; --selected: #F2F7EE;
+  --amber-bg: #FBF1DC; --amber-ink: #6B4700; --amber-text: #8A5300; --amber-line: #C9A35C;
+  --violet: #5B4A9E; --violet-bg: #EFECF8; --violet-ink: #4A3C85; --violet-line: #B9AEE6; --violet-card: #FBFAFF;
+  --red-bg: #FBEAE5; --red-ink: #8F2F1B; --error: #B42318; --grey-bg: #EEF1EE; --grey-ink: #3F4A44;
+  --todo: #8C9A92; --struck: #C3CCC6; --event: #B4432A; --wait: #B07A1E; --on-accent: #FFFFFF;
+  --shade: rgba(22, 53, 42, 0.45);
+  --font: "Figtree", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "Spline Sans Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+* { box-sizing: border-box }
+body { background: var(--ground); color: var(--ink); font: 15px/1.5 var(--font); margin: 0 }
+button { font: inherit; color: inherit }
+button:focus-visible, textarea:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+.wrap { max-width: 1160px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)) }
+
+header.top { background: var(--bg); border-bottom: 1px solid var(--line) }
+header.top .wrap { padding-block: 32px 24px; display: grid; gap: 10px }
+.eyebrow { color: var(--accent); font-weight: 600; font-size: 12px; letter-spacing: 1.6px; text-transform: uppercase }
+h1 { font-weight: 600; font-size: clamp(26px, 4vw, 34px); line-height: 1.2; letter-spacing: -0.4px; margin: 0; text-wrap: balance; max-width: 30ch }
+.lede { color: var(--muted); margin: 0; max-width: 66ch }
+nav.jump { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px }
+
+.chip { min-height: 40px; padding: 0 14px; display: inline-flex; align-items: center; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--ink); font-weight: 500; font-size: 14px; text-decoration: none; cursor: pointer }
+.chip.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600 }
+.chips { display: flex; flex-wrap: wrap; gap: 8px }
+
+section.part { padding-block: 40px 8px }
+.grid { display: grid; grid-template-columns: minmax(0, 1fr) 392px; gap: 32px; align-items: start }
+@media (max-width: 920px) { .grid { grid-template-columns: minmax(0, 1fr) } }
+.explain { display: grid; gap: 14px; min-width: 0 }
+.explain h2 { font-weight: 600; font-size: 24px; line-height: 1.25; margin: 0; text-wrap: balance }
+.explain p { margin: 0; color: var(--muted); max-width: 62ch }
+.panel { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: grid; gap: 10px; min-width: 0 }
+.panel h3 { font-weight: 600; font-size: 15px; margin: 0 }
+.steps-list { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px }
+@media (max-width: 640px) { .steps-list { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+.stage { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 2px }
+.stage b { font-weight: 600; font-size: 13px } .stage span { color: var(--muted); font-size: 12px; line-height: 17px }
+.diagram { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px; overflow-x: auto }
+.diagram pre.mermaid { margin: 0; min-width: 700px; background: var(--bg); color: var(--ink) }
+.mono { font-family: var(--mono); font-size: 11px }
+.small { font-size: 12px; line-height: 17px } .muted { color: var(--muted) }
+
+/* the phone: kit's FlowScreen */
+.phone { background: var(--bg); border: 1px solid var(--line); border-radius: 28px; overflow: hidden; position: relative;
+  height: 780px; display: flex; flex-direction: column; width: 100%; max-width: 392px; justify-self: center;
+  box-shadow: 0 1px 2px rgba(22, 53, 42, 0.06), 0 16px 40px rgba(22, 53, 42, 0.10) }
+@media (max-width: 920px) { .phone { height: 720px } }
+.fs-head { display: flex; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--line); flex: none }
+.fs-side { width: 44px; display: flex; align-items: center } .fs-side.right { width: 96px; justify-content: flex-end }
+.fs-title { flex: 1; text-align: center; font-weight: 600; font-size: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.fs-body { flex: 1; overflow-y: auto; padding: 24px 22px 32px }
+.fs-heading { font-weight: 600; font-size: 28px; line-height: 35px; letter-spacing: -0.4px; margin-top: 12px; text-wrap: balance }
+.fs-sub { color: var(--muted); font-size: 15px; line-height: 22px; margin-top: 12px }
+.event-btn { min-height: 36px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg);
+  color: var(--accent); font-weight: 600; font-size: 13px; cursor: pointer }
+.tabs { margin-top: 18px }
+
+/* banners and section heads: KitPatientView / PatientTimeline */
+.banners { display: grid; gap: 8px; margin-top: 16px }
+.banner { display: flex; align-items: center; gap: 10px; border: 1px solid; border-radius: 12px; padding: 12px 14px; font-size: 13px; line-height: 18px }
+.banner > span { flex: 1 } .banner b { font-weight: 600 }
+.banner button { background: none; border: 0; padding: 0; font-weight: 600; font-size: 13px; cursor: pointer; color: inherit }
+.b-red { background: var(--red-bg); border-color: #F0C3B7; color: #6E2414 }
+.b-amber { background: #FDF7EA; border-color: #E9CF97; color: #5A3C00 }
+.b-violet { background: var(--violet-bg); border-color: #CFC6EE; color: #3B2F70 }
+.b-green { background: var(--tag); border-color: #C7D9BC; color: #2A4721 }
+.sec { padding-top: 24px }
+.sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding-bottom: 12px;
+  border-bottom: 1px solid var(--track); margin-bottom: 14px }
+.sec-title { font-weight: 600; font-size: 18px; line-height: 24px } .range { color: var(--muted); font-size: 12px; text-align: right }
+
+/* the timeline row */
+.row { display: flex; gap: 12px; width: 100%; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; border-radius: 12px }
+.row:hover .name { text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px }
+.row.next { background: var(--selected); margin: 0 -10px; padding: 8px 10px 0; width: calc(100% + 20px) }
+.datecol { width: 40px; flex: none; text-align: right }
+.year { display: block; color: var(--accent); font-weight: 700; font-size: 10px; letter-spacing: 0.5px; line-height: 13px }
+.day { display: block; font-weight: 700; font-size: 17px; line-height: 20px; font-variant-numeric: tabular-nums }
+.mon { display: block; color: var(--muted); font-weight: 600; font-size: 10px; text-transform: uppercase; line-height: 13px }
+.railcol { width: 14px; flex: none; display: flex; flex-direction: column; align-items: center }
+.rail { flex: 1; width: 2px; background: var(--line); margin-top: 4px; min-height: 12px }
+.rail.done { background: var(--accent) } .rail.wait { width: 0; background: none; border-left: 2px dashed var(--amber-line) }
+.dot { flex: none }
+.d-done { width: 12px; height: 12px; border-radius: 6px; background: var(--accent); margin-top: 5px }
+.d-next { width: 14px; height: 14px; border-radius: 7px; border: 3px solid var(--accent); background: var(--bg); margin-top: 4px }
+.d-todo { width: 12px; height: 12px; border-radius: 6px; border: 2px solid var(--todo); background: var(--bg); margin-top: 5px }
+.d-overdue { width: 12px; height: 12px; border-radius: 6px; border: 2px solid var(--red-ink); background: var(--red-bg); margin-top: 5px }
+.d-wait { width: 12px; height: 12px; border-radius: 6px; border: 2px dashed var(--wait); background: var(--bg); margin-top: 5px }
+.d-event { width: 11px; height: 11px; background: var(--event); transform: rotate(45deg); margin-top: 6px }
+.d-decision { width: 11px; height: 11px; background: var(--violet); transform: rotate(45deg); margin-top: 6px }
+.d-struck { width: 12px; height: 12px; border-radius: 6px; background: var(--struck); margin-top: 5px }
+.d-step { width: 12px; height: 12px; border-radius: 6px; border: 2px solid var(--accent); background: var(--bg); margin-top: 5px }
+.c-done { color: var(--accent) } .c-overdue, .c-event { color: var(--red-ink) } .c-wait { color: var(--amber-text) } .c-struck { color: var(--todo) }
+.content { flex: 1; min-width: 0; padding-bottom: 14px }
+.name { font-weight: 600; font-size: 15px; line-height: 20px }
+.name.struck { color: var(--muted); text-decoration: line-through }
+.meta { color: var(--muted); font-size: 12px; line-height: 17px; margin-top: 2px }
+.meta.red { color: var(--red-ink) } .why { font-style: italic }
+.quote { color: var(--muted); font-size: 12px; line-height: 17px; font-style: italic; margin-top: 2px }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px }
+.tag { font-weight: 500; font-size: 11px; line-height: 15px; border-radius: 6px; padding: 3px 8px }
+.t-green { background: var(--tag); color: var(--tag-ink) } .t-amber { background: var(--amber-bg); color: var(--amber-ink) }
+.t-violet { background: var(--violet-bg); color: var(--violet-ink) } .t-red { background: var(--red-bg); color: var(--red-ink) }
+.t-grey { background: var(--grey-bg); color: var(--grey-ink) }
+
+/* questions: kit's decision card */
+.qcard { border: 1.5px solid var(--violet-line); background: var(--violet-card); border-radius: 12px; padding: 12px; display: grid; gap: 4px }
+.qeyebrow { color: var(--violet-ink); font-weight: 600; font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase }
+.qtext { font-weight: 600; font-size: 16px; line-height: 22px }
+.card { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 6px }
+.answer-btn { margin-top: 6px; min-height: 44px; border-radius: 10px; border: 1px solid var(--violet); background: var(--bg);
+  color: var(--violet-ink); font-weight: 600; font-size: 15px; cursor: pointer; width: 100% }
+.stack { display: grid; gap: 10px }
+label.lbl { font-weight: 600; font-size: 13px }
+.input { width: 100%; min-height: 50px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font: 15px var(--font);
+  color: var(--ink); background: var(--bg); resize: vertical }
+.btn { min-height: 50px; border-radius: 14px; border: 0; background: var(--accent); color: var(--on-accent); font-weight: 600; font-size: 15px;
+  cursor: pointer; width: 100% }
+.btn.secondary { background: var(--bg); color: var(--ink); border: 1px solid var(--line) }
+.error { color: var(--error); font-weight: 500; font-size: 13px; line-height: 18px }
+
+/* the bottom sheet: kit's FlowSheet */
+.sheet-wrap { position: absolute; inset: 0; background: var(--shade); display: flex; align-items: flex-end; z-index: 5 }
+.sheet { background: var(--bg); border-radius: 22px 22px 0 0; padding: 10px 22px 24px; max-height: 90%; overflow-y: auto; width: 100% }
+.grabber { width: 40px; height: 4px; border-radius: 2px; background: var(--line); margin: 0 auto }
+.sheet-head { display: flex; align-items: center; gap: 8px; margin: 14px 0 8px }
+.sheet-title { flex: 1; font-weight: 600; font-size: 20px; line-height: 26px }
+.icon-btn { background: none; border: 0; padding: 4px; cursor: pointer; display: inline-flex }
+.sheet-body { display: grid; gap: 14px }
+.line { display: flex; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--soft); align-items: flex-start }
+.line span:first-child { flex: 1; color: var(--muted); font-weight: 500; font-size: 14px }
+.line span:last-child { font-weight: 600; font-size: 14px; text-align: right }
+.body-text { font-size: 14px; line-height: 20px }
+
+/* patient picker */
+.patients { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 20px }
+@media (max-width: 920px) { .patients { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+@media (max-width: 460px) { .patients { grid-template-columns: minmax(0, 1fr) } }
+.pcard { text-align: left; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: grid; gap: 2px; cursor: pointer }
+.pcard.on { border-color: var(--accent); background: var(--selected) }
+.pcard b { font-weight: 600; font-size: 15px }
+.rec { display: grid; gap: 0 }
+.rec div { display: flex; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--soft); font-size: 14px }
+.rec div span:first-child { flex: 1; font-weight: 500 } .rec div span:last-child { color: var(--muted); text-align: right }
+footer { padding-block: 40px 48px; color: var(--muted); font-size: 13px }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important } }
+</style>
+
+<header class="top">
+  <div class="wrap">
+    <div class="eyebrow">MTB · Flow map · example protocol</div>
+    <h1>The flow-map screens in the app's own look</h1>
+    <p class="lede" id="lede"></p>
+    <nav class="jump" aria-label="Parts of this page">
+      <a class="chip" href="#drawn">1 · After the map is drawn</a>
+      <a class="chip" href="#questions">2 · Questions</a>
+      <a class="chip" href="#patients">3 · After adding patients</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="part" id="drawn">
+    <div class="grid">
+      <div class="explain">
+        <div class="eyebrow">Step 1</div>
+        <h2>After the map is drawn: the review screen</h2>
+        <p>The pipeline reads the PDF page by page, lists every condition, draws the map and checks it. The reviewer sees
+          each lane as a section, its steps on the same green rail the patient schedule uses, the rules that change the
+          schedule, and the page quote under every box.</p>
+        <div class="steps-list" id="pipeline"></div>
+        <div class="diagram" aria-label="The drawn map as a flowchart"><pre class="mermaid" id="mermaid"></pre></div>
+        <div class="panel"><h3>What staff will record for this protocol</h3><div class="rec" id="inputs"></div></div>
+      </div>
+      <div class="phone" aria-label="The review screen">
+        <div class="fs-head"><span class="fs-side" aria-hidden="true">BACK</span><span class="fs-title">Flow map</span><span class="fs-side right"></span></div>
+        <div class="fs-body" id="review"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="part" id="questions">
+    <div class="grid">
+      <div class="explain">
+        <div class="eyebrow">Step 2</div>
+        <h2>Questions, asked and answered in the app</h2>
+        <p>Open questions look like kit's decision cards. They are only doubts: what the protocol does not state, or what
+          a staff member finds unclear. Nobody is asked for a date. Answer one, or ask your own about any visit; this page
+          keeps them only while it is open.</p>
+        <div class="panel"><h3>What happens to an answer</h3>
+          <p class="small muted" style="margin:0">It is saved with the map in answers.json. The map-drawing stage turns
+            each answer into the value the protocol leaves open, quoting it, and the checker runs again.</p>
+          <div class="mono muted" id="answers" style="white-space:pre-wrap"></div></div>
+      </div>
+      <div class="phone" aria-label="The questions screen">
+        <div class="fs-head"><span class="fs-side" aria-hidden="true">BACK</span><span class="fs-title">Flow map</span><span class="fs-side right"></span></div>
+        <div class="fs-body" id="qscreen"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="part" id="patients">
+    <div class="explain" style="margin-bottom:16px">
+      <div class="eyebrow">Step 3</div>
+      <h2>After adding patients: each patient's schedule</h2>
+      <p id="patients-lede"></p>
+    </div>
+    <div class="patients" id="plist" role="group" aria-label="Patients"></div>
+    <div class="grid">
+      <div class="explain">
+        <div class="panel"><h3 id="rec-title"></h3><div class="rec" id="recorded"></div>
+          <p class="small muted" style="margin:0">Everything on the screen is worked out from these entries, the drawn map
+            and the site's time zone. Nothing else is assumed.</p></div>
+        <div class="panel"><h3>How to read it</h3>
+          <div class="small muted">A filled green dot is done. The ringed dot on a green band is next. A dashed amber dot
+            is on hold, and a red diamond is something that happened. "Projected" means the date is counted from planned
+            dates, so it moves when earlier items are recorded. Tap any row for its details, the page quote and "Ask about
+            this"; "+ Event" shows the recording form.</div></div>
+      </div>
+      <div class="phone" aria-label="The patient's schedule">
+        <div class="fs-head"><span class="fs-side" aria-hidden="true">BACK</span><span class="fs-title" id="ptitle"></span>
+          <span class="fs-side right"><button class="event-btn" id="add-event">+ Event</button></span></div>
+        <div class="fs-body" id="pscreen"></div>
+        <div id="sheet" hidden></div>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="wrap">The protocol is the synthetic toxicity-hold example in backend/app/flowmap/examples; its map stands in
+  for one the AI draws, since the live drawing run has not been made. Every date was worked out by the follower, and every
+  row was laid out by the app's own timeline code.</footer>
+
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+(() => {
+  const D = JSON.parse(document.getElementById("data").textContent);
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const BACK = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#5C6B63" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>';
+  const CLOSE = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#5C6B63" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+  document.querySelectorAll('.fs-side[aria-hidden="true"]').forEach((el) => { el.innerHTML = BACK; });
+  const tags = (list) => list && list.length ? `<div class="tags">${list.map((t) => `<span class="tag t-${t.tone}">${esc(t.text)}</span>`).join("")}</div>` : "";
+  const banner = (b, act) => `<div class="banner b-${b.tone}"><span><b>${esc(b.title)}</b>${b.text ? " " + esc(b.text) : ""}</span>${act ? `<button data-act="${esc(act)}">Open</button>` : ""}</div>`;
+  const head = (title, right) => `<div class="sec-head"><span class="sec-title">${esc(title)}</span>${right ? `<span class="range">${esc(right)}</span>` : ""}</div>`;
+  const quote = (src) => src && (src.page || src.quote) ? `<div class="quote">${src.page ? "p. " + esc(src.page) : ""}${src.page && src.quote ? ": " : ""}${src.quote ? "“" + esc(src.quote) + "”" : ""}</div>` : "";
+  const nodes = Object.fromEntries(D.graph.nodes.map((n) => [n.id, n]));
+  const label = (id) => nodes[id]?.label ?? id;
+  const cap = (s) => s ? s[0].toUpperCase() + s.slice(1) : s;
+  const tabs = (on, open) => `<div class="chips tabs">${[["Review", "#drawn"], [`Questions${open ? " · " + open : ""}`, "#questions"], ["Record", "#patients"], ["Schedule", "#patients"]]
+    .map(([t, href], i) => `<a class="chip${i === on ? " on" : ""}" href="${href}">${esc(t)}</a>`).join("")}</div>`;
+
+  $("lede").textContent = `${D.protocol.title}. The review, questions and patient screens use kit's green timeline, banners and decision cards, so a flow-map trial looks the same to staff as a kit trial. Example date: ${D.asOfText}; site time zone ${D.site.timezone}.`;
+
+  // 1 · pipeline, flowchart and review screen
+  const blocking = D.problems.filter((p) => p.blocking).length;
+  $("pipeline").innerHTML = [["Pages", "every PDF page kept exactly"], ["Conditions", "every “if X happens”, with its quote"],
+    ["Flow map", "drawn from the conditions"], ["Review", `${blocking} blocking · ${D.questions.length} questions`]]
+    .map(([b, s], i) => `<div class="stage"><b>${i + 1} · ${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
+  $("mermaid").textContent = '%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#F2F7EE", "primaryBorderColor": "#2E6B4F", "primaryTextColor": "#16352A", "lineColor": "#5C6B63", "clusterBkg": "#FFFFFF", "clusterBorder": "#DCE3DA", "edgeLabelBackground": "#FFFFFF", "fontFamily": "Figtree, system-ui, sans-serif"}}}%%\n' + D.mermaid;
+  $("inputs").innerHTML = D.inputs.map((i) => `<div><span>${esc(i.name || i.id)}</span><span>${esc(i.dates.map((d) => d + (i.timeDates.includes(d) ? " date and time" : " date")).join(", "))}${i.fields ? " · " + esc(Object.keys(i.fields).join(", ")) : ""} · ${esc((i.recordedBy || []).join(", ").toUpperCase())}</span></div>`).join("");
+  const WORD = { VISIT: "Visit", CONTACT: "Contact", DOSE: "Dose", TASK: "Task", DECISION: "Decision", CHECK: "Check", CYCLE: "Cycle", PERIOD: "Period", PAUSE: "Pauses", STOP: "Stops", ADD: "Adds", NEXT: "Then" };
+  const word = (k) => WORD[k] || (k ? k[0] + k.slice(1).toLowerCase() : "");
+  const rail = (dot, last, title, detail, src, tg) => `<div class="row" style="cursor:default"><div class="railcol"><div class="dot d-${dot}"></div>${last ? "" : '<div class="rail"></div>'}</div>
+    <div class="content"><div class="name">${esc(title)}</div>${detail ? `<div class="meta">${esc(cap(detail))}</div>` : ""}${quote(src)}${tags(tg)}</div></div>`;
+  const lanes = D.graph.nodes.filter((n) => n.type === "lane");
+  const loose = D.graph.nodes.filter((n) => n.type === "step" && !n.lane);
+  const rules = D.graph.edges.filter((e) => e.kind !== "NEXT" && e.to), order = D.graph.edges.filter((e) => e.kind === "NEXT" && e.to);
+  const stepRows = (list) => list.map((n, i) => rail(n.kind === "DECISION" || n.kind === "CHECK" ? "decision" : "step", i === list.length - 1, n.label, n.detail, n.source,
+    [{ text: word(n.kind), tone: "grey" }].concat(n.fromPiece ? [{ text: n.fromPiece, tone: "violet" }] : []))).join("");
+  const edgeRows = (list) => list.map((e, i) => rail("event", i === list.length - 1, `${label(e.from)} → ${label(e.to)}`, e.label, e.source,
+    [{ text: word(e.kind), tone: "amber" }])).join("");
+  $("review").innerHTML = `<div class="eyebrow">${esc(D.protocol.id)}</div><div class="fs-heading">${esc(D.protocol.title)}</div>
+    <div class="fs-sub">Drawn from the protocol and checked by the program. Approve it once the questions are answered.</div>
+    ${tabs(0, D.questions.length)}
+    <div class="banners">${banner(blocking ? { tone: "red", title: `${blocking} problems block approval.`, text: "Fix them, then check again." }
+      : { tone: "green", title: "Ready for review.", text: "Every box has its quote, every reference exists, nothing can never happen." })}
+      ${banner({ tone: "violet", title: `${D.questions.length} questions for the reviewer.`, text: "What the protocol does not state." }, "questions")}</div>
+    ${Object.keys(D.graph.conventions).length ? `<div class="sec">${head("How this protocol counts", "from its own words")}${tags(Object.entries(D.graph.conventions).map(([k, v]) => ({ text: `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`, tone: "green" })))}</div>` : ""}
+    ${lanes.map((l) => `<div class="sec">${head(l.label, word(l.kind))}${l.detail ? `<div class="meta" style="margin:-6px 0 4px">${esc(cap(l.detail))}</div>` : ""}<div style="margin-top:10px">${stepRows(D.graph.nodes.filter((n) => n.lane === l.id))}</div></div>`).join("")}
+    ${loose.length ? `<div class="sec">${head("Events and tasks", "added when something happens")}${stepRows(loose)}</div>` : ""}
+    ${rules.length ? `<div class="sec">${head("What changes the schedule", `${rules.length} rule${rules.length === 1 ? "" : "s"}`)}${edgeRows(rules)}</div>` : ""}
+    ${order.length ? `<div class="sec">${head("What starts what")}${edgeRows(order)}</div>` : ""}`;
+
+  // 2 · questions
+  const questions = D.questions.map((q) => ({ ...q }));
+  const answers = {};
+  let askAbout = null;
+  const KIND = { reviewer: "Not stated in the protocol", staff: "Raised by staff" };
+  const qcard = (q) => {
+    const a = answers[q.id];
+    const ctx = [q.where.length ? `Used in ${q.where.join(", ")}` : q.aboutLabel ? `About ${q.aboutLabel}` : "",
+      q.raisedBy ? `raised by ${q.raisedBy.toUpperCase()}` : "", q.affects ? "affects the schedules" : ""].filter(Boolean).join(" · ");
+    if (a) return `<div class="card">${tags([{ text: "Answered", tone: "green" }])}<div class="name">${esc(q.text)}</div>
+      <div class="body-text">“${esc(a.text)}”</div><div class="meta">${esc(a.by.toUpperCase())}, ${esc(D.asOfText)} · applied at the next map correction.</div></div>`;
+    return `<div class="qcard"><div class="qeyebrow">${esc(q.id)}${q.aboutLabel ? " · " + esc(q.aboutLabel) : q.where.length ? " · " + esc(q.where[0]) : ""}</div>
+      <div class="qtext">${esc(q.text)}</div>${ctx ? `<div class="meta">${esc(cap(ctx))}</div>` : ""}
+      <textarea class="input" id="ans-${esc(q.id)}" rows="2" style="margin-top:8px" placeholder="Your answer (cite the protocol where you can)" aria-label="Answer to ${esc(q.id)}"></textarea>
+      <span class="error" id="err-${esc(q.id)}"></span><button class="answer-btn" data-answer="${esc(q.id)}">Answer as PI</button></div>`;
+  };
+  const renderQuestions = () => {
+    const open = questions.filter((q) => !answers[q.id]).length;
+    const groups = ["reviewer", "staff"].map((k) => {
+      const list = questions.filter((q) => (q.raisedBy ? "staff" : "reviewer") === k);
+      const waiting = list.filter((q) => !answers[q.id]).length;
+      return list.length ? `<div class="sec">${head(KIND[k], waiting ? `${waiting} open` : "all answered")}<div class="stack">${list.map(qcard).join("")}</div></div>` : "";
+    }).join("");
+    $("qscreen").innerHTML = `<div class="eyebrow">${esc(D.protocol.id)}</div><div class="fs-heading">Questions</div>
+      <div class="fs-sub">Doubts about what the protocol means. Dates are never asked: the map works them out.</div>
+      ${tabs(1, open)}<div class="banners">${banner(open ? { tone: "violet", title: `${open} open question${open === 1 ? "" : "s"}.`, text: "The reviewer answers; staff can ask." } : { tone: "green", title: "No open questions." })}</div>
+      ${groups}<div class="sec">${head("Ask a question about a rule")}<div class="stack">
+        <div class="meta" style="margin:0">Pick the visit, task or call it is about. It goes to the reviewer with that box.</div>
+        <div class="chips">${D.steps.map((s) => `<button class="chip${askAbout === s.id ? " on" : ""}" data-about="${esc(s.id)}">${esc(s.label)}</button>`).join("")}</div>
+        <textarea class="input" id="new-q" rows="2" placeholder="What is unclear?" aria-label="Your question"></textarea>
+        <span class="error" id="err-new"></span><button class="btn" id="send-q">Send to the reviewer</button></div></div>`;
+    $("answers").textContent = Object.keys(answers).length ? "answers.json\n" + JSON.stringify(answers, null, 1) : "No answers yet. Answer a question on the right.";
+  };
+  $("qscreen").addEventListener("click", (ev) => {
+    const t = ev.target.closest("button"); if (!t) return;
+    if (t.dataset.answer) {
+      const id = t.dataset.answer, text = $("ans-" + id).value.trim();
+      if (!text) { $("err-" + id).textContent = "Write the answer."; return; }
+      answers[id] = { text, by: "pi", date: D.asOf }; renderQuestions();
+    } else if (t.dataset.about) { const typed = $("new-q").value; askAbout = t.dataset.about; renderQuestions(); $("new-q").value = typed; }
+    else if (t.id === "send-q") {
+      const text = $("new-q").value.trim();
+      if (!askAbout) { $("err-new").textContent = "Pick what the question is about."; return; }
+      if (!text) { $("err-new").textContent = "Write the question."; return; }
+      let n = 1; while (questions.some((q) => q.id === "S" + n)) n++;
+      questions.push({ id: "S" + n, text, about: askAbout, aboutLabel: label("steps." + askAbout), raisedBy: "crc", where: [], affects: false });
+      askAbout = null; renderQuestions();
+    }
+  });
+  renderQuestions();
+
+  // 3 · patients
+  let current = 0, eventInput = 0;
+  $("patients-lede").textContent = `Four example patients on the same protocol, as of ${D.asOfText}. Each schedule is the follower's real output, laid out by the app's own timeline code: the heading, the banners, then every visit, dose, call and event in date order.`;
+  const renderList = () => {
+    $("plist").innerHTML = D.patients.map((p, i) => `<button class="pcard${i === current ? " on" : ""}" aria-pressed="${i === current}" data-p="${i}">
+      <span class="mono muted">${esc(p.id)}</span><b>${esc(p.label)}</b><span class="small">${esc(p.heading)}</span><span class="small muted">${esc(p.sub)}</span></button>`).join("");
+  };
+  const rowHtml = (r, last, si, ri) => `<button class="row${r.dot === "next" ? " next" : ""}" data-row="${si}:${ri}">
+    <span class="datecol">${r.year ? `<span class="year">${esc(r.year)}</span>` : ""}<span class="day c-${r.dot}">${esc(r.day)}</span>${r.mon ? `<span class="mon">${esc(r.mon)}</span>` : ""}</span>
+    <span class="railcol"><span class="dot d-${r.dot}"></span>${last ? "" : `<span class="rail${r.dot === "done" ? " done" : r.dot === "wait" ? " wait" : ""}"></span>`}</span>
+    <span class="content"><span class="name${r.kind === "cancelled" ? " struck" : ""}" style="display:block">${esc(r.name)}</span>
+      ${r.meta ? `<span class="meta${r.dot === "overdue" ? " red" : ""}" style="display:block">${esc(r.meta)}</span>` : ""}
+      ${r.why ? `<span class="meta why" style="display:block">${esc(r.why)}</span>` : ""}${tags(r.tags)}</span></button>`;
+  const renderPatient = () => {
+    const p = D.patients[current];
+    $("ptitle").textContent = p.id;
+    $("pscreen").innerHTML = `<div class="eyebrow">${esc(D.protocol.id)}</div><div class="fs-heading">${esc(p.heading)}</div><div class="fs-sub">${esc(p.sub)}</div>
+      ${p.banners.length ? `<div class="banners">${p.banners.map((b) => banner(b, b.action)).join("")}</div>` : ""}
+      ${p.sections.map((s, si) => `<div class="sec">${head(s.label, s.range)}${s.rows.map((r, ri) => rowHtml(r, ri === s.rows.length - 1, si, ri)).join("")}</div>`).join("")}`;
+    const rec = p.recorded;
+    $("rec-title").textContent = `What staff recorded for ${p.id}`;
+    $("recorded").innerHTML = rec.map((x) => `<div><span>${esc(x.what)}</span><span>${esc(x.when)}${x.extra ? " · " + esc(x.extra) : ""}</span></div>`).join("");
+  };
+  const closeSheet = () => { $("sheet").hidden = true; $("sheet").innerHTML = ""; };
+  const openSheet = (title, body) => {
+    $("sheet").innerHTML = `<div class="sheet-wrap" data-close="1"><div class="sheet" role="dialog" aria-label="${esc(title)}"><div class="grabber"></div>
+      <div class="sheet-head"><span class="sheet-title">${esc(title)}</span><button class="icon-btn" data-close="1" aria-label="Close">${CLOSE}</button></div>
+      <div class="sheet-body">${body}</div></div></div>`;
+    $("sheet").hidden = false;
+  };
+  const rowSheet = (r) => {
+    const d = r.detail;
+    const lines = `<div>${d.lines.map(([k, v]) => `<div class="line"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join("")}</div>`;
+    const occ = r.meta ? r.meta.split(" · ")[0] : "";
+    const title = [r.name, /^(Cycle|No\.|Episode)/.test(occ) ? occ : ""].filter(Boolean).join(" · ");
+    if (!d.step) return openSheet(title, `${tags(d.tags)}${lines}${d.why ? `<div class="body-text">${esc(d.why)}</div>` : ""}${quote(d.quote)}`);
+    openSheet(title, `${tags(d.tags)}${lines}
+      ${d.projected ? '<div class="meta" style="margin:0">Projected: counted from planned dates, so it moves when earlier items are recorded.</div>' : ""}
+      ${d.waits.length ? `<div class="stack" style="gap:4px"><label class="lbl">Waits for</label>${d.waits.map((w) => `<div class="body-text">${esc(w)}</div>`).join("")}</div>` : ""}
+      ${d.because.length ? `<div class="stack" style="gap:8px"><label class="lbl">Why it changed</label>${d.because.map((b) => `<div><div class="body-text">${esc(b.text)}</div>${quote(b)}</div>`).join("")}</div>` : ""}
+      ${d.warnings.map((w) => `<div class="error">${esc(w)}</div>`).join("")}
+      ${d.confirm.map((id) => `<button class="btn secondary">Confirm new rule ${esc(id)}</button>`).join("")}
+      <button class="btn secondary" data-ask="${esc(d.step)}">Ask about this</button>`);
+  };
+  const eventSheet = () => {
+    const inp = D.inputs[eventInput];
+    const dates = inp.dates.map((d) => `<div class="stack" style="gap:6px"><label class="lbl" for="ev-${esc(d)}">${esc(cap(d))} date${inp.timeDates.includes(d) ? " and time" : ""}</label>
+      <input class="input" id="ev-${esc(d)}" type="text" placeholder="${inp.timeDates.includes(d) ? "YYYY-MM-DDTHH:MM" : "YYYY-MM-DD"}"></div>`).join("");
+    const fields = Object.entries(inp.fields || {}).map(([k, f]) => `<div class="stack" style="gap:6px"><label class="lbl" for="evf-${esc(k)}">${esc(cap(k))}</label>
+      ${f.choices ? `<div class="chips">${f.choices.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}</div>` : `<input class="input" id="evf-${esc(k)}" type="text" inputmode="decimal" placeholder="${esc(f.valueType)}">`}</div>`).join("");
+    openSheet("Record what happened", `<div class="chips">${D.inputs.map((x, i) => `<button class="chip${i === eventInput ? " on" : ""}" data-input="${i}">${esc(x.name || x.id)}</button>`).join("")}</div>
+      <div class="meta" style="margin:0">Recorded by ${esc((inp.recordedBy || []).join(", ").toUpperCase())}. Only the dates and values this protocol uses are asked.</div>
+      ${dates}${fields}<button class="btn" id="ev-save">Record</button><span class="meta" id="ev-msg" style="margin:0"></span>`);
+  };
+  $("plist").addEventListener("click", (ev) => { const b = ev.target.closest("[data-p]"); if (!b) return; current = +b.dataset.p; closeSheet(); renderList(); renderPatient(); });
+  $("pscreen").addEventListener("click", (ev) => {
+    const a = ev.target.closest("[data-act]");
+    if (a) { $("questions").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    const b = ev.target.closest("[data-row]"); if (!b) return;
+    const [si, ri] = b.dataset.row.split(":").map(Number);
+    rowSheet(D.patients[current].sections[si].rows[ri]);
+  });
+  $("review").addEventListener("click", (ev) => { if (ev.target.closest("[data-act]")) $("questions").scrollIntoView({ behavior: "smooth", block: "start" }); });
+  $("add-event").addEventListener("click", eventSheet);
+  $("sheet").addEventListener("click", (ev) => {
+    if (ev.target.closest("[data-close]") && (ev.target.dataset.close || ev.target.closest(".icon-btn"))) { closeSheet(); return; }
+    const inp = ev.target.closest("[data-input]");
+    if (inp) { eventInput = +inp.dataset.input; eventSheet(); return; }
+    if (ev.target.closest("#ev-save")) { $("ev-msg").textContent = "In the app this is saved and the server works out the new schedule. This page shows the saved examples only."; return; }
+    const ask = ev.target.closest("[data-ask]");
+    if (ask) {
+      closeSheet(); askAbout = ask.dataset.ask; renderQuestions();
+      $("questions").scrollIntoView({ behavior: "smooth", block: "start" });
+      setTimeout(() => { try { $("new-q").focus({ preventScroll: true }); } catch (e) {} }, 500);
+    }
+  });
+  renderList(); renderPatient();
+})();
+</script>

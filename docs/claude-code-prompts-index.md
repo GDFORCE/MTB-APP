@@ -1,5 +1,138 @@
 # Saved Claude Code prompts
 
+## Add Trial upload uses the flow map (switch) — 28 November 2026 (night)
+
+- **Current:** [flow-map-design-2026-11-28.md](flow-map-design-2026-11-28.md), section 14.
+  - **Switch:** with `FLOWMAP_UPLOAD=1`, Add Trial's upload runs the pipeline, shows the flowchart and questions, and
+    saves the map with the trial (`trial_flowmaps`).
+  - **Next:** enrolling patients on flow-map trials, once the owner chooses how patient records are stored.
+
+## One pipeline, questions loop, kit business days, example screens — 28 November 2026 (evening)
+
+- **Current:** [flow-map-design-2026-11-28.md](flow-map-design-2026-11-28.md), sections 11 to 13.
+  - **The pipeline:** `python -m app.flowmap.pipeline`, with paid calls only with `--live`.
+  - **Questions:** a Questions tab in the app; answers are applied through `answers.json`.
+  - **Kit:** business days now follow the counting standard (site calendar card).
+  - **Example screens:** <https://claude.ai/artifact/58jdAUXDaJKz99i6ju2z8D>.
+
+## Flow map stages B and C built — 28 November 2026 (later still)
+
+- **Current:** [flow-map-design-2026-11-28.md](flow-map-design-2026-11-28.md), sections 9 to 11.
+  - **Stage B:** a dev preview. The API is stateless and off by default (`FLOWMAP_PREVIEW=1`); the screens are built
+    from the required inputs.
+  - **Stage C:** map drawing with a scripted-model test, and an NCT01852942 `--plan` of about $3.96.
+  - **Owner's rules applied:** questions only for doubts; a failed piece blocks or waits; a piece only needs to be
+    exact for its own protocol.
+  - **Kit:** it still breaks the counting standard for business days; that needs the owner's decision.
+
+## Flow map stage A complete — 28 November 2026 (later)
+
+- **Current:** [flow-map-design-2026-11-28.md](flow-map-design-2026-11-28.md), rewritten.
+  - **What runs:** all 105 keywords, plus formulas (on kit calc v1's interpreter), sandboxed AI code tools, library
+    pieces, study-level events, approvals, precedence and runtime "new rule" marking.
+  - **Tests:** 67, with hand-checked dates.
+  - **Still open:** stages B to D, including the AI map-drawing run.
+
+## Flow map stage A built — 28 November 2026
+
+- **Superseded by the entry above:** [flow-map-design-2026-11-28.md](flow-map-design-2026-11-28.md), the design and
+  build record.
+  - **The owner's roadmap:** A, flow map in the system → B, required inputs and the frontend → C, run the whole
+    pipeline once → D, integrate.
+  - **Stage A core is built** in `backend/app/flowmap/`:
+    - 100 keywords, 67 of which run;
+    - Python date arithmetic;
+    - the follower;
+    - the checker;
+    - `required_inputs`;
+    - 2 example maps;
+    - 23 tests with hand-checked dates.
+  - **Counting rules** (owner's rule) come only from the protocol's quoted `conventions` and the site's settings.
+  - **Nothing in the app calls it,** and it makes no paid calls.
+
+## Flow map keywords, version 0 — 28 November 2026
+
+- **Current, for review:** [flow-map-keywords-v0-2026-11-28.md](flow-map-keywords-v0-2026-11-28.md).
+  - **87 keywords in 11 groups:** anchors, offsets, windows, repeats, steps, lanes, arrows, conditions, asks,
+    inputs and records, and rule behaviour.
+  - **For each keyword:** the protocol wording that signals it, a real NCT01852942 quote with its page (all 56
+    quotes checked against the page text), and whether kit or v3 has it today.
+  - **Section 12:** how new keywords are created at runtime, in order: reuse, combine, formula, ask, then a
+    sandboxed AI-written code tool with independent tests and approval.
+
+## Flow map plan and piece-library prompt (ChatGPT) — 28 November 2026
+
+- **Current prompt:** [flow-map-pieces-chatgpt-prompt-v2-2026-11-28.md](flow-map-pieces-chatgpt-prompt-v2-2026-11-28.md).
+  ChatGPT's index ([building-blocks/chatgpt/01-index.md](building-blocks/chatgpt/01-index.md)) designed engine
+  internals instead of a vocabulary, so v2:
+  - fixes 8 kinds of piece: STEP, LANE, ARROW, CONDITION, ASK, TIMING, INPUT, RECORD;
+  - requires 3 protocol wordings per piece;
+  - moves engine internals to an ENGINE NEEDS list;
+  - includes a worked protocol map and a complete card, whose Python and dates were checked here.
+- **Current plan; its prompt is superseded by v2:**
+  [flow-map-pieces-chatgpt-prompt-2026-11-28.md](flow-map-pieces-chatgpt-prompt-2026-11-28.md).
+  - **The plan:**
+    1. The AI draws each protocol's flow map once, from a library of pieces.
+    2. A person approves it.
+    3. A deterministic program follows it per participant, with Python for dates.
+    4. Arrow conditions are computed or asked of staff.
+    5. Missing pieces are made in order: reuse, combine, formula, staff question, then sandboxed code with
+       independent tests.
+  - **Phases 0–6:** library → review and design → core build → protocol to map → code backup → app connection →
+    runtime helper.
+  - **The prompt:** one message for the owner's ChatGPT, covering:
+    - groups A–L of pieces;
+    - a card format with protocol wordings, Python computation and dated tests;
+    - a composition test;
+    - one complete map followed through 2 participants;
+    - a comparison with v3;
+    - catalogue coverage.
+
+  It replaces messages 2–6 of the 27 November prompt below. Replies are saved under `docs/building-blocks/chatgpt/`.
+
+## Building blocks for any protocol (ChatGPT prompt) — 27 November 2026
+
+- **Superseded for messages 2–6** by the flow-map prompt above; message 1 and the area 1 reply
+  (`docs/building-blocks/chatgpt/02-area-01-inputs.md`) stay.
+  [building-blocks-chatgpt-prompt-2026-11-27.md](building-blocks-chatgpt-prompt-2026-11-27.md). Six
+  messages for the owner's ChatGPT account (which has seen many uploaded protocols and the G1.01–G7.39 catalogue):
+  - an index of generic building blocks;
+  - full cards per area, with test cases;
+  - a composition test, the safe formula language and the new-block request;
+  - a comparison with the v3 parts (Appendix A);
+  - a coverage check against the catalogue families (Appendix B);
+  - the final set.
+
+  Replies are saved under `docs/building-blocks/chatgpt/` and reviewed here before any design or build. It follows
+  the capability audit and the catalogue review: the direction is a fixed set of tested parts, with AI-written
+  formulas and new-block requests going through review.
+
+## System capability audit — 27 November 2026
+
+- **Current:** [request](system-capability-audit-request-2026-11-27.md), saved unchanged, and the
+  [audit report](audits/system-capability-audit-2026-11-27.md), with evidence in
+  [audits/capability-audit-2026-11-27/](audits/capability-audit-2026-11-27/) (requirement map, v3 engine
+  experiments). Investigation only; nothing changed. It pauses Issues 5–10 until the owner decides the target engine:
+  kit (the live app) or v3 (connected to the app).
+
+## Executable rules from the Condition Inventory (v3, Issues 5–10) — 27 November 2026
+
+- **Current:** [requirement](protocol-v3-executable-rules-requirement-2026-11-27.md), saved unchanged, and its
+  [design](protocol-v3-executable-rules-design-2026-11-27.md):
+  - combined input and rule generation per group of conditions, run in order;
+  - deterministic checks (no `pending` in rules, recordable inputs, triggered tasks reachable, every action, branch
+    and exception disposed, timing units);
+  - one targeted correction loop;
+  - traceability file;
+  - about $2.5 per NCT01852942-size template.
+
+  **Approved** with decisions ([approval](protocol-v3-executable-rules-approval-2026-11-27.md), saved unchanged).
+  **Phases 1–2 built** without paid calls (`backend/app/protocol_v3/rulegen/`, 30 tests): see the
+  [build record](protocol-v3-executable-rules-build-record-2026-11-27.md). The phase 3 live run (about $2.7) waits
+  for your authorization, OpenAI credit and the finished inventory.
+- **Current continuation prompt:** [protocol-v3-executable-rules-continuation-prompt-2026-11-27.md](protocol-v3-executable-rules-continuation-prompt-2026-11-27.md).
+  The [launcher](claude-code-next-prompt.md) points to it. The Issues 1–3 work is committed as `3252e86`.
+
 ## Protocol Condition Inventory (v3) — 27 November 2026
 
 - **Current continuation prompt:** [protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md](protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md):

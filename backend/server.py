@@ -496,6 +496,11 @@ class PatientInvitationIn(PatientIn):
     # and answers. Required when the trial has one; see kit_routes.py.
     kit: Optional[Dict[str, Any]] = None
     kit_model_version: Optional[int] = None
+    # The patient's record on the trial's approved flow map ({record, site}) and the
+    # map version the screen enrolled on. Required when the trial has a flow map; see
+    # flowmap_patient_routes.py.
+    flowmap: Optional[Dict[str, Any]] = None
+    flowmap_version: Optional[int] = None
 
 def patient_initials(value: Optional[str], full_name: str) -> str:
     """Normalize staff-entered initials, falling back to the first two name parts."""
@@ -1609,6 +1614,11 @@ async def _complete_registration(pending: dict) -> dict:
                         # Kit patients keep no visit rows: dates are computed
                         # from the trial's reviewed model (kit_routes.py).
                         created_visits, schedule_source = 0, 'the reviewed protocol model'
+                    elif patient_doc.get('flowmap'):
+                        # Flow-map patients keep no visit rows either: the server's
+                        # follower works their dates out on every read
+                        # (flowmap_patient_routes.py).
+                        created_visits, schedule_source = 0, 'the approved flow map'
                     else:
                         created_visits = await _project_operational_enrollment(
                             patient_doc, enrollment_trial, enrollment_actor)
@@ -3188,7 +3198,8 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
         {'trial_id': trial_id},
         {'_id': 0, 'id': 1, 'subject_id': 1, 'avatar_initials': 1,
          'pi_id': 1, 'crc_id': 1, 'created_by': 1, 'status': 1,
-         'enrolled_date': 1, 'created_at': 1, 'uctsm_patient_id': 1, 'kit': 1},
+         'enrolled_date': 1, 'created_at': 1, 'uctsm_patient_id': 1, 'kit': 1,
+         'trial_id': 1, 'flowmap': 1, 'flowmap_version': 1},
     ).to_list(5000)
     staff_ids = {
         staff_id for patient in patients
@@ -3296,6 +3307,18 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
         'dropout', 'follow_up', 'completed',
     )
     recruitment = {key: 0 for key in funnel_keys}
+    # Flow-map subjects have no visit rows: their next visit comes from the follower.
+    from flowmap_patient_routes import schedule_for as _flowmap_schedule, schedule_summary as _flowmap_summary
+    for patient in patients:
+        if patient.get('flowmap') and patient['id'] not in current_visits:
+            _, _result = await _flowmap_schedule(db, patient, now().date().isoformat())
+            _next = _flowmap_summary(_result)['next_visit']
+            if _next:
+                current_visits[patient['id']] = {
+                    'id': _next['id'], 'visit_number': _next['seq'], 'name': _next['name'], 'status': 'scheduled',
+                    'scheduled_date': _next['scheduled_date'], 'window_start': _next.get('window_start'),
+                    'window_end': _next.get('window_end'),
+                }
     subjects = []
     for index, patient in enumerate(patients):
         bucket = _recruitment_bucket(patient.get('status'))
@@ -3330,6 +3353,8 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
             # link) without a second lookup.
             'uctsm_patient_id': patient.get('uctsm_patient_id') or None,
             'kit_schedule': bool(patient.get('kit')),
+            # Dates worked out on the server from the trial's approved flow map.
+            'flowmap_schedule': bool(patient.get('flowmap')),
             # The record the kit engine computes this subject's dates from; site
             # staff only, since its answers (arm, childbearing potential, ...) are
             # clinical detail the de-identified sponsor view leaves out.
@@ -6764,9 +6789,15 @@ async def list_patients(user=Depends(require_roles('sponsor', 'cro', 'pi', 'crc'
             status, next_visit = _derive_patient_status(by_patient.get(p['id'], []), start_today)
             p['status'] = status
             p['next_visit'] = next_visit
-            if user['role'] in ('sponsor', 'cro'):
+        # Flow-map patients have no visit rows: their status and next visit come from
+        # the follower (flowmap_schedule marks them for the list's links).
+        from flowmap_patient_routes import summarize_patients
+        await summarize_patients(db, patients)
+        if user['role'] in ('sponsor', 'cro'):
+            for p in patients:
                 for field in tuple(p):
-                    if field == 'kit' or field.startswith('kit_'):
+                    if field in ('kit', 'flowmap') or field.startswith('kit_') or \
+                            (field.startswith('flowmap_') and field != 'flowmap_schedule'):
                         p.pop(field)
     return patients
 
@@ -6983,7 +7014,16 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
             check_workflow_input_roles(kit_model['model'], {}, kit_participant, user['role'])
     elif body.kit:
         raise HTTPException(409, 'This trial has no reviewed protocol schedule')
-    elif trial.get('uctsm_trial_id'):
+    flowmap_fields = None
+    if kit_model:
+        if body.flowmap is not None:
+            raise HTTPException(409, 'This trial uses a reviewed protocol schedule, not a flow map')
+    else:
+        # A trial whose schedule is an approved flow map: the record is checked against it
+        # and stored with the invitation (flowmap_patient_routes.enrolment_fields).
+        from flowmap_patient_routes import enrolment_fields
+        flowmap_fields = await enrolment_fields(db, body.trial_id, body.flowmap, body.flowmap_version, user)
+    if not kit_model and not flowmap_fields and trial.get('uctsm_trial_id'):
         await _validate_enrolment_schedule(trial, body, user)
 
     caller_org = (user.get('organization') or '').strip()
@@ -7068,6 +7108,11 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
     else:
         patient_data.pop('kit', None)
         patient_data.pop('kit_model_version', None)
+    patient_data.pop('flowmap', None)
+    patient_data.pop('flowmap_version', None)
+    if flowmap_fields:
+        # The approved flow-map version this patient follows; a later approval never moves them.
+        patient_data.update(flowmap_fields)
     token = new_invite_code()
     invitation = {
         'id': str(uuid.uuid4()), 'token': token,
@@ -7113,7 +7158,8 @@ async def get_patient(patient_id: str, user=Depends(require_roles('sponsor', 'cr
     """Patient detail: the patient record + its trial + its visit instances."""
     p = await _require_patient(user, patient_id)
     if user['role'] in ('sponsor', 'cro'):
-        p = {key: value for key, value in p.items() if key != 'kit' and not key.startswith('kit_')}
+        p = {key: value for key, value in p.items() if key not in ('kit', 'flowmap')
+             and not key.startswith('kit_') and not key.startswith('flowmap_')}
     trial = await db.trials.find_one({'id': p.get('trial_id')}, {'_id': 0})
     raw_instances = _order_visit_instances(
         await db.visit_instances.find({'patient_id': patient_id}, {'_id': 0}).to_list(500))
@@ -11477,12 +11523,21 @@ import admin_routes                              # noqa: E402
 import org_routes                                # noqa: E402
 import remote_audit_routes                       # noqa: E402
 import kit_routes                                # noqa: E402
+import flowmap_routes                            # noqa: E402  stateless preview, off unless FLOWMAP_PREVIEW=1
+import flowmap_trial_routes                      # noqa: E402  Add Trial with the flow map, off unless FLOWMAP_UPLOAD=1
+import flowmap_patient_routes                    # noqa: E402  patients on a flow-map trial
 app.include_router(admin_routes.router)
 app.include_router(org_routes.router)
 app.include_router(org_routes.trial_access_router)
 app.include_router(remote_audit_routes.router)
 app.include_router(kit_routes.router)
 app.include_router(kit_routes.admin_router)
+app.include_router(flowmap_routes.create_router(require_roles(*flowmap_routes.STAFF_ROLES)))
+app.include_router(flowmap_trial_routes.create_router(require_roles, current_user, db=db,
+                                                   trial_for=kit_routes._trial_for, audit=write_audit))
+app.include_router(flowmap_patient_routes.create_router(require_roles, current_user, db=db,
+                                                     trial_for=kit_routes._trial_for, require_patient=_require_patient,
+                                                     audit=write_audit))
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 from app.observability.install import install as install_observability  # noqa: E402
 

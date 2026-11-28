@@ -343,6 +343,11 @@ export default function TrialSummary() {
       router.push({ pathname: "/(app)/clinical/kit-patient", params: { id: subject.id } });
       return;
     }
+    if (subject.flowmap_schedule) {
+      // Worked out on the server from the trial's approved flow map; site staff only, like kit.
+      router.push({ pathname: "/(app)/clinical/flowmap-patient", params: { id: subject.id } });
+      return;
+    }
     if (!subject.uctsm_patient_id) return;
     router.push({
       pathname: "/(app)/clinical/patient-schedule",
@@ -695,7 +700,8 @@ export default function TrialSummary() {
                   key={subject.id}
                   testID={`subject-${subject.id}`}
                   onPress={() => openSubject(subject)}
-                  disabled={!subject.uctsm_patient_id && !(subject.kit_schedule && subject.kit)}
+                  disabled={!subject.uctsm_patient_id && !(subject.kit_schedule && subject.kit)
+                    && !(subject.flowmap_schedule && !sponsorLike)}
                   style={s.subjectCard}
                 >
                   <View style={s.between}>
@@ -740,7 +746,7 @@ export default function TrialSummary() {
                     <PatientField label="VISIT TYPE" value={visit?.visit_type || "—"} />
                     <PatientField label="VISIT DATE" value={scheduledDateLabel(visit?.scheduled_date)} />
                   </View>
-                  {(subject.uctsm_patient_id || subject.kit_schedule) && (
+                  {(subject.uctsm_patient_id || subject.kit_schedule || (subject.flowmap_schedule && !sponsorLike)) && (
                     <View style={s.subjectVisits}>
                       <Text style={s.viewScheduleLink}>View protocol schedule ›</Text>
                     </View>

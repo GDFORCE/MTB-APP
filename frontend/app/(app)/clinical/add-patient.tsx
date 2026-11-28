@@ -16,6 +16,12 @@ import {
   anchorDateProblems, anchorRangeWarnings, countedFromText, dmyToIso, enrolmentAnchors, enterableAnchors, rangeText,
 } from "@/src/features/kit/participant";
 import { sanitizeName } from "@/src/lib/validators";
+import { EntryForm, SiteSettingsForm } from "@/src/features/flowmap/FlowmapForms";
+import { FlowTimeline } from "@/src/features/flowmap/FlowTimeline";
+import { addEntry, EMPTY_RECORD } from "@/src/features/flowmap/model";
+import { errorText, getEnrolment, previewEnrolment, type FlowmapEnrolment } from "@/src/features/flowmap/patients";
+import { flowTimeline, namesOf, short } from "@/src/features/flowmap/timeline";
+import type { FlowRecord, FollowResult, SiteSettings } from "@/src/features/flowmap/types";
 
 type Trial = { id: string; title?: string; protocol_id?: string; condition?: string; phase?: string };
 type PiOption = { id: string; full_name?: string; email?: string; role?: string };
@@ -99,6 +105,15 @@ export default function AddPatient() {
   const [startDate, setStartDate] = useState("");
   // Other protocol dates (randomisation / Day 1, run-in, ...), DD/MM/YYYY by anchor id.
   const [keyDates, setKeyDates] = useState<Record<string, string>>({});
+  // A trial added with the flow map (no kit model): its approved map, what is recorded at enrolment (optional:
+  // anything already known, such as the consent date) and the schedule the server works out from it.
+  const [fm, setFm] = useState<FlowmapEnrolment | null>(null);
+  const [fmState, setFmState] = useState<"idle" | "loading" | "ready" | "none" | "error">("idle");
+  const [fmRecord, setFmRecord] = useState<FlowRecord>(EMPTY_RECORD);
+  const [fmSite, setFmSite] = useState<SiteSettings>({});
+  const [fmPreview, setFmPreview] = useState<FollowResult | null>(null);
+  const [fmPreviewError, setFmPreviewError] = useState<string | null>(null);
+  const fmCounter = useRef(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [subjectDuplicate, setSubjectDuplicate] = useState<string | null>(null);
@@ -165,6 +180,31 @@ export default function AddPatient() {
     return () => { alive = false; };
   }, [trialId]);
 
+  // No kit model: the trial may have been added with the flow map.
+  useEffect(() => {
+    let alive = true;
+    setFm(null); setFmRecord(EMPTY_RECORD); setFmSite({}); setFmPreview(null); setFmPreviewError(null);
+    if (!trialId || kitState !== "none") { setFmState("idle"); return () => { alive = false; }; }
+    setFmState("loading");
+    getEnrolment(trialId)
+      .then((saved) => { if (alive) { setFm(saved); setFmState("ready"); } })
+      .catch((e: any) => { if (alive) setFmState(e?.response?.status === 404 ? "none" : "error"); });
+    return () => { alive = false; };
+  }, [trialId, kitState]);
+
+  // The schedule the enrolment record would give, worked out by the server (nothing is stored).
+  useEffect(() => {
+    let alive = true;
+    if (!trialId || !fm || fm.problem) return () => { alive = false; };
+    previewEnrolment(trialId, fmRecord, fmSite)
+      .then((r) => { if (alive) { setFmPreview(r.schedule); setFmPreviewError(r.schedule.error || null); } })
+      .catch((e: any) => { if (alive) { setFmPreview(null); setFmPreviewError(errorText(e, "The schedule could not be worked out.")); } });
+    return () => { alive = false; };
+  }, [trialId, fm, fmRecord, fmSite]);
+  const fmTimeline = useMemo(() => (fmPreview && !fmPreview.error ? flowTimeline(fmPreview, fm?.graph) : null), [fmPreview, fm]);
+  const fmNames = useMemo(() => namesOf(fm?.graph), [fm]);
+  const fmCanRecord = user?.role === "pi" || user?.role === "crc";
+
   const startAnchor = kit?.model.anchors.find((anchor) => anchor.kind === "start");
   // A protocol rule nothing calculates yet: enrolling would give a wrong schedule (the server refuses too).
   const kitBlocked = kit ? blockedPatternRules(kit.model) : [];
@@ -200,9 +240,12 @@ export default function AddPatient() {
   const trialNeeds = !trialId ? "Choose a trial"
     : needsPiSelection && !piId ? "Choose the responsible PI"
     : kitState === "loading" ? "Loading the visit schedule…"
+    : kitState === "none" && (fmState === "loading" || fmState === "idle") ? "Loading the visit schedule…"
+    : kitState === "none" && fmState === "ready" ? fm?.problem || null
+    : kitState === "none" && fmState === "error" ? "Couldn't load this trial's flow map"
     : kitState === "none" ? "This trial has no visit schedule yet"
     : kitState === "error" ? "Couldn't load this trial's visit schedule"
-    : kitBlocked ? "This trial's schedule has rules the app cannot calculate yet" : null;
+    : kitBlocked.length ? "This trial's schedule has rules the app cannot calculate yet" : null;
   const patientNeeds = !fullName.trim() ? "Enter the full name"
     : !subjectId.trim() ? "Enter the subject number"
     : !parseDate(dob) ? "Enter the date of birth as DD/MM/YYYY"
@@ -210,12 +253,13 @@ export default function AddPatient() {
   const contactNeeds = phoneDigits.length !== 10 ? "Enter a 10-digit phone number"
     : !optionalEmailValid ? "Enter a valid email or leave it blank"
     : emailDuplicate ? "Use a different email" : null;
-  const scheduleNeeds = !startIso ? `Enter the ${(startAnchor?.label || "start").toLowerCase()} date`
+  const scheduleNeeds = fm ? (fmPreviewError ? fmPreviewError : !fmPreview ? "Working out the schedule…" : null)
+    : !startIso ? `Enter the ${(startAnchor?.label || "start").toLowerCase()} date`
     : badDates.length ? `Enter the ${badDates[0].label.toLowerCase()} date as DD/MM/YYYY`
     : firstDateProblem ? firstDateProblem
     : unanswered.length ? `Answer: ${unanswered.map((q) => q.label).join(", ")}`
     : !preview ? "The schedule could not be calculated" : null;
-  const canSubmit = !trialNeeds && !patientNeeds && !contactNeeds && !scheduleNeeds && !!participant && !saving;
+  const canSubmit = !trialNeeds && !patientNeeds && !contactNeeds && !scheduleNeeds && (fm ? !fm.problem : !!participant) && !saving;
 
   const updateFullName = (raw: string) => {
     const value = sanitizeName(raw);
@@ -248,7 +292,7 @@ export default function AddPatient() {
   };
 
   const submit = async () => {
-    if (!canSubmit || !trialId || !participant) return;
+    if (!canSubmit || !trialId || (!participant && !fm)) return;
     setError(null);
     setSaving(true);
     try {
@@ -259,8 +303,8 @@ export default function AddPatient() {
         phone: `+91${phoneDigits}`,
         trial_id: trialId,
         pi_id: needsPiSelection ? piId : undefined,
-        kit: participant,
-        kit_model_version: kit?.version,
+        ...(fm ? { flowmap: { record: fmRecord, site: fmSite }, flowmap_version: fm.version }
+          : { kit: participant, kit_model_version: kit?.version }),
         subject_id: subjectId ? `SUBJ-${subjectId}` : undefined,
         dob: parsedDob ? toISO(parsedDob) : (dob || undefined),
         gender: gender || undefined,
@@ -282,6 +326,7 @@ export default function AddPatient() {
   const addAnother = () => {
     setSubjectId(""); setInitials(""); setInitialsEdited(false); setFullName(""); setDob(""); setGender("");
     setPhone(""); setEmail(""); setLang("English"); setKitAnswers({}); setStartDate(""); setKeyDates({});
+    setFmRecord(EMPTY_RECORD);
     setSubjectDuplicate(null); setEmailDuplicate(null); setSent(null);
     go("patient");
   };
@@ -320,8 +365,11 @@ export default function AddPatient() {
         })}
       </View>
       {!!trialId && kitState === "loading" && <Text style={[f.hint, { marginTop: 14 }]}>Loading the visit schedule…</Text>}
-      {!!trialId && kitState === "none" && <View style={s.notice}>
+      {!!trialId && kitState === "none" && fmState === "none" && <View style={s.notice}>
         <Text style={s.noticeText}>This trial has no visit schedule yet. Add its protocol in Add Trial first.</Text>
+      </View>}
+      {!!trialId && !!fm?.problem && <View testID="flowmap-blocked" style={s.notice}>
+        <Text style={s.noticeText}>{`Patients can't be enrolled on this trial yet. ${fm.problem}`}</Text>
       </View>}
       {!!trialId && kitState === "error" && <Text style={[f.error, { marginTop: 14 }]}>Couldn&apos;t load this trial&apos;s visit schedule.</Text>}
       {!!trialId && kitState === "ready" && !!kitBlocked.length && <View testID="kit-blocked" style={s.notice}>
@@ -413,7 +461,34 @@ export default function AddPatient() {
       </View>
     </FlowScreen>}
 
-    {step === "schedule" && <FlowScreen {...common} eyebrow="Visit schedule" heading="When does their schedule start?"
+    {step === "schedule" && fm && <FlowScreen {...common} eyebrow="Visit schedule" heading="What has happened so far?"
+      sub="Record only what has already happened (for example the consent date). Everything else is recorded on the patient's schedule when it happens; the server works every date out from the trial's approved flow map."
+      footer={footer(scheduleNeeds, "Review", () => go("review"), "schedule-continue")}>
+      <View style={{ marginTop: 12 }}>
+        <SiteSettingsForm needed={fm.requiredInputs.siteSettings} value={fmSite} onChange={setFmSite} />
+        {fmCanRecord ? fm.requiredInputs.inputs.map((i) => <EntryForm key={i.id} spec={i}
+            nextId={() => `e${Date.now().toString(36)}${(fmCounter.current++).toString(36)}`}
+            onSave={(entry) => setFmRecord((r) => addEntry(r, entry))} />)
+          : <Text style={[f.hint, { marginTop: 12 }]}>The PI or CRC records what has happened on the patient&apos;s schedule.</Text>}
+        {!!fmRecord.entries.length && <View style={{ marginTop: 16, gap: 6 }}>
+          <Text style={f.sectionTitle}>Recorded now</Text>
+          {fmRecord.entries.map((e) => <View key={e.id} style={s.inline}>
+            <Text style={[f.hint, { flex: 1 }]}>{fmNames.label[e.input] ?? e.input}: {Object.values(e.dates).map((d) => short(d)).join(", ")}</Text>
+            <Pressable accessibilityRole="button" onPress={() => setFmRecord((r) => ({ ...r, entries: r.entries.filter((x) => x.id !== e.id) }))} hitSlop={8}>
+              <Text style={s.linkText}>Remove</Text>
+            </Pressable>
+          </View>)}
+        </View>}
+        {!!fmPreviewError && <Text style={[f.error, { marginTop: 12 }]}>{fmPreviewError}</Text>}
+        {fmTimeline && <View style={{ marginTop: 20, gap: 8 }}>
+          <Text style={f.sectionTitle}>Their schedule</Text>
+          <Text style={f.hint}>{fmTimeline.sub}</Text>
+          <FlowTimeline sections={fmTimeline.sections.map((sec) => ({ ...sec, rows: sec.rows.slice(0, 4) })).slice(0, 3)} />
+        </View>}
+      </View>
+    </FlowScreen>}
+
+    {step === "schedule" && !fm && <FlowScreen {...common} eyebrow="Visit schedule" heading="When does their schedule start?"
       sub="The patient's visit dates are worked out from these dates and answers."
       footer={footer(scheduleNeeds, "Review", () => go("review"), "schedule-continue")}>
       {!kit ? <ActivityIndicator color={G.accent} style={{ marginTop: 24 }} /> : <View style={s.fields}>
@@ -477,7 +552,11 @@ export default function AddPatient() {
       <Summary title="Contact" onEdit={() => go("contact")} rows={[
         ["Phone", phoneDigits ? `+91 ${phoneDigits}` : ""], ["Email", normalizedEmail || "Not given"], ["Language", lang],
       ]} />
-      <Summary title="Visit schedule" onEdit={() => go("schedule")} rows={[
+      <Summary title="Visit schedule" onEdit={() => go("schedule")} rows={fm ? [
+        ["Schedule", `Flow map version ${fm.version}`],
+        ...fmRecord.entries.map((e) => [fmNames.label[e.input] ?? e.input, Object.values(e.dates).map((d) => short(d)).join(", ")] as [string, string]),
+        ...(fmRecord.entries.length ? [] : [["Recorded", "Nothing yet"] as [string, string]]),
+      ] : [
         [`${startAnchor?.label || "Start"} date`, startDate],
         ...otherDates.map((a) => [`${a.label} date`, keyDates[a.id] || "Enter later"] as [string, string]),
         ...kitQuestions.map((q) => [q.label, answerLabel(q)] as [string, string]),

@@ -1,7 +1,82 @@
 # Current continuation prompt
 
-**Current launcher (27 November 2026):** paste the prompt in
-[protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md](protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md).
+**Current next action (28 November 2026, Add Trial upload uses the flow map behind `FLOWMAP_UPLOAD=1`):** the owner
+1. turns the switch on locally to try it (it needs OpenAI credit; each upload makes paid calls);
+2. decides how patient records on flow-map trials are stored (a new collection only, or a `flowmap` field like kit's),
+   so enrolment, the patient screens and reminders can be built (design section 14).
+
+Earlier the same day (one pipeline built, kit business days fixed), the owner:
+- looks at the example screens, <https://claude.ai/artifact/58jdAUXDaJKz99i6ju2z8D>;
+- decides on the live pipeline run on NCT01852942, with
+  `python -m app.flowmap.pipeline D:/NCT01852942__Prot_SAP_000.pdf --out .tmp/condition-inventory/nct01852942 --live`
+  (it resumes the ci-1 list: about $0.25 for its 4 missing calls, then about $3.96 for the map; it needs OpenAI credit);
+- decides when to start stage D, integration behind a switch (design sections 9–13).
+
+The earlier list (stages A–C built; kit fix since done):
+1. Whether to fix kit's business-day counting to the new standard (design section 11).
+2. Whether to approve the live stage C run on NCT01852942. First the condition list is finished (about $0.25), then
+   the map is drawn (about $3.96). Both need OpenAI credit.
+3. When to start stage D: storage, real-trial screens and integration behind a switch.
+
+To resume, paste:
+
+```text
+Read AGENTS.md and docs/flow-map-design-2026-11-28.md (sections 9-11). Stages A-C of the flow map are built
+(backend/app/flowmap, flowmap_routes.py, frontend/src/features/flowmap). My decisions: <kit fix yes/no>,
+<live stage C run yes/no>, <stage D now/later>. Keep protocol_v3 and S-103 unchanged; no paid AI calls beyond
+what I approved here.
+```
+
+Earlier next action (28 November 2026, later): the owner reviews the keyword list
+[flow-map-keywords-v0-2026-11-28.md](flow-map-keywords-v0-2026-11-28.md) and answers its three questions.** Can run
+in parallel: the ChatGPT v2 prompt below, whose replies cross-check the list.
+
+Before that list existed, the next action was for the owner to send the v2 prompt in
+[flow-map-pieces-chatgpt-prompt-v2-2026-11-28.md](flow-map-pieces-chatgpt-prompt-v2-2026-11-28.md) to ChatGPT,
+replies `continue` until it writes ALL COMPLETE, and saves the replies under `docs/building-blocks/chatgpt/`.** The
+plan (phases 0–6) is in [flow-map-pieces-chatgpt-prompt-2026-11-28.md](flow-map-pieces-chatgpt-prompt-2026-11-28.md).
+Then paste:
+
+```text
+Read AGENTS.md, docs/flow-map-pieces-chatgpt-prompt-2026-11-28.md (the plan) and
+docs/audits/system-capability-audit-2026-11-27.md. The ChatGPT replies are in docs/building-blocks/chatgpt/.
+Do phase 1: check every test case with Python, merge duplicate pieces, compare the library with the v3 schema, the
+schedule catalogue (docs/audits/kit-catalogue-schema-v3-coverage-2026-11-25.csv) and the NCT01852942 requirement
+map, then write the flow-map design for my review. No code changes, no paid AI calls.
+```
+
+Earlier next action (27 November 2026, after the catalogue review, superseded): the owner runs the six ChatGPT messages in
+[building-blocks-chatgpt-prompt-2026-11-27.md](building-blocks-chatgpt-prompt-2026-11-27.md) and saves the replies
+under `docs/building-blocks/chatgpt/`.** Then paste:
+
+```text
+Read AGENTS.md, docs/audits/system-capability-audit-2026-11-27.md and
+docs/building-blocks-chatgpt-prompt-2026-11-27.md. The ChatGPT replies are in docs/building-blocks/chatgpt/.
+Review them against the v3 schema, the schedule catalogue (docs/audits/kit-catalogue-schema-v3-coverage-2026-11-25.csv)
+and the NCT01852942 requirement map, check every test case's arithmetic, and propose the final building-block set
+as a design document for my review. No code changes, no paid AI calls.
+```
+
+The kit-vs-v3 decision below is folded into that review: the proposed direction is one fixed set of tested parts
+(v3's model), with AI-written formulas and new-block requests going through review.
+
+Earlier next action (27 November 2026, after the system capability audit): the owner reviews
+[audits/system-capability-audit-2026-11-27.md](audits/system-capability-audit-2026-11-27.md) and decides the target
+engine for generated rules.** The choices are the kit engine the app runs today, extended where it falls short, or the
+v3 engine connected to the app. To resume, paste the Issues 5–10 continuation prompt below, then add: "Also read
+docs/audits/system-capability-audit-2026-11-27.md; I have decided: <kit | v3 | ...>."
+
+Earlier launcher (27 November 2026, after the Issues 5–10 phases 1–2 build): paste the prompt in
+[protocol-v3-executable-rules-continuation-prompt-2026-11-27.md](protocol-v3-executable-rules-continuation-prompt-2026-11-27.md).
+**Current next action: you authorize (or not) finishing the NCT01852942 inventory (about $0.25) and then the
+phase 3 live rule-generation run (about $2.7).** Both need OpenAI credit. What is built is in the
+[build record](protocol-v3-executable-rules-build-record-2026-11-27.md).
+
+Superseded launcher (27 November, before the design was approved): paste the prompt in
+[protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md](protocol-v3-condition-inventory-continuation-prompt-2026-11-27.md),
+then add: "Also read docs/protocol-v3-executable-rules-requirement-2026-11-27.md and
+docs/protocol-v3-executable-rules-design-2026-11-27.md. That design (Issues 5–10) is awaiting my approval;
+the Issues 1–3 work is committed as 3252e86."
 The launcher text below for the same work is kept for reference.
 
 Updated 27 November 2026. **Current next action: the owner reviews the first NCT01852942 condition-inventory

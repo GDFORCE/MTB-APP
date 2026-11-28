@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import * as DocumentPicker from "expo-document-picker";
@@ -19,6 +19,16 @@ import { blockedPatternRules } from "@/src/features/kit/patterns";
 import { WorkflowReview, useWorkflowPreview } from "@/src/features/kit/WorkflowReview";
 import type { TimelineSection } from "@/src/features/kit/sections";
 import { fonts } from "@/src/theme/tokens";
+import { FlowchartView } from "@/src/features/flowmap/FlowmapReview";
+import { QuestionsPanel } from "@/src/features/flowmap/FlowmapQuestions";
+import { Banner } from "@/src/features/flowmap/FlowmapForms";
+import { questionRows, raisedSince, unapplied, type Answers } from "@/src/features/flowmap/model";
+import type { FlowMap } from "@/src/features/flowmap/types";
+import {
+  FlowmapAnalysisError, getUploadMode, redrawWithAnswers, saveTrialFlowmap, startFlowmapAnalysis, waitForFlowmapJob,
+  type FlowmapAnalysis,
+} from "@/src/features/flowmap/upload";
+import { errorText, getReadiness, type ReadinessCheck } from "@/src/features/flowmap/patients";
 
 type Source = "registry" | "organization" | "upload";
 type TrialStatus = "active" | "completed" | "terminated";
@@ -162,6 +172,26 @@ export default function AddTrial() {
   const [saving, setSaving] = useState(false);
   const [createdTrialId, setCreatedTrialId] = useState<string | null>(null);
   const [showCreateConfirmation, setShowCreateConfirmation] = useState(true);
+  // When the server switches it on (FLOWMAP_UPLOAD=1), the upload builds a flow map instead of a kit model: the
+  // whole pipeline runs (pages, conditions, flow map, check), the reviewer answers what the protocol leaves open,
+  // and the map is saved with the trial. Off, everything below works exactly as before.
+  const [useFlowmap, setUseFlowmap] = useState(false);
+  const [fm, setFm] = useState<FlowmapAnalysis | null>(null);
+  const [fmMap, setFmMap] = useState<FlowMap | null>(null);
+  const [fmAnswers, setFmAnswers] = useState<Answers>({});
+  const [fmTab, setFmTab] = useState<"flowchart" | "questions">("flowchart");
+  // The flow-map version saved with this trial so far (0 = none): "Save draft" then "Approve" saves version 2.
+  const [fmSavedVersion, setFmSavedVersion] = useState(0);
+  // What would stop or weaken a real (paid) run on this server, shown before the upload starts.
+  const [fmReadiness, setFmReadiness] = useState<ReadinessCheck[]>([]);
+  useEffect(() => { getUploadMode().then(setUseFlowmap).catch(() => setUseFlowmap(false)); }, []);
+  useEffect(() => {
+    if (!useFlowmap) return;
+    getReadiness().then((r) => setFmReadiness(r.checks.filter((c) => !c.ok))).catch(() => setFmReadiness([]));
+  }, [useFlowmap]);
+  const fmStop = fmReadiness.filter((c) => c.blocking && c.id !== "upload_switch");
+  const fmOpen = fm && fmMap ? questionRows(fmMap, fmAnswers).filter((q) => !q.answer).length : 0;
+  const fmToApply = fm ? Object.keys(unapplied(fm.map, fmAnswers)).length : 0;
 
   const update = (patch: Partial<Details>) => setDetails((current) => ({ ...current, ...patch }));
   const go = (next: Step) => { setErr(""); setStep(next); scrollRef.current?.scrollTo({ y: 0, animated: false }); };
@@ -196,6 +226,9 @@ export default function AddTrial() {
     setRenames({});
     setBlockEdits({});
     setResolutions({});
+    setFm(null);
+    setFmMap(null);
+    setFmAnswers({});
     setErr("");
   };
 
@@ -227,8 +260,45 @@ export default function AddTrial() {
     if (!result.canceled) { setPicked(result.assets[0]); setErr(""); }
   };
 
+  /** Run the flow-map pipeline on the upload (fresh) or redraw the map with the reviewer's answers. */
+  const runFlowmap = async (startJob: () => Promise<{ job_id: string; stages: KitStage[] }>, fresh: boolean) => {
+    const run = ++analysisRun.current;
+    const raised = fm && fmMap ? raisedSince(fm.map, fmMap) : [];
+    setShowUpload(false);
+    setKitStages([]);
+    if (fresh) {
+      setKit(null); setKitConfirmed(null); setFm(null); setFmMap(null); setFmAnswers({});
+      setUploadName(picked?.name || "protocol.pdf");
+    }
+    go("analysing");
+    try {
+      const started = await startJob();
+      if (run !== analysisRun.current) return;
+      setKitStages(started.stages);
+      const result = await waitForFlowmapJob(started.job_id, (job) => { if (run === analysisRun.current) setKitStages(job.stages); });
+      if (run !== analysisRun.current) return;
+      setFm(result);
+      setFmMap({ ...result.map, questions: [...(result.map.questions ?? []), ...raised] });
+      if (!fresh) { go("schedule"); return; }
+      const found = normalized({ title: result.details.title });
+      setDetails((current) => (source === "registry" || source === "organization")
+        ? { ...current, title: current.title || found.title } : found);
+      if (!protocolId.trim() && result.details.protocol_number) setProtocolId(result.details.protocol_number);
+      if (!source) setSource("upload");
+      go(source === "registry" || source === "organization" ? "schedule" : "details");
+    } catch (error: any) {
+      if (run !== analysisRun.current) return;
+      if (fresh) { go("id"); setShowUpload(true); } else go("schedule");
+      setErr(error instanceof FlowmapAnalysisError ? error.message
+        : errorText(error, "We could not read this protocol. Check the file and try again."));
+    }
+  };
+
+  const redraw = () => fm && runFlowmap(() => redrawWithAnswers(fm.fileSha256, unapplied(fm.map, fmAnswers)), false);
+
   const analyse = async () => {
     if (!picked) return;
+    if (useFlowmap) { const file = picked; return runFlowmap(() => startFlowmapAnalysis(file, protocolId.trim()), true); }
     const run = ++analysisRun.current;
     setShowUpload(false);
     setKit(null);
@@ -281,7 +351,8 @@ export default function AddTrial() {
   const save = async (approve = false) => {
     if (missingRequired.length) { go("details"); setErr(`Add: ${missingRequired.join(", ")}.`); return; }
     if (kit && !workflowInput) { setShowKitQuestions(true); return; }
-    if (approve && (!workflowResult?.current || !review || review.problems.length)) return;
+    if (approve && fm && fm.check.blocking) return;
+    if (approve && !fm && (!workflowResult?.current || !review || review.problems.length)) return;
     setSaving(true);
     setErr("");
     try {
@@ -303,7 +374,21 @@ export default function AddTrial() {
       });
       const trialId = response.data.id;
       setCreatedTrialId(trialId);
-      if (workflowInput) {
+      if (fm && fmMap) {
+        try {
+          const savedFm = await saveTrialFlowmap(trialId, {
+            fileSha256: fm.fileSha256, action: approve ? "approve" : "draft", answers: fmAnswers,
+            raisedQuestions: raisedSince(fm.map, fmMap), expectedVersion: fmSavedVersion,
+          });
+          setFmSavedVersion(savedFm.version);
+          setWorkflowApproved(approve);
+        } catch (saveError: any) {
+          const detail = saveError?.response?.data?.detail;
+          setErr(`The trial was created, but its flow map could not be saved: ${
+            typeof detail === "string" ? detail : detail?.message || saveError?.message || "unknown error"}. Press Save again to retry.`);
+          return;
+        }
+      } else if (workflowInput) {
         try {
           await saveKitModel(trialId, {
             ...workflowInput, workflowAction: approve ? "approve" : "draft", workflowDigest: review?.digest,
@@ -348,7 +433,9 @@ export default function AddTrial() {
 
     {step === "analysing" && <FlowScreen title="Add trial" step={2} steps={5} scrollRef={scrollRef}
       eyebrow="Analysing" heading={summaryStage?.status === "run" ? "Summarising your protocol" : "Reading your protocol"}
-      sub={`${uploadName ? uploadName + " · " : ""}${summaryStage
+      sub={`${uploadName ? uploadName + " · " : ""}${useFlowmap
+        ? "We read every page, list every condition with its page quote, draw the flow map and check it. A long protocol can take 20 minutes or more."
+        : summaryStage
         ? summaryStage.status === "done"
           ? "Building your schedule from summaries of every section, then checking the original schedule tables."
           : "This protocol is too large to analyse at once. We’re summarising every section for visit timings, assessments, conditions and footnotes. This may take longer."
@@ -410,21 +497,46 @@ export default function AddTrial() {
     </FlowScreen>}
 
     {step === "schedule" && <FlowScreen title="Add trial" step={5} steps={5} onBack={() => go("details")} scrollRef={scrollRef}
-      eyebrow="Visit workflow" heading={timeline ? "Review the protocol workflow" : "No visit schedule yet"}
-      sub={timeline ? `Review the blocks and sample calendar before approval.`
+      eyebrow={fm ? "Flow map" : "Visit workflow"}
+      heading={fm ? "Review the flow map" : timeline ? "Review the protocol workflow" : "No visit schedule yet"}
+      sub={fm ? "Check each lane, step and rule against its page quote, and answer what the protocol leaves open."
+        : timeline ? `Review the blocks and sample calendar before approval.`
         : "Upload the protocol PDF to build the visit schedule, or save the trial without one."}
       footer={<>
         {!!err && <Text style={f.error}>{err}</Text>}
         {!!workflowResult?.error && <Text style={f.error}>{workflowResult.error}</Text>}
         {!!workflowResult?.error && !!Object.keys(blockEdits).length &&
           <FlowButton label="Reset block edits" variant="secondary" onPress={() => setBlockEdits({})} />}
-        {kit ? <>
+        {fm ? <>
+          {fmToApply > 0 && <FlowButton testID="flowmap-redraw" label={`Redraw the map with ${fmToApply} answer${fmToApply === 1 ? "" : "s"}`}
+            variant="secondary" disabled={saving} onPress={redraw} />}
+          <FlowButton testID="add-trial-submit" label="Approve flow map and save trial" loading={saving}
+            disabled={!!fm.check.blocking} onPress={() => save(true)} />
+          <FlowButton label="Save flow map draft" variant="secondary" disabled={saving} onPress={() => save()} />
+        </> : kit ? <>
           <FlowButton testID="add-trial-submit" label="Approve workflow and save trial" loading={saving}
             disabled={!workflowResult?.current || !review || !!review.problems.length} onPress={() => save(true)} />
           <FlowButton label="Save workflow draft" variant="secondary" disabled={saving || !workflowInput} onPress={() => save()} />
         </> : <FlowButton testID="add-trial-submit" label="Save trial" loading={saving} onPress={() => save()} />}
       </>}>
-      {timeline && kit ? <>
+      {fm && fmMap ? <>
+        {fm.warnings.length > 0 && <View style={{ gap: 8, marginTop: 16 }}>
+          {fm.warnings.map((w) => <Banner key={w} tone="amber" title="Note:" text={w} />)}
+        </View>}
+        <View style={[f.chips, { marginTop: 20 }]}>
+          {([["flowchart", "Flowchart"], ["questions", fmOpen ? `Questions · ${fmOpen}` : "Questions"]] as const).map(([id, label]) => {
+            const on = fmTab === id;
+            return <Pressable key={id} testID={`flowmap-tab-${id}`} accessibilityRole="tab" accessibilityState={{ selected: on }}
+              onPress={() => setFmTab(id)} style={[f.chip, on && f.chipOn]}>
+              <Text style={[f.chipText, on && f.chipTextOn]}>{label}</Text>
+            </Pressable>;
+          })}
+        </View>
+        {fmTab === "flowchart"
+          ? <FlowchartView graph={fm.check.graph} problems={fm.check.problems} />
+          : <QuestionsPanel map={fmMap} graph={fm.check.graph} answers={fmAnswers} role={user?.role || "sponsor"}
+              today={new Date().toISOString().slice(0, 10)} onAnswers={setFmAnswers} onMap={setFmMap} />}
+      </> : timeline && kit ? <>
         <View style={s.checks}>
           <View style={[s.check, kit.corrections === null ? s.checkWarn : s.checkOk]}>
             {kit.corrections === null ? <X size={15} color={G.amberInk} /> : <Check size={15} color={G.accent} strokeWidth={2.5} />}
@@ -453,7 +565,7 @@ export default function AddTrial() {
           </View>
           <Text style={s.linkText}>{pointsLeft ? "Check" : "Open"}</Text>
         </Pressable>}
-        {review ? <WorkflowReview workflow={review.workflow} model={review.model} site={workflowInput!.siteAnswers}
+        {review ? <WorkflowReview initialTab="Sample calendar" workflow={review.workflow} model={review.model} site={workflowInput!.siteAnswers}
           onEdit={(id, op) => setBlockEdits((prior) => ({ ...prior, [id]: op }))}
           onResolve={(id, value) => setResolutions((prior) => ({ ...prior, [id]: value }))} resolutions={resolutions} />
           : <ProtocolTimeline data={timeline} onRename={(section) => { setRenaming(section); setRenameText(section.label); }} />}
@@ -467,19 +579,29 @@ export default function AddTrial() {
     </FlowScreen>}
 
     {step === "saved" && <FlowScreen title="Add trial" eyebrow="Saved"
-      heading={workflowApproved ? `${trialName} is ready for patients` : `${trialName} is saved`}
-      sub={workflowApproved ? "Each patient gets their own dates when they are added."
+      heading={fm ? (workflowApproved ? `${trialName} is saved with its approved flow map` : `${trialName} is saved with a flow map draft`)
+        : workflowApproved ? `${trialName} is ready for patients` : `${trialName} is saved`}
+      sub={fm ? "Patients can't be enrolled on a flow-map trial yet; that is the next step to build."
+        : workflowApproved ? "Each patient gets their own dates when they are added."
         : timeline ? "The workflow draft is ready for further review." : "It has no visit schedule yet."}
       footer={<>
-        {(user?.role === "pi" || user?.role === "crc") && workflowApproved
+        {!fm && (user?.role === "pi" || user?.role === "crc") && workflowApproved
           ? <FlowButton label="Add first patient" onPress={() => createdTrialId && router.replace({
               pathname: "/(app)/clinical/add-patient", params: { trialId: createdTrialId } })} />
           : <FlowButton label="Open trial" onPress={openTrial} />}
+        {!!fm && <FlowButton label="View the flow map" variant="secondary" onPress={() => createdTrialId && router.replace({
+          pathname: "/(app)/sponsor/flowmap-review", params: { id: createdTrialId, trialName } })} />}
         {!!timeline && <FlowButton label="View visit schedule" variant="secondary" onPress={() => createdTrialId && router.replace({
           pathname: "/(app)/sponsor/kit-schedule", params: { id: createdTrialId, trialName } })} />}
       </>}>
       <View style={s.savedCard}>
         <View style={s.savedRow}><Text style={s.detailLabel}>Protocol</Text><Text style={s.savedValue}>{[protocolId.trim(), details.phase].filter(Boolean).join(" · ")}</Text></View>
+        {!!fm && <View style={[s.savedRow, { borderBottomWidth: 0 }]}><Text style={s.detailLabel}>Flow map</Text>
+          <Text style={s.savedValue}>{(() => {
+            const nodes = fm.check.graph.nodes;
+            const lanes = nodes.filter((n) => n.type === "lane").length, steps = nodes.filter((n) => n.type === "step").length;
+            return `${lanes} lane${lanes === 1 ? "" : "s"} · ${steps} step${steps === 1 ? "" : "s"} · ${fmOpen} open question${fmOpen === 1 ? "" : "s"}`;
+          })()}</Text></View>}
         {!!timeline && <View style={s.savedRow}><Text style={s.detailLabel}>Schedule starts at</Text><Text style={s.savedValue}>{timeline.startLabel}</Text></View>}
         {!!model && <View style={[s.savedRow, { borderBottomWidth: 0 }]}>
           <Text style={s.detailLabel}>Asked per patient</Text>
@@ -523,17 +645,19 @@ export default function AddTrial() {
           <Text style={s.dialogTitle}>{protocolId.trim() ? `${protocolId.trim()} is not on record` : "Upload the protocol"}</Text>
           <Text style={[f.hint, { fontSize: 15, lineHeight: 22, marginTop: 8 }]}>Upload the protocol PDF. We read it and build the visit schedule for you to check.</Text>
           {!!err && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
+          {useFlowmap && fmReadiness.map((c) => <Text key={c.id} testID={`flowmap-readiness-${c.id}`}
+            style={[c.blocking && c.id !== "upload_switch" ? f.error : f.hint, { marginTop: 10 }]}>{c.detail}</Text>)}
           <Pressable testID="upload-protocol" accessibilityRole="button" onPress={pick} style={s.dropZone}>
             <UploadCloud size={24} color={G.accent} />
             <Text style={s.dropTitle}>{picked ? "Choose a different file" : "Choose protocol PDF"}</Text>
-            <Text style={f.hint}>PDF or text · up to 25 MB</Text>
+            <Text style={f.hint}>{useFlowmap ? "PDF · up to 25 MB" : "PDF or text · up to 25 MB"}</Text>
           </Pressable>
           {!!picked && <View style={s.fileChip}>
             <Check size={18} color={G.accent} strokeWidth={2.5} />
             <Text style={s.fileName} numberOfLines={1}>{picked.name}</Text>
           </View>}
           <View style={{ marginTop: 20 }}>
-            <FlowButton testID="analyse-protocol" label="Analyse protocol" disabled={!picked} onPress={analyse} />
+            <FlowButton testID="analyse-protocol" label="Analyse protocol" disabled={!picked || (useFlowmap && fmStop.length > 0)} onPress={analyse} />
           </View>
         </View>
       </View>
