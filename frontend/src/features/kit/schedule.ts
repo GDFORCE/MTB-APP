@@ -787,7 +787,7 @@ export function computeSchedule(model, site, part) {
       let pattern = null, tGrid, tGridE;
       if (byPattern[v.id]) {
         const ctx = { n, kind: pKind, chain: !!r?.chain, fromLabel: pLabel, anchorLabel: byA[v.anchor]?.label || v.anchor,
-          occurrence: numN, facts: buildFacts };
+          occurrence: numN, facts: buildFacts, calendar: part.calendar };
         pattern = applyPatternRules(byPattern[v.id], { ...ctx, base: pFrom, anchor: A[v.anchor] ?? null, date: t });
         const est = applyPatternRules(byPattern[v.id], { ...ctx, base: pFromE, anchor: E[v.anchor] ?? null, date: tE });
         tGrid = t; tGridE = tE;

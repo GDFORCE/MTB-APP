@@ -92,3 +92,14 @@ def test_a_visit_added_by_a_logged_event_can_be_recorded():
     assert out["actuals"] == {"ev.e1.fu#1": "2026-12-31"}
     # Only for an event that was logged.
     assert "Unknown visit" in refused(m, {**logged, "actuals": {"ev.e9.fu#1": "2026-12-31"}})
+
+
+def test_the_site_calendar_is_kept_as_entered_and_checked(model):
+    """Business-day rules read the participant's site calendar; only what staff entered is kept."""
+    out = clean_participant(model, valid(calendar={"workingDays": ["Friday", "monday"],
+                                                   "holidays": ["2026-12-25", "2026-12-25", "2026-12-24"]}))
+    assert out["calendar"] == {"workingDays": ["monday", "friday"], "holidays": ["2026-12-24", "2026-12-25"]}
+    assert "calendar" not in clean_participant(model, valid(calendar={}))
+    assert clean_participant(model, valid(calendar={"holidays": []}))["calendar"] == {"holidays": []}
+    assert "day names" in refused(model, valid(calendar={"workingDays": ["funday"]}))
+    assert "Site holiday" in refused(model, valid(calendar={"holidays": ["25/12/2026"]}))

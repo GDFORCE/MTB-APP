@@ -127,7 +127,18 @@ def _check_business_days(params: dict[str, Any], model: dict[str, Any], visits: 
         return None, "“within” must be true (any business day up to then) or false (on that business day)"
     if not isinstance(params.get("excludes_holidays"), bool):
         return None, "“excludes_holidays” must say whether the protocol also excludes public holidays (true or false)"
-    return {"business_days": n, "within": params["within"], "excludes_holidays": params["excludes_holidays"]}, None
+    out = {"business_days": n, "within": params["within"], "excludes_holidays": params["excludes_holidays"]}
+    # Working days only when the protocol names them; otherwise the participant's site calendar gives them.
+    # Monday to Friday is never assumed (counting standard, 28 November 2026).
+    days = params.get("working_days")
+    if days not in (None, [], ""):
+        if not isinstance(days, list) or not days:
+            return None, "“working_days” must be a list of day names (monday … sunday), or left out"
+        named = [_s(d).lower() for d in days]
+        if any(d not in WEEKDAYS for d in named):
+            return None, "“working_days” must be day names (monday … sunday)"
+        out["working_days"] = [d for d in WEEKDAYS if d in named]
+    return out, None
 
 
 def _check_weekday(params: dict[str, Any], model: dict[str, Any], visits: list[str]):
@@ -159,7 +170,9 @@ PATTERNS: dict[str, Pattern] = {
         title="Business days",
         prompt=("a visit or call counted in business/working days (\"within 3 business days after each infusion\"). "
                 "params: {\"business_days\": int, \"within\": boolean /* true: any business day up to then */, "
-                "\"excludes_holidays\": boolean /* the protocol also excludes public holidays */}. The visit counts "
+                "\"excludes_holidays\": boolean /* the protocol also excludes public holidays */, "
+                "\"working_days\": [\"monday\", …] /* ONLY if the protocol names the working days; otherwise leave it "
+                "out: the site's working days are used, Monday to Friday is never assumed */}. The visit counts "
                 "from its anchor or follows the visit it is counted from; offset_days is ignored."),
         check=_check_business_days,
     ),

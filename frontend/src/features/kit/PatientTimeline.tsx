@@ -8,7 +8,7 @@ import { patientTimeline, type PDot, type PTone, type PatientRow } from "./patie
 export type PatientTimelineData = ReturnType<typeof patientTimeline>;
 
 /** The patient's schedule, plus the same schedule without events and without recorded visits to show what changed. */
-export function usePatientTimeline(model: KitModel | null | undefined, siteAnswers: Record<string, string> | undefined, participant: KitParticipant | null | undefined) {
+export function usePatientTimeline(model: KitModel | null | undefined, siteAnswers: Record<string, string> | undefined, participant: KitParticipant | null | undefined, preview = false) {
   return useMemo<PatientTimelineData | null>(() => {
     if (!model || !participant) return null;
     try {
@@ -21,11 +21,14 @@ export function usePatientTimeline(model: KitModel | null | undefined, siteAnswe
         if (!def?.include_if?.length) return null;
         return String(condText(model, def.include_if)).replace(/= true\b/gi, "= Yes").replace(/= false\b/gi, "= No");
       };
-      return patientTimeline({ model, participant, current, withoutEvents, baseline, today: todayIso(), conditionOf });
+      return patientTimeline({
+        model, participant, current, withoutEvents, baseline, conditionOf,
+        today: preview && participant.today ? participant.today : todayIso(), groupByMonth: preview,
+      });
     } catch {
       return null;
     }
-  }, [model, siteAnswers, participant]);
+  }, [model, siteAnswers, participant, preview]);
 }
 
 const TONE: Record<PTone, { bg: string; fg: string }> = {
@@ -44,19 +47,19 @@ type Actions = {
   onPressEvent?: (eventKey: string) => void;
 };
 
-function Row({ row, last, actions }: { row: PatientRow; last: boolean; actions: Actions }) {
+function Row({ row, last, actions, preview }: { row: PatientRow; last: boolean; actions: Actions; preview: boolean }) {
   const press = row.kind === "visit" && row.visit && actions.onPressVisit ? () => actions.onPressVisit!(row.visit!)
     : row.kind === "decision" && row.decision?.answer && actions.onPressDecision ? () => actions.onPressDecision!(row.decision!)
     : row.kind === "event" && row.eventKey && actions.onPressEvent ? () => actions.onPressEvent!(row.eventKey!)
     : undefined;
   const openDecision = row.kind === "decision" && !row.decision?.answer;
   return <Pressable disabled={!press} onPress={press} accessibilityRole={press ? "button" : undefined}
-    style={[s.row, row.dot === "next" && s.rowNext]}>
-    <View style={s.dateCol}>
+    style={[s.row, !preview && row.dot === "next" && s.rowNext]}>
+    {!preview && <View style={s.dateCol}>
       {!!row.year && <Text style={s.year}>{row.year}</Text>}
       <Text style={[s.day, { color: DAY_COLOR[row.dot] || G.ink }]}>{row.day}</Text>
       {!!row.mon && <Text style={s.mon}>{row.mon}</Text>}
-    </View>
+    </View>}
     <View style={s.railCol}>
       <View style={DOTS[row.dot]} />
       {!last && <View style={row.dot === "wait" ? s.railWait : row.dot === "done" ? s.railDone : s.rail} />}
@@ -80,13 +83,16 @@ function Row({ row, last, actions }: { row: PatientRow; last: boolean; actions: 
               </Pressable>)}
             </View>
           : <Text style={[s.meta, { marginTop: 6 }]}>The study team answers this.</Text>}
-      </View> : <>
+      </View> : <View style={preview && [s.previewCard, row.dot === "next" && s.previewNext, row.dot === "wait" && s.previewWaiting]}>
         <Text style={[s.name, row.kind === "cancelled" && s.struck]}>{row.name}</Text>
-        <Text style={[s.meta, row.dot === "overdue" && { color: G.redInk }]}>{row.meta}</Text>
+        <Text style={[s.meta, row.dot === "overdue" && { color: G.redInk }]}>
+          {preview && row.date ? `${row.day} ${row.mon} · ` : ""}{row.meta}
+        </Text>
+        {preview && !!row.visit?.adaptive?.text && <Text style={s.meta}>{row.visit.adaptive.text}</Text>}
         {!!row.tags.length && <View style={s.tags}>
           {row.tags.map((tag) => <Text key={tag.text} style={[s.tag, { backgroundColor: TONE[tag.tone].bg, color: TONE[tag.tone].fg }]}>{tag.text}</Text>)}
         </View>}
-      </>}
+      </View>}
     </View>
   </Pressable>;
 }
@@ -95,7 +101,9 @@ function Row({ row, last, actions }: { row: PatientRow; last: boolean; actions: 
  * A patient's visits on one green timeline, grouped by phase. Leave the actions out for a read-only
  * view; `maxRows` shows only the first rows with a "Show all" toggle.
  */
-export function PatientTimeline({ data, maxRows, ...actions }: { data: PatientTimelineData; maxRows?: number } & Actions) {
+export function PatientTimeline({ data, maxRows, preview = false, ...actions }: {
+  data: PatientTimelineData; maxRows?: number; preview?: boolean;
+} & Actions) {
   const [all, setAll] = useState(false);
   const shownCta = new Set<string>();
   const total = data.sections.reduce((n, sec) => n + sec.rows.length, 0);
@@ -107,9 +115,9 @@ export function PatientTimeline({ data, maxRows, ...actions }: { data: PatientTi
   }).filter((sec) => sec.rows.length);
   return <View>
     {sections.map((section) => <View key={section.key} style={s.section}>
-      <View style={s.sectionHead}>
-        <Text style={s.sectionTitle}>{section.label}</Text>
-        <Text style={s.range}>{section.range}</Text>
+      <View style={[s.sectionHead, preview && s.previewSectionHead]}>
+        <Text style={preview ? s.previewSectionTitle : s.sectionTitle}>{section.label}</Text>
+        {!preview && <Text style={s.range}>{section.range}</Text>}
       </View>
       {section.rows.map((row, index) => {
         const anchor = row.waitingAnchor && !shownCta.has(row.waitingAnchor)
@@ -117,7 +125,7 @@ export function PatientTimeline({ data, maxRows, ...actions }: { data: PatientTi
         if (anchor) shownCta.add(anchor.id);
         return <React.Fragment key={row.key}>
           {anchor && <View style={s.ctaRow}>
-            <View style={s.dateCol}><Text style={[s.day, { color: G.amberText }]}>?</Text></View>
+            {!preview && <View style={s.dateCol}><Text style={[s.day, { color: G.amberText }]}>?</Text></View>}
             <View style={s.railCol}><View style={DOTS.anchor} /><View style={s.railWait} /></View>
             <View style={[s.content, { paddingBottom: 16 }]}>
               <View style={s.cta}>
@@ -125,13 +133,13 @@ export function PatientTimeline({ data, maxRows, ...actions }: { data: PatientTi
                 <Text style={s.ctaText}>{anchor.waiting} visit{anchor.waiting === 1 ? " waits" : "s wait"} for it.</Text>
                 {actions.onSetAnchor
                   ? <Pressable accessibilityRole="button" style={s.ctaButton} onPress={() => actions.onSetAnchor!(anchor.id)}>
-                      <Text style={s.ctaButtonText}>Set date</Text>
+                      <Text style={s.ctaButtonText}>{preview ? `Add ${anchor.label.toLowerCase().replace(/ date$/, "")} date` : "Set date"}</Text>
                     </Pressable>
                   : <Text style={[s.ctaText, { marginTop: 4 }]}>The study team adds it when it is known.</Text>}
               </View>
             </View>
           </View>}
-          <Row row={row} last={index === section.rows.length - 1} actions={actions} />
+          <Row row={row} last={index === section.rows.length - 1} actions={actions} preview={preview} />
         </React.Fragment>;
       })}
     </View>)}
@@ -159,6 +167,11 @@ const s = StyleSheet.create({
   section: { paddingTop: 24 },
   sectionHead: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", gap: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: G.track, marginBottom: 14 },
   sectionTitle: { color: G.ink, fontFamily: fonts.semibold, fontSize: 18, flexShrink: 1 },
+  previewSectionHead: { paddingBottom: 6, marginBottom: 10 },
+  previewSectionTitle: { color: G.muted, fontFamily: fonts.semibold, fontSize: 12, textTransform: "uppercase", letterSpacing: 1 },
+  previewCard: { backgroundColor: "#FFFFFF", borderColor: G.line, borderWidth: 1, borderRadius: 10, padding: 10 },
+  previewNext: { borderColor: G.accent, backgroundColor: G.selected },
+  previewWaiting: { borderColor: G.amberLine, borderStyle: "dashed" },
   range: { color: G.muted, fontFamily: fonts.regular, fontSize: 12, textAlign: "right", flexShrink: 1 },
   row: { flexDirection: "row", gap: 12 },
   rowNext: { backgroundColor: G.selected, borderRadius: 12, marginHorizontal: -10, paddingHorizontal: 10, paddingTop: 8 },

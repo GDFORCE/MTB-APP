@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
-import { computeKitSchedule, isIsoDate, type KitModel, type KitParticipant, type KitVisitRow } from "./index";
+import { isIsoDate, isoParts, type KitModel, type KitParticipant, type KitVisitRow } from "./index";
 import { previewKitWorkflow, type KitWorkflowInput, type KitWorkflow, type WorkflowBlock, type WorkflowPreview } from "./api";
 import { FlowButton, FlowSheet, flowStyles as f } from "./FlowScreen";
 import { FOCUS as G } from "./focus";
 import { adaptiveInputs } from "./adaptive";
+import { PatientTimeline, usePatientTimeline } from "./PatientTimeline";
 
 export function workflowError(error: any) {
   const detail = error?.response?.data?.detail;
@@ -27,12 +28,15 @@ export function useWorkflowPreview(input: KitWorkflowInput | null) {
   return input && result ? { ...result, current: result.input === input } : undefined;
 }
 
-export function WorkflowReview({ workflow, model, site, previous, onEdit, onResolve, resolutions = {} }: {
+type ReviewTab = "Workflow" | "Visits and activities" | "Sample calendar";
+
+export function WorkflowReview({ workflow, model, site, previous, onEdit, onResolve, resolutions = {}, initialTab = "Workflow" }: {
   workflow: KitWorkflow; model: KitModel; site: Record<string, string>; previous?: KitWorkflow;
   onEdit?: (key: string, operation: Record<string, unknown>) => void;
   onResolve?: (key: string, text: string) => void; resolutions?: Record<string, string>;
+  initialTab?: ReviewTab;
 }) {
-  const [tab, setTab] = useState<"Workflow" | "Visits and activities" | "Sample calendar">("Workflow");
+  const [tab, setTab] = useState<ReviewTab>(initialTab);
   const [selected, select] = useState<string | null>(null);
   const [start, setStart] = useState("2030-01-01");
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -45,6 +49,9 @@ export function WorkflowReview({ workflow, model, site, previous, onEdit, onReso
   const [findings, setFindings] = useState<Record<string, Record<string, string>>>({});
   const [withheld, setWithheld] = useState<Record<string, string>>({});
   const [sampleVisit, setSampleVisit] = useState<KitVisitRow | null>(null);
+  const [showSampleInputs, setShowSampleInputs] = useState(false);
+  const [anchorEdit, setAnchorEdit] = useState<{ id: string; value: string } | null>(null);
+  const [dateChange, setDateChange] = useState<{ id: string; date: string; previous: string; datedBefore: Set<string> } | null>(null);
   const [operation, setOperation] = useState("");
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
@@ -52,29 +59,33 @@ export function WorkflowReview({ workflow, model, site, previous, onEdit, onReso
   const old = useMemo(() => new Map(previous?.blocks.map((b) => [b.id, b]) || []), [previous]);
   const block = selected ? blocks.get(selected) : undefined;
   const anchor = model.anchors.find((a) => a.kind === "start");
-  const calendar = useMemo(() => {
+  const sample = useMemo(() => {
     if (tab !== "Sample calendar" || !anchor || !isIsoDate(start)) return null;
-    try {
-      const validAnswers = Object.fromEntries(Object.entries(answers).filter(([id, value]) => value && (!id.startsWith("@") || isIsoDate(value))));
-      const sampleSite = { ...site };
-      for (const date of model.anchors) {
-        if (date.scope === "study" && validAnswers[`@${date.id}`]) sampleSite[`@${date.id}`] = validAnswers[`@${date.id}`];
-      }
-      return computeKitSchedule(model, sampleSite, {
-        startAnchor: anchor.id, startDate: start,
-        answers: validAnswers, today: start, events,
-        actuals: Object.fromEntries(Object.entries(actuals).filter(([, value]) => isIsoDate(value))),
-        doseTimes: Object.fromEntries(Object.entries(times).filter(([, value]) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value))),
-        withheld,
-        // Sample findings and recommendations for history-based intervals.
-        observations: Object.fromEntries(Object.entries(findings).map(([key, inputs]) => [key, Object.fromEntries(
-          Object.entries(inputs).filter(([, value]) => value !== "" && Number.isFinite(Number(value)) || /^(yes|no)$/i.test(value))
-            .map(([id, value]) => [id, { value: /^(yes|no)$/i.test(value) ? value.toLowerCase() : Number(value) }]))])),
-      });
-    } catch {
-      return null;
+    const validAnswers = Object.fromEntries(Object.entries(answers).filter(([id, value]) => value && (!id.startsWith("@") || isIsoDate(value))));
+    const sampleSite = { ...site };
+    for (const date of model.anchors) {
+      if (date.scope === "study" && validAnswers[`@${date.id}`]) sampleSite[`@${date.id}`] = validAnswers[`@${date.id}`];
     }
+    const participant: KitParticipant = {
+      startAnchor: anchor.id, startDate: start,
+      answers: validAnswers, today: start, events,
+      actuals: Object.fromEntries(Object.entries(actuals).filter(([, value]) => isIsoDate(value))),
+      doseTimes: Object.fromEntries(Object.entries(times).filter(([, value]) => /^([01]\d|2[0-3]):[0-5]\d$/.test(value))),
+      withheld,
+      observations: Object.fromEntries(Object.entries(findings).map(([key, inputs]) => [key, Object.fromEntries(
+        Object.entries(inputs).filter(([, value]) => value !== "" && Number.isFinite(Number(value)) || /^(yes|no)$/i.test(value))
+          .map(([id, value]) => [id, { value: /^(yes|no)$/i.test(value) ? value.toLowerCase() : Number(value) }]))])),
+    };
+    return { participant, site: sampleSite };
   }, [tab, anchor, start, model, site, answers, events, actuals, times, findings, withheld]);
+  const calendar = usePatientTimeline(model, sample?.site, sample?.participant, true);
+  const datedRows = calendar?.sections.flatMap((section) => section.rows.filter((row) => row.kind === "visit" && row.date)) || [];
+  const newlyDated = dateChange ? datedRows.filter((row) => !dateChange.datedBefore.has(row.key)).length : 0;
+  const askDates = model.anchors.filter((date) => date.kind === "ask");
+  const sampleQuestions = model.questions.filter((q) => q.scope === "participant" || q.scope === "decision");
+  const editingAnchor = anchorEdit && askDates.find((date) => date.id === anchorEdit.id);
+  const openSampleInputs = () => { setDateChange(null); setShowSampleInputs(true); };
+  const editSampleDate = (id: string) => setAnchorEdit({ id, value: answers[`@${id}`] || site[`@${id}`] || "" });
   const show = (id: string) => { setEditing(false); setError(""); select(id); };
   const apply = () => {
     try {
@@ -105,7 +116,7 @@ export function WorkflowReview({ workflow, model, site, previous, onEdit, onReso
     <View style={f.chips}>
       {(["Workflow", "Visits and activities", "Sample calendar"] as const).map((name) =>
         <Pressable key={name} accessibilityRole="tab" accessibilityState={{ selected: tab === name }}
-          onPress={() => setTab(name)} style={[f.chip, tab === name && f.chipOn]}>
+          onPress={() => { setTab(name); if (name !== "Sample calendar") setDateChange(null); }} style={[f.chip, tab === name && f.chipOn]}>
           <Text style={[f.chipText, tab === name && f.chipTextOn]}>{name}</Text>
         </Pressable>)}
     </View>
@@ -143,14 +154,60 @@ export function WorkflowReview({ workflow, model, site, previous, onEdit, onReso
       </Pressable>;
     })}
     {tab === "Sample calendar" && <>
+      <View style={s.previewSummary}>
+        <View style={s.previewChips}>
+          <Pressable accessibilityRole="button" style={s.previewChip} onPress={openSampleInputs}>
+            <Text style={s.previewChipText}>{anchor?.label || "Starting date"}{isIsoDate(start) ? ` · ${sampleDate(start)}` : ""}</Text>
+          </Pressable>
+          {sampleQuestions.filter((q) => answers[q.id]).map((q) => (
+            <Pressable key={q.id} accessibilityRole="button" style={s.previewChip} onPress={openSampleInputs}>
+              <Text style={s.previewChipText}>{q.label || q.id} · {questionOptions(q).find((option) => option.value === answers[q.id])?.label || answers[q.id]}</Text>
+            </Pressable>
+          ))}
+          {askDates.map((date) => {
+            const value = sample?.participant.answers[`@${date.id}`] || sample?.site[`@${date.id}`];
+            return value && isIsoDate(value) ? <Pressable key={date.id} accessibilityRole="button" style={s.previewChip} onPress={() => editSampleDate(date.id)}>
+              <Text style={s.previewChipText}>{date.label} · {sampleDate(value)}</Text>
+            </Pressable> : null;
+          })}
+        </View>
+        {!!calendar && <Text accessibilityLiveRegion="polite" style={f.hint}>
+          {calendar.total} {calendar.total === 1 ? "visit" : "visits"} · {datedRows.length} dated · {calendar.total - datedRows.length} waiting for a date
+        </Text>}
+        <Pressable accessibilityRole="button" onPress={openSampleInputs} style={s.previewInputs}>
+          <Text style={s.previewLink}>Sample inputs</Text>
+        </Pressable>
+      </View>
+      {dateChange && calendar && <View style={s.dateNotice}>
+        <Text accessibilityLiveRegion="polite" style={[f.hint, s.dateNoticeText]}>
+          {model.anchors.find((date) => date.id === dateChange.id)?.label || "Sample date"} set to {sampleDate(dateChange.date)}.
+          {newlyDated > 0 ? ` ${newlyDated} ${newlyDated === 1 ? "visit now has a date" : "visits now have dates"}.` : ""}
+        </Text>
+        <Pressable accessibilityRole="button" onPress={() => {
+          setAnswers((prior) => ({ ...prior, [`@${dateChange.id}`]: dateChange.previous }));
+          setDateChange(null);
+        }}><Text style={s.previewLink}>Undo</Text></Pressable>
+      </View>}
+      {calendar?.warnings.map((message, i) => <Text key={i} style={f.error}>{message}</Text>)}
+      {calendar ? <PatientTimeline data={calendar} preview
+        onSetAnchor={editSampleDate}
+        onPressVisit={(row) => { setDateChange(null); setSampleVisit(row); }}
+        onPressDecision={openSampleInputs}
+        onAnswer={(row, value) => {
+          setDateChange(null);
+          setAnswers((prior) => ({ ...prior, [row.questionId]: value }));
+        }} />
+        : <Text style={f.hint}>Enter a valid sample starting date to calculate the calendar.</Text>}
+    </>}
+    {showSampleInputs && <FlowSheet visible title="Sample inputs" onClose={() => setShowSampleInputs(false)}>
       <Text style={f.label}>{anchor?.label || "Starting date"}</Text>
       <TextInput accessibilityLabel="Sample starting date" style={f.input} value={start} onChangeText={setStart} placeholder="YYYY-MM-DD" />
-      {model.anchors.filter((a) => a.kind === "ask").map((a) => <View key={a.id}>
+      {askDates.map((a) => <View key={a.id}>
         <Text style={f.label}>{a.label}</Text>
         <TextInput accessibilityLabel={a.label} style={f.input} value={answers[`@${a.id}`] || ""} placeholder="YYYY-MM-DD"
           onChangeText={(value) => setAnswers((prior) => ({ ...prior, [`@${a.id}`]: value }))} />
       </View>)}
-      {model.questions.filter((q) => q.scope === "participant" || q.scope === "decision").map((q) => <View key={q.id}>
+      {sampleQuestions.map((q) => <View key={q.id}>
         <Text style={f.label}>{q.text}</Text>
         {q.kind === "number" ? <TextInput accessibilityLabel={q.text} style={f.input} keyboardType="numeric" value={answers[q.id] || ""}
           onChangeText={(value) => setAnswers((prior) => ({ ...prior, [q.id]: value }))} />
@@ -191,20 +248,24 @@ export function WorkflowReview({ workflow, model, site, previous, onEdit, onReso
           <Text style={f.hint}>Remove {model.events.find((e) => e.id === event.type)?.label} · {event.date}</Text>
         </Pressable>)}
       </View>}
-      {calendar?.warnings.map((message, i) => <Text key={i} style={f.error}>{message}</Text>)}
-      {calendar?.rows.map((row) => <View key={row.key} style={s.row}>
-        <Text style={s.label}>{row.type === "visit" ? `${row.code} · ${row.name}` : row.text}</Text>
-        <Text style={f.hint}>{row.type === "decision" ? (row.answer || "Pending input") : calendarWindow(row)}</Text>
-        {row.type === "visit" && row.adaptive && <Text style={f.hint}>{row.adaptive.text}</Text>}
-        {row.type === "visit" && row.combined?.map((c) => <Text key={c.key} style={f.hint}>Includes {c.code} (target {c.planned})</Text>)}
-        {row.type === "visit" && <Pressable accessibilityRole="button" onPress={() => setSampleVisit(row)}>
-          <Text style={[f.hint, { color: G.accent }]}>{row.actual ? `Actual ${row.actual} · Edit sample inputs` : "Try an actual date or dose time"}</Text>
-        </Pressable>}
-        {row.type === "visit" && row.timepoints.map((point, i) => <Text key={i} style={f.hint}>{point.label} · {point.at} · {point.window}</Text>)}
-      </View>)}
-      {!calendar && <Text style={f.hint}>Enter a valid starting date to calculate the calendar.</Text>}
-    </>}
+      <FlowButton label="See calendar" onPress={() => setShowSampleInputs(false)} />
+    </FlowSheet>}
+    {anchorEdit && editingAnchor && <FlowSheet visible title={editingAnchor.question || `${editingAnchor.label} date`} onClose={() => setAnchorEdit(null)}>
+      <Text style={f.hint}>Visits that count from this date will update in the sample calendar.</Text>
+      {!!editingAnchor.note && <Text style={f.hint}>{editingAnchor.note}</Text>}
+      <TextInput accessibilityLabel="Sample protocol date" style={f.input} value={anchorEdit.value} placeholder="YYYY-MM-DD"
+        onChangeText={(value) => setAnchorEdit({ id: anchorEdit.id, value })} />
+      <FlowButton label="Set sample date" disabled={!isIsoDate(anchorEdit.value)} onPress={() => {
+        const key = `@${anchorEdit.id}`;
+        setDateChange({ id: anchorEdit.id, date: anchorEdit.value, previous: answers[key] || "", datedBefore: new Set(datedRows.map((row) => row.key)) });
+        setAnswers((prior) => ({ ...prior, [key]: anchorEdit.value }));
+        setAnchorEdit(null);
+      }} />
+    </FlowSheet>}
     {sampleVisit && <FlowSheet visible title={sampleVisit.name} onClose={() => setSampleVisit(null)}>
+      <Text style={f.hint}>{calendarWindow(sampleVisit)}</Text>
+      {sampleVisit.combined?.map((visit) => <Text key={visit.key} style={f.hint}>Includes {visit.code} (target {visit.planned})</Text>)}
+      {sampleVisit.timepoints.map((point, i) => <Text key={i} style={f.hint}>{point.label} · {point.at} · {point.window}</Text>)}
       <Text style={f.label}>Sample actual date</Text>
       <TextInput accessibilityLabel="Sample actual date" style={f.input} value={actuals[sampleVisit.key] || ""} placeholder="YYYY-MM-DD"
         onChangeText={(value) => setActuals((prior) => ({ ...prior, [sampleVisit.key]: value }))} />
@@ -273,10 +334,23 @@ function calendarWindow(row: KitVisitRow) {
   return `Target ${row.planned} · ${row.windowStart} to ${row.windowEnd}`;
 }
 
+function sampleDate(iso: string) {
+  const { day, month } = isoParts(iso);
+  return `${Number(day)} ${month}`;
+}
+
 const s = StyleSheet.create({
   workspace: { marginVertical: 12, gap: 10 },
   row: { padding: 12, gap: 4, borderWidth: 1, borderColor: G.line, borderRadius: 10 },
   label: { fontWeight: "600", color: G.ink },
   logic: { fontFamily: "monospace", fontSize: 12, color: G.ink },
   editor: { minHeight: 200, textAlignVertical: "top", fontFamily: "monospace" },
+  previewSummary: { gap: 8 },
+  previewChips: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  previewChip: { backgroundColor: G.selected, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8 },
+  previewChipText: { ...f.hint, color: G.ink },
+  previewInputs: { alignSelf: "flex-start", paddingVertical: 4 },
+  previewLink: { ...f.label, color: G.accent },
+  dateNotice: { flexDirection: "row", alignItems: "center", gap: 12, padding: 12, borderRadius: 10, backgroundColor: G.selected },
+  dateNoticeText: { flex: 1, color: G.ink },
 });

@@ -52,7 +52,12 @@ export type PatternCtx = {
   /** The occurrence number, and what has happened so far, for generated calculations. */
   occurrence?: number;
   facts?: () => CalcFacts;
+  /** The participant's site calendar (`participant.calendar`): its working days and holidays. */
+  calendar?: SiteCalendar;
 };
+
+/** A site's working days ("monday" … "sunday") and holidays (YYYY-MM-DD), entered for the participant's site. */
+export type SiteCalendar = { workingDays?: string[]; holidays?: string[] };
 
 export type PatternResult = {
   /** The occurrence's date; null = cannot be worked out (say why in `pending`). */
@@ -81,14 +86,20 @@ export function addMonths(t: number, k: number, missing: string): number | null 
   if (missing === "first_day_of_next_month") return Date.UTC(y, m + 1, 1);
   return null;
 }
-const isBusiness = (t: number) => dow(t) !== 0 && dow(t) !== 6;
-/** n business days (Monday to Friday) after t. */
-export function addBusinessDays(t: number, n: number): number {
+const WEEKDAY = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+/** n business days after t. Which days are working days, and which holidays are skipped, are always given: the
+ * protocol or the site states them; Monday to Friday is never assumed (counting standard, 28 Nov 2026). */
+export function addBusinessDays(t: number, n: number, workingDays: string[], holidays: string[] = []): number {
+  const working = new Set(workingDays.map((d) => WEEKDAY.indexOf(String(d).toLowerCase())).filter((i) => i >= 0));
+  if (!working.size) throw new Error("addBusinessDays needs the working days");
+  const off = new Set(holidays);
   let x = t, left = n;
-  while (left > 0) { x = addD(x, 1); if (isBusiness(x)) left--; }
+  while (left > 0) {
+    x = addD(x, 1);
+    if (working.has(dow(x)) && !off.has(new Date(x).toISOString().slice(0, 10))) left--;
+  }
   return x;
 }
-const WEEKDAY = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const intOf = (x: any): number | null => (Number.isInteger(x) ? x : null);
 
@@ -118,14 +129,23 @@ export const PATTERN_HANDLERS: Record<string, PatternHandler> = {
       if (n == null || n < 1) return { date: c.date };
       if (c.kind === "repeat") return { date: c.date }; // the backend does not allow it; nothing to change
       if (c.base == null) return { date: null };
-      const date = addBusinessDays(c.base, n);
-      const out: PatternResult = { date, rel: `${c.fromLabel} + ${plural(n, "business day")}` };
+      const rel = `${c.fromLabel} + ${plural(n, "business day")}`;
+      // The protocol's own working days if it names them, otherwise the site's; never assumed.
+      const working: string[] | undefined = Array.isArray(p.working_days) && p.working_days.length ? p.working_days
+        : c.calendar?.workingDays?.length ? c.calendar.workingDays : undefined;
+      if (!working)
+        return { date: null, rel, pending: "The protocol counts business days but does not name the working days: set the site's working days in this participant's site calendar." };
+      // Holidays are skipped only when the protocol says so, and then from the site's list.
+      if (p.excludes_holidays && !Array.isArray(c.calendar?.holidays))
+        return { date: null, rel, pending: "The protocol also excludes public holidays: add the site's holidays to this participant's site calendar." };
+      const holidays = p.excludes_holidays ? c.calendar?.holidays ?? [] : [];
+      const date = addBusinessDays(c.base, n, working, holidays);
+      const out: PatternResult = { date, rel };
       if (p.within) {
-        out.windowBefore = Math.round((date - addBusinessDays(c.base, 1)) / DAY);
+        out.windowBefore = Math.round((date - addBusinessDays(c.base, 1, working, holidays)) / DAY);
         out.windowAfter = 0;
         out.rel = `within ${plural(n, "business day")} after ${c.fromLabel}`;
       }
-      if (p.excludes_holidays) out.note = "Public holidays also do not count, and the app does not know them: check the date against the local holiday calendar.";
       return out;
     },
   },

@@ -663,6 +663,31 @@ def _answer(q: dict, value: Any, where: str) -> str:
     return text
 
 
+_CALENDAR_DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _site_calendar(raw: Any) -> Dict[str, Any]:
+    """The participant's site calendar: working days and holidays, used by business-day rules when the protocol does
+    not name the working days. Only what staff entered is kept; nothing is filled in."""
+    if raw in (None, {}):
+        return {}
+    if not isinstance(raw, dict):
+        raise HTTPException(422, "Site calendar: expected working days and holidays")
+    out: Dict[str, Any] = {}
+    days = raw.get("workingDays")
+    if days not in (None, []):
+        if not isinstance(days, list) or any(str(d).lower() not in _CALENDAR_DAYS for d in days):
+            raise HTTPException(422, "Site calendar: working days must be day names (monday … sunday)")
+        named = {str(d).lower() for d in days}
+        out["workingDays"] = [d for d in _CALENDAR_DAYS if d in named]
+    holidays = raw.get("holidays")
+    if holidays is not None:
+        if not isinstance(holidays, list) or len(holidays) > 400:
+            raise HTTPException(422, "Site calendar: holidays must be a list of dates")
+        out["holidays"] = sorted({_iso(h, "Site holiday") for h in holidays})
+    return out
+
+
 def clean_participant(model: Dict[str, Any], raw: Any, *, workflow: bool = False) -> Dict[str, Any]:
     """Check one patient's kit record against the trial's reviewed model.
 
@@ -879,10 +904,14 @@ def clean_participant(model: Dict[str, Any], raw: Any, *, workflow: bool = False
         if kept:
             observations[key] = kept
 
+    calendar = _site_calendar(raw.get("calendar"))
+
     out = {
         "startAnchor": start["id"], "startDate": start_date,
         "answers": answers, "events": events, "actuals": actuals, "doseTimes": dose_times,
     }
+    if calendar:
+        out["calendar"] = calendar
     if observations:
         out["observations"] = observations
     if withheld:

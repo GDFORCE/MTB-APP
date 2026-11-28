@@ -27,6 +27,8 @@ const pr = (id: string, pattern: string, visits: string[], params: Record<string
 const run = (model: any, start: string, over: Record<string, unknown> = {}) =>
   computeKitSchedule(model, {}, { startAnchor: "d1", startDate: start, answers: {}, today: start, ...over } as any) as any;
 const dates = (s: any, id: string) => s.rows.filter((r: any) => r.type === "visit" && r.visitId === id).map((r: any) => r.date);
+const MON_FRI = ["monday", "tuesday", "wednesday", "thursday", "friday"];
+const SUN_THU = ["sunday", "monday", "tuesday", "wednesday", "thursday"];
 const row = (s: any, key: string) => s.rows.find((r: any) => r.key === key);
 
 test("the frontend handlers are exactly the patterns the backend accepts", () => {
@@ -43,7 +45,11 @@ test("calendar months keep the day of the month, or the protocol's rule when the
   assert.equal(iso(addMonths(jan31, 1, "first_day_of_next_month")), "2026-03-01");
   assert.equal(addMonths(jan31, 1, "not_stated"), null);
   assert.equal(iso(addMonths(jan31, 2, "not_stated")), "2026-03-31");
-  assert.equal(iso(addBusinessDays(Date.UTC(2026, 0, 30), 1)), "2026-02-02"); // Friday + 1 business day = Monday
+  // Friday + 1 business day = Monday, when the working days are Monday to Friday (always stated, never assumed).
+  assert.equal(iso(addBusinessDays(Date.UTC(2026, 0, 30), 1, MON_FRI)), "2026-02-02");
+  // A Sunday-to-Thursday site: Friday 30 Jan + 1 = Sunday 1 Feb.
+  assert.equal(iso(addBusinessDays(Date.UTC(2026, 0, 30), 1, SUN_THU)), "2026-02-01");
+  assert.throws(() => addBusinessDays(Date.UTC(2026, 0, 30), 1, []));
 });
 
 test("monthly visits on a fixed grid count every month from the anchor, not from a shortened month", () => {
@@ -72,17 +78,43 @@ test("a month without that day and no rule in the protocol gives no date, with a
   assert.ok(s.issues.some((w: any) => /no day 31/.test(w.text)));
 });
 
-test("business days skip the weekend and give a window up to the last allowed day", () => {
-  const model = base({
-    visits: [visit("inf", "d1", 0), visit("call", "d1", 3, { follows: "inf", modality: "phone" })],
-    pattern_rules: [pr("bd", "BUSINESS_DAYS", ["call"], { business_days: 3, within: true, excludes_holidays: true })],
-  });
-  const s = run(model, "2026-01-31"); // a Saturday
+const bdModel = (params: Record<string, unknown>) => base({
+  visits: [visit("inf", "d1", 0), visit("call", "d1", 3, { follows: "inf", modality: "phone" })],
+  pattern_rules: [pr("bd", "BUSINESS_DAYS", ["call"], { business_days: 3, within: true, excludes_holidays: true, ...params })],
+});
+
+test("business days use the site's working days and give a window up to the last allowed day", () => {
+  // Saturday 31 Jan; Mon-Fri site, no holidays listed: Mon 2 (1), Tue 3 (2), Wed 4 Feb (3).
+  const s = run(bdModel({}), "2026-01-31", { calendar: { workingDays: MON_FRI, holidays: [] } });
   const call = row(s, "call#1");
   assert.equal(call.date, "2026-02-04");
   assert.deepEqual([call.windowStart, call.windowEnd], ["2026-02-02", "2026-02-04"]);
   assert.deepEqual(call.windowDays, [2, 0]);
-  assert.ok(s.issues.some((w: any) => /holiday/.test(w.text)), "holidays the app cannot know are said once");
+});
+
+test("without stated working days a business-day visit has no date, never Monday to Friday by default", () => {
+  const s = run(bdModel({}), "2026-01-31");
+  assert.equal(row(s, "call#1").date, null);
+  assert.ok(s.issues.some((w: any) => /does not name the working days/.test(w.text)));
+});
+
+test("the protocol's own working days win over the site's", () => {
+  // The protocol names Sunday to Thursday: Sun 1 (1), Mon 2 (2), Tue 3 Feb (3).
+  const s = run(bdModel({ working_days: SUN_THU, excludes_holidays: false }), "2026-01-31",
+    { calendar: { workingDays: MON_FRI } });
+  assert.equal(row(s, "call#1").date, "2026-02-03");
+});
+
+test("holidays are skipped only when the protocol says so, from the site's list", () => {
+  const holiday = { calendar: { workingDays: MON_FRI, holidays: ["2026-02-03"] } };
+  // Skipped: Mon 2 (1), Tue 3 is a holiday, Wed 4 (2), Thu 5 Feb (3).
+  assert.equal(row(run(bdModel({}), "2026-01-31", holiday), "call#1").date, "2026-02-05");
+  // The protocol does not exclude holidays: Tue 3 counts.
+  assert.equal(row(run(bdModel({ excludes_holidays: false }), "2026-01-31", holiday), "call#1").date, "2026-02-04");
+  // It does, but the site has not listed them yet: no date.
+  const s = run(bdModel({}), "2026-01-31", { calendar: { workingDays: MON_FRI } });
+  assert.equal(row(s, "call#1").date, null);
+  assert.ok(s.issues.some((w: any) => /add the site's holidays/.test(w.text)));
 });
 
 test("a weekday rule moves the visit, and a weekly grid it moves does not drift", () => {
@@ -114,7 +146,8 @@ test("a blocked rule is never applied, even when its name has a handler", () => 
 
 test("the beyond-vocabulary benchmark model: months, business days and the Monday final visit", () => {
   const model = JSON.parse(readFileSync(new URL("../../docs/protocol-benchmarks/synthetic/syn06-beyond-vocabulary/hand-model.json", import.meta.url), "utf8"));
-  const s = computeKitSchedule(model, {}, { startAnchor: "day1", startDate: "2026-01-31", answers: { far: "yes" }, today: "2026-01-31" } as any) as any;
+  const s = computeKitSchedule(model, {}, { startAnchor: "day1", startDate: "2026-01-31", answers: { far: "yes" }, today: "2026-01-31",
+    calendar: { workingDays: MON_FRI, holidays: [] } } as any) as any;
   assert.deepEqual(dates(s, "infm"), ["2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31", "2026-06-30", "2026-07-31"]);
   assert.equal(row(s, "final#1").date, "2026-08-31");
   assert.equal(row(s, "call1#1").date, "2026-02-04");
