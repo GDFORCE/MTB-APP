@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from .llm import AnalysisError
 
@@ -29,11 +29,12 @@ CROSSCHECK_PROMPT = "You are checking a clinical trial visit-schedule model agai
 EVENTS_PROMPT = "checking ONE thing"
 
 
-def offline_folder() -> Path | None:
-    folder = (os.getenv("KIT_OFFLINE_DIR") or "").strip()
+def offline_folder(env: Mapping[str, str] | None = None) -> Path | None:
+    env = os.environ if env is None else env
+    folder = (env.get("KIT_OFFLINE_DIR") or "").strip()
     if folder:
         return Path(folder)
-    return PACKAGED if (os.getenv("KIT_OFFLINE") or "").strip().lower() in ("1", "true", "yes") else None
+    return PACKAGED if (env.get("KIT_OFFLINE") or "").strip().lower() in ("1", "true", "yes") else None
 
 
 class OfflineKitClient:
