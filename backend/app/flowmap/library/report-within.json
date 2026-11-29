@@ -1,0 +1,26 @@
+{
+  "id": "REPORT-WITHIN",
+  "version": 1,
+  "kind": "COMBINED",
+  "meaning": "A task due a stated number of hours after one of an event's dates (for example, report an SAE within 24 hours of becoming aware of it). One task per recorded event.",
+  "params": {
+    "id": {"required": true, "type": "step id"},
+    "name": {"required": true, "type": "text"},
+    "input": {"required": true, "type": "input id (an INPUT-EVENT)"},
+    "date": {"required": true, "type": "which of the event's dates starts the clock (e.g. awareness)"},
+    "hours": {"required": true, "type": "number"},
+    "source": {"required": true, "type": "{page, quote}"}
+  },
+  "template": {
+    "id": {"$param": "id"},
+    "kind": "TASK",
+    "name": {"$param": "name"},
+    "timing": {
+      "anchor": {"kind": "ANCHOR-EVENT", "input": {"$param": "input"}, "date": {"$param": "date"}, "occurrence": "each"},
+      "offset": {"kind": "OFFSET-ELAPSED", "hours": {"$param": "hours"}}
+    },
+    "source": {"$param": "source"}
+  },
+  "approvedBy": "developer (built-in library)",
+  "usedBy": []
+}

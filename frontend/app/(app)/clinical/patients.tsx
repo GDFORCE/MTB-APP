@@ -31,6 +31,8 @@ type PatientRow = {
   status: DerivedStatus;
   next_visit: NextVisit | null;
   kit: boolean;
+  // Flow-map patients: their status and next visit come from the server's follower with the list itself.
+  flowmap: boolean;
 };
 
 // Kit patients have no visit rows on the server: their status and next visit
@@ -105,6 +107,7 @@ export default function PatientList() {
         status: (p.status as DerivedStatus) || "no_visits",
         next_visit: p.next_visit || null,
         kit: !!p.kit,
+        flowmap: !!p.flowmap_schedule,
       }));
       // Each patient is scheduled with the model version they were enrolled on.
       const modelKey = (p: any) => `${p.trial_id}:${p.kit_model_version ?? ""}`;
@@ -244,7 +247,7 @@ export default function PatientList() {
                   <Pressable
                     key={p.id}
                     testID={`patient-${p.id}`}
-                    onPress={() => router.push({ pathname: p.kit ? "/(app)/clinical/kit-patient" : "/(app)/clinical/visit-detail", params: { id: p.id } })}
+                    onPress={() => router.push({ pathname: p.kit ? "/(app)/clinical/kit-patient" : p.flowmap ? "/(app)/clinical/flowmap-patient" : "/(app)/clinical/visit-detail", params: { id: p.id } })}
                     style={s.subjectCard}
                   >
                     <View style={s.subjectTop}>

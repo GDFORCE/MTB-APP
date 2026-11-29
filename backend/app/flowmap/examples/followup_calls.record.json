@@ -1,0 +1,30 @@
+{
+ "entries": [
+  {
+   "id": "e1",
+   "input": "last_dose",
+   "dates": {
+    "effective": "2026-01-10"
+   }
+  },
+  {
+   "id": "e2",
+   "input": "contact_withdrawn",
+   "dates": {
+    "effective": "2026-09-01"
+   }
+  }
+ ],
+ "steps": [
+  {
+   "key": "safety_visit#1",
+   "status": "done",
+   "date": "2026-02-11"
+  },
+  {
+   "key": "fu_call#1",
+   "status": "done",
+   "date": "2026-05-08"
+  }
+ ]
+}

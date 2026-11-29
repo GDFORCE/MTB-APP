@@ -1,0 +1,43 @@
+{
+ "entries": [
+  {
+   "id": "d1",
+   "input": "c1d1",
+   "dates": {
+    "effective": "2026-01-05"
+   }
+  },
+  {
+   "id": "ae1",
+   "input": "ae",
+   "dates": {
+    "onset": "2026-02-10"
+   },
+   "fields": {
+    "grade": 3
+   }
+  },
+  {
+   "id": "t1",
+   "input": "tox_assessment",
+   "dates": {
+    "effective": "2026-02-24"
+   },
+   "fields": {
+    "grade": 1
+   }
+  }
+ ],
+ "steps": [
+  {
+   "key": "dose#c1",
+   "status": "done",
+   "date": "2026-01-05"
+  },
+  {
+   "key": "dose#c2",
+   "status": "done",
+   "date": "2026-01-27"
+  }
+ ]
+}

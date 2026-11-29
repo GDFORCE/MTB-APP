@@ -1,0 +1,16 @@
+{
+  "note": "USD per 1M tokens. Each input token is billed once, at the uncached, cached or cache-write rate (not additive). A request with more input tokens than long_context_above is billed at the long rates for the whole request.",
+  "read": "2026-11-27",
+  "sources": [
+    "https://developers.openai.com/api/docs/models/gpt-6-sol",
+    "https://developers.openai.com/api/docs/pricing",
+    "https://developers.openai.com/api/docs/guides/prompt-caching"
+  ],
+  "models": {
+    "gpt-6-sol": {
+      "long_context_above": 272000,
+      "standard": {"input": 2.00, "cached_input": 0.20, "cache_write_30m": 2.50, "cache_write_12h": 5.00, "output": 10.00},
+      "long": {"input": 4.00, "cached_input": 0.40, "cache_write_30m": 5.00, "cache_write_12h": 10.00, "output": 15.00}
+    }
+  }
+}
