@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="800" viewBox="0 0 900 800" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" role="img" aria-label="Pipeline: protocol PDF to patient schedule">
+<title>Pipeline: protocol PDF to patient schedule</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#59636e"/></marker></defs>
+<rect width="900" height="800" rx="10" fill="#ffffff"/>
+<rect x="320" y="20" width="360" height="44" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="500.0" y="47.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Protocol PDF</text>
+<path d="M500,64 L500,92" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="320" y="92" width="360" height="62" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="500.0" y="119.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Step 1: Read pages</text>
+<text x="500.0" y="139.0" font-size="13" font-weight="400" text-anchor="middle" fill="#59636e">one record per page</text>
+<path d="M500,154 L500,182" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="320" y="182" width="360" height="62" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+<text x="500.0" y="209.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Step 2: List conditions</text>
+<text x="500.0" y="229.0" font-size="13" font-weight="400" text-anchor="middle" fill="#59636e">every if/when rule, with its page quote</text>
+<path d="M500,244 L500,272" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="320" y="272" width="360" height="62" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+<text x="500.0" y="299.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Step 3: Draw the flow map</text>
+<text x="500.0" y="319.0" font-size="13" font-weight="400" text-anchor="middle" fill="#59636e">lanes, steps, arrows</text>
+<path d="M500,334 L500,366" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="400" y="366" width="200" height="44" rx="22" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="500.0" y="393.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Checker</text>
+<path d="M500,410 L500,446" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="320" y="446" width="360" height="62" rx="8" fill="#fff8c5" stroke="#bf8700" stroke-width="1.5"/>
+<text x="500.0" y="473.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Step 4: Review and approve</text>
+<text x="500.0" y="493.0" font-size="13" font-weight="400" text-anchor="middle" fill="#59636e">answer open questions</text>
+<path d="M500,508 L500,536" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="320" y="536" width="360" height="44" rx="8" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+<text x="500.0" y="563.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Approved map, saved as a version</text>
+<path d="M500,580 L500,608" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="320" y="608" width="360" height="62" rx="8" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="500.0" y="635.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Step 6: Build the schedule</text>
+<text x="500.0" y="655.0" font-size="13" font-weight="400" text-anchor="middle" fill="#59636e">no AI</text>
+<path d="M500,670 L500,698" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="320" y="698" width="360" height="44" rx="8" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+<text x="500.0" y="725.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Visits, windows, doses and status</text>
+<rect x="20" y="608" width="256" height="62" rx="8" fill="#fff8c5" stroke="#bf8700" stroke-width="1.5"/>
+<text x="148.0" y="635.0" font-size="15" font-weight="600" text-anchor="middle" fill="#1f2328">Step 5: Record what happened</text>
+<text x="148.0" y="655.0" font-size="13" font-weight="400" text-anchor="middle" fill="#59636e">events, visits, answers</text>
+<path d="M276,639 L320,639" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M400,388 L236,388 L236,303 L320,303" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="224" y="341" font-size="13" font-weight="400" text-anchor="end" fill="#59636e">problems:</text>
+<text x="224" y="359" font-size="13" font-weight="400" text-anchor="end" fill="#59636e">up to 2 rounds</text>
+<path d="M680,477 L752,477 L752,303 L680,303" fill="none" stroke="#59636e" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="764" y="386" font-size="13" font-weight="400" text-anchor="start" fill="#59636e">answers:</text>
+<text x="764" y="404" font-size="13" font-weight="400" text-anchor="start" fill="#59636e">redraw the map</text>
+<rect x="236" y="769" width="14" height="14" rx="3" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+<text x="258" y="780" font-size="13" font-weight="400" text-anchor="start" fill="#59636e">AI model</text>
+<rect x="342.8" y="769" width="14" height="14" rx="3" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="364.8" y="780" font-size="13" font-weight="400" text-anchor="start" fill="#59636e">Program</text>
+<rect x="442.0" y="769" width="14" height="14" rx="3" fill="#fff8c5" stroke="#bf8700" stroke-width="1.5"/>
+<text x="464.0" y="780" font-size="13" font-weight="400" text-anchor="start" fill="#59636e">People</text>
+<rect x="533.6" y="769" width="14" height="14" rx="3" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+<text x="555.6" y="780" font-size="13" font-weight="400" text-anchor="start" fill="#59636e">Result</text>
+</svg>
