@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { flowTimeline, namesOf, occurrenceLabel, plain, short } from "../src/features/flowmap/timeline.ts";
+import { flowTimeline, namesOf, occurrenceLabel, plain, short, visitWork } from "../src/features/flowmap/timeline.ts";
 import type { FollowResult, Graph, Occurrence } from "../src/features/flowmap/types.ts";
 
 const GRAPH: Graph = {
@@ -130,4 +130,27 @@ test("wording helpers", () => {
   assert.equal(occurrenceLabel(occ({ key: "call#2" }), 4), "No. 2");
   assert.equal(occurrenceLabel(occ({ key: "visit#1" }), 1), "");
   assert.equal(occurrenceLabel(occ({ key: "x#ep2" }), 2), "Episode 2");
+});
+
+test("another arm's or regimen's visits are left out, not listed as Not applicable among the participant's own", () => {
+  const t = flowTimeline(result([
+    occ({ key: "dose#c1", lane: "treatment", name: "Drug A dose", target: "2026-03-10" }),
+    occ({ key: "other_dose#c1", lane: "treatment", name: "Regimen 7 dose", target: "2026-03-10", status: "not_applicable" }),
+    occ({ key: "dose#c2", lane: "treatment", name: "Drug A dose", target: "2026-03-31", status: "cancelled" }),
+  ]), GRAPH);
+  const keys = t.sections.flatMap((s) => s.rows.map((r) => r.key));
+  assert.deepEqual(keys, ["dose#c1", "dose#c2"]); // a cancelled item still shows; a branch that never applied does not
+});
+
+test("tapping a visit finds what to do there (schedule table) and the protocol rules linked to it", () => {
+  const graph: Graph = { ...GRAPH, nodes: [...GRAPH.nodes.filter((n) => n.id !== "steps.safety_visit"),
+    { id: "steps.safety_visit", type: "step", kind: "VISIT", label: "Safety visit", lane: "lanes.safety",
+      activities: [{ name: "Physical Examination", note: "only if not done within 30 days", page: 22, column: "F1" },
+                   { name: "CT scan", page: 22, column: "F1" }],
+      requirements: [{ id: "C004.A01", text: "Report any SAE within 24 hours." }] }] };
+  const work = visitWork(graph, "safety_visit");
+  assert.deepEqual(work.activities.map((a) => a.name), ["Physical Examination", "CT scan"]);
+  assert.equal(work.requirements[0].text, "Report any SAE within 24 hours.");
+  assert.deepEqual(visitWork(graph, "dose"), { activities: [], requirements: [] }); // nothing listed: no section
+  assert.deepEqual(visitWork(null, "dose"), { activities: [], requirements: [] });
 });

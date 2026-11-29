@@ -216,6 +216,11 @@ def check_map(fmap: dict, *, run_engine: bool = True, library: dict | None = Non
     _check_lanes(fmap, add)
     _check_arrows(fmap, add)
     _check_inputs(fmap, scan, add)
+    _check_repeated_reads(fmap, add)
+    _check_lost_anchors(fmap, add)
+    _check_before_own_anchor(fmap, add)
+    _check_values_quoted(fmap, add)
+    _check_table_coverage(fmap, add)
     _check_pieces(fmap, add)
     for request in original.get("newKeywordRequests", []):
         add(Problem("new_keyword_requested", f"newKeywordRequests.{request.get('name')}",
@@ -297,8 +302,10 @@ def _check_lanes(fmap: dict, add) -> None:
         if kind == "CYCLE":
             if not rep or not rep.get("every"):
                 add(Problem("cycle_without_length", where, "A CYCLE lane needs repeat.every (the cycle length)."))
-            elif not isinstance(rep.get("count"), (int, dict)):
-                add(Problem("repeat_without_end", where, "Say how many cycles, or make it a pending question."))
+            elif not (isinstance(rep.get("count"), (int, dict)) or rep.get("until")):
+                # "Continue until progression" is a stated end: repeat.until names the recorded event.
+                add(Problem("repeat_without_end", where, "Say how many cycles, the recorded event they continue "
+                                                         "until (repeat.until), or make it a pending question."))
         if kind == "SEQUENCE":
             assignment, orders = lane.get("assignment") or {}, lane.get("orders") or {}
             if not assignment.get("input") or not orders:
@@ -310,6 +317,213 @@ def _check_lanes(fmap: dict, add) -> None:
                     if start.get("kind") != "ANCHOR-SEQUENCE" or start.get("sequence") != lane["id"]:
                         add(Problem("sequence_child_start", f"lanes.{child}", f"A lane in sequence {lane['id']} "
                                     "must start with ANCHOR-SEQUENCE."))
+
+
+def _check_repeated_reads(fmap: dict, add) -> None:
+    """A lane's or step's appliesTo has no entry of its own, so a COMPARE on an input recorded more than once reads
+    only the latest entry unless it says `which`. A second lesion with a high FFR then switched off the branch the
+    first lesion had opened (COMPARE-ACUTE offline test, 2026-11-28)."""
+    repeated = {i["id"] for i in fmap.get("inputs", []) if i.get("repeatable")}
+
+    def walk(c: Any, where: str) -> None:
+        if isinstance(c, list):
+            for x in c:
+                walk(x, where)
+            return
+        if not isinstance(c, dict):
+            return
+        if c.get("kind") == "COMPARE" and c.get("input") in repeated and not c.get("which"):
+            add(Problem("latest_entry_only", where, f"{c['input']} can be recorded more than once; this condition "
+                        "reads only its latest entry. Say which entries count: which latest, any or all.",
+                        blocking=False))
+        walk(c.get("of"), where)
+
+    for coll in ("lanes", "steps"):
+        for item in fmap.get(coll, []):
+            walk(item.get("appliesTo"), f"{coll}.{item['id']}")
+
+
+def _step_anchor_refs(anchor: Any) -> set[str]:
+    """Steps an anchor counts from (ANCHOR-ACTUAL / ANCHOR-PLANNED, also inside FIRST-OF / LAST-OF)."""
+    found: set[str] = set()
+    if isinstance(anchor, dict):
+        if anchor.get("kind") in ("ANCHOR-ACTUAL", "ANCHOR-PLANNED") and anchor.get("step"):
+            found.add(anchor["step"])
+        for value in anchor.values():
+            if isinstance(value, (dict, list)):
+                found |= _step_anchor_refs(value)
+    elif isinstance(anchor, list):
+        for x in anchor:
+            found |= _step_anchor_refs(x)
+    return found
+
+
+def _check_lost_anchors(fmap: dict, add) -> None:
+    """A STOP that removes a step others count from leaves them with no date, unless the same event stops them too.
+    ChemoID: progression stopped F1-F10, and the survival calls counted from F10, so a participant who progressed
+    never got the survival calls (2026-11-28)."""
+    steps = {s["id"]: s for s in fmap.get("steps", [])}
+    stopped: dict[str, set[str]] = {}  # input -> ids of steps and lanes it stops
+    for a in fmap.get("arrows", []):
+        if a.get("kind") == "STOP" and (a.get("from") or {}).get("input"):
+            to = a.get("to") or {}
+            stopped.setdefault(a["from"]["input"], set()).update(x for x in (to.get("step"), to.get("lane")) if x)
+    dependents: list[tuple[str, str, set[str]]] = []  # (where, own id, steps it counts from)
+    for s in steps.values():
+        dependents.append((f"steps.{s['id']}", s["id"], _step_anchor_refs((s.get("timing") or {}).get("anchor"))))
+    for lane in fmap.get("lanes", []):
+        dependents.append((f"lanes.{lane['id']}", lane["id"], _step_anchor_refs(lane.get("start"))))
+    for trigger, targets in stopped.items():
+        for where, own, counts_from in dependents:
+            for anchor_step in counts_from:
+                anchor_lane = (steps.get(anchor_step) or {}).get("lane")
+                if not ({anchor_step, anchor_lane} & targets):
+                    continue
+                own_lane = (steps.get(own) or {}).get("lane")
+                if {own, own_lane} & targets:
+                    continue  # the same event stops it too
+                in_lane = [sid for sid, s in steps.items() if s.get("lane") == own and where.startswith("lanes.")]
+                if in_lane and all(sid in targets for sid in in_lane):
+                    continue  # a lane all of whose steps the same event stops
+                add(Problem("anchor_can_be_stopped", where, f"Counts from {anchor_step}, which {trigger} stops; "
+                            f"{own} is not stopped by {trigger}, so after it is recorded {own} has no date. Count it "
+                            "from something that still happens, or stop it too.", blocking=False))
+
+
+def _days_of(span: Any) -> int | None:
+    if isinstance(span, dict) and span.get("kind") in (None, "OFFSET-DAYS") and isinstance(span.get("days"), int):
+        return span["days"]
+    return None
+
+
+def _check_before_own_anchor(fmap: dict, add) -> None:
+    """A step whose whole window ends before the recorded event it counts from is overdue as soon as that event is
+    recorded (lung trial: pre-registration tests drawn as visits the day before registration)."""
+    lanes = {lane["id"]: lane for lane in fmap.get("lanes", [])}
+    for s in fmap.get("steps", []):
+        timing = s.get("timing") or {}
+        anchor = timing.get("anchor") or {}
+        if anchor.get("kind") == "ANCHOR-LANE-START":
+            anchor = (lanes.get(anchor.get("lane")) or {}).get("start") or {}
+        if anchor.get("kind") != "ANCHOR-EVENT" or timing.get("repeat"):
+            continue
+        offset = _days_of(timing.get("offset") or {"kind": "OFFSET-DAYS", "days": 0})
+        after = _days_of(((timing.get("window") or {}).get("after")) or {"days": 0})
+        if offset is not None and after is not None and offset + after < 0:
+            add(Problem("before_its_anchor", f"steps.{s['id']}", f"Its latest date is before {anchor.get('input')}, "
+                        "so it is overdue the moment that is recorded. Something to be done before it is a LOOKBACK "
+                        "condition (or a step recorded as done), not a planned visit.", blocking=False))
+
+
+_WORDS = {1: ("daily", "one", "once"), 2: ("two", "twice"), 3: ("three",), 4: ("four",), 5: ("five",), 6: ("six",),
+          7: ("weekly", "seven", "a week", "one week"), 8: ("eight",), 9: ("nine",), 10: ("ten",), 12: ("twelve",),
+          14: ("biweekly", "fortnight", "every other week", "two weeks"), 30: ("monthly", "a month", "one month")}
+
+
+def _shown(quote: str, value: int, unit: str) -> bool:
+    """Does the quote show this number in some form (days, weeks, months, years, or a word for it)?"""
+    import re
+
+    text = quote.lower()
+    numbers = {int(n) for n in re.findall(r"\d+", text)}
+    for a, b in re.findall(r"(\d+)\s*(?:to|-|–|through)\s*(\d+)", text):  # "days 1 to 5", "1-5"
+        if int(a) < int(b) <= int(a) + 60:
+            numbers |= set(range(int(a), int(b) + 1)) | {int(b) - int(a)}  # "12-16 weeks": a 4-week window
+    n = abs(value)
+    forms: set[int] = set()
+    if unit == "days":
+        # Plain days, allowing for Day-1 numbering and inclusive counting ("Day 8" is 7 days after Day 1; "within
+        # 4 weeks prior" drawn as day -1 with a 27-day window).
+        forms |= {n, n - 1, n + 1}
+        for d in (n - 1, n, n + 1):
+            if "week" in text and d % 7 == 0:
+                forms.add(d // 7)
+            if "month" in text:
+                forms |= {m for m in range(1, 121) if abs(d - m * 30.44) <= 2}
+            if "year" in text:
+                forms |= {y for y in range(1, 11) if abs(d - y * 365.25) <= 3}
+    elif unit == "months":
+        forms.add(n)
+        if "year" in text and n % 12 == 0:
+            forms.add(n // 12)
+    else:
+        forms.add(n)
+    if forms & numbers:
+        return True
+    words = set()
+    for f in forms:
+        words |= set(_WORDS.get(f, ()))
+    if unit == "months" and abs(value) == 12 or unit == "days" and abs(value) in (365, 366):
+        words |= {"annual", "annually", "yearly", "a year", "one year"}
+    if unit == "months" and abs(value) == 1:
+        words |= {"monthly", "a month", "one month"}
+    return any(w in text for w in words)
+
+
+def _check_values_quoted(fmap: dict, add) -> None:
+    """Every stated number in a step's or lane's timing should be visible in its own quote. A number the quote does not
+    show is either taken from elsewhere (quote the sentence that states it) or invented (lung: 30 fractions quoted
+    from a sentence that does not say 30; ChemoID: weeks 16-84 quoted from the table title)."""
+    def spans(timing: dict) -> list[tuple[str, int, str]]:
+        out: list[tuple[str, int, str]] = []
+
+        def one(label: str, span: Any) -> None:
+            if not isinstance(span, dict):
+                return
+            if isinstance(span.get("days"), int) and span.get("kind") in (None, "OFFSET-DAYS", "OFFSET-BUSINESS"):
+                out.append((label, span["days"], "days"))
+            elif isinstance(span.get("months"), int) and span.get("kind") == "OFFSET-MONTHS":
+                out.append((label, span["months"], "months"))
+
+        one("offset", timing.get("offset"))
+        window = timing.get("window") or {}
+        if window.get("kind") in (None, "WINDOW"):
+            one("window before", window.get("before"))
+            one("window after", window.get("after"))
+        rep = timing.get("repeat") or {}
+        one("repeat interval", rep.get("every"))
+        if isinstance(rep.get("count"), int):
+            out.append(("repeat count", rep["count"], "count"))
+        return out
+
+    items = [(f"steps.{s['id']}", s.get("timing") or {}, s) for s in fmap.get("steps", [])]
+    items += [(f"lanes.{lane['id']}", {"repeat": lane.get("repeat") or {}}, lane) for lane in fmap.get("lanes", [])]
+    for where, timing, item in items:
+        quote = str((item.get("source") or {}).get("quote") or "")
+        if not quote:
+            continue  # a missing quote is already a blocking problem
+        missing = [f"{label} {value}" + ("" if unit == "count" else f" {unit}")
+                   for label, value, unit in spans(timing) if abs(value) > 1 and not _shown(quote, value, unit)]
+        if missing:
+            add(Problem("value_not_in_quote", where, f"Its quote does not show {', '.join(missing)}. Quote the "
+                        "sentence or table cell that states it, or make it a pending question.", blocking=False))
+
+
+def _check_table_coverage(fmap: dict, add) -> None:
+    """Every visit column of the protocol's schedule tables (`scheduleTables`, read from the PDF by
+    `activities.attach`) should be a step of the map. A table none of whose columns is a step is reported once: it
+    may be a dose or lookback table rather than visits."""
+    by_page: dict[int, list[dict]] = {}
+    for col in fmap.get("scheduleTables") or []:
+        by_page.setdefault(col.get("page"), []).append(col)
+    seen: set[tuple[str, ...]] = set()
+    for page, cols in sorted(by_page.items(), key=lambda kv: kv[0] or 0):
+        labels = tuple(c.get("label") or "" for c in cols)
+        if labels in seen:  # the same table continued on the next page
+            continue
+        seen.add(labels)
+        where = f"scheduleTables.p{page}"
+        if not any(c.get("steps") for c in cols):
+            add(Problem("table_not_linked", where, f"The schedule table on page {page} ({', '.join(labels[:4])}"
+                        f"{'…' if len(labels) > 4 else ''}) is linked to no visit. If it lists visits, name its "
+                        "columns on the steps (\"table\": {page, column}).", blocking=False))
+            continue
+        for c in cols:
+            if not c.get("steps"):
+                maybe = f" (could be {', '.join(c['candidates'])})" if c.get("candidates") else ""
+                add(Problem("table_visit_not_drawn", where, f"Column “{c.get('label')}” of the schedule table on page "
+                            f"{page} is no visit of the map{maybe}: draw it, or name it on its step "
+                            "(\"table\": {page, column}).", blocking=False))
 
 
 def _check_arrows(fmap: dict, add) -> None:

@@ -38,6 +38,8 @@ from ..library import expand
 from . import merge
 from . import prompts as fp
 
+SELF_CORRECTED_WARNINGS = {"value_not_in_quote", "anchor_can_be_stopped", "before_its_anchor", "latest_entry_only"}
+
 
 @dataclass
 class Settings:
@@ -395,7 +397,10 @@ class Drawer:
         problems = initial
         rounds = []
         for round_no in range(1, self.s.max_rounds + 1):
-            todo = [p for p in problems if p.get("blocking")]
+            # Blocking problems, plus the warnings that mean the map itself is likely wrong (a number its quote does
+            # not show, a date that can never be reached, a branch read from the wrong entry). They do not block
+            # approval, but the model gets the same bounded rounds to fix them before a reviewer sees them.
+            todo = [p for p in problems if p.get("blocking") or p.get("code") in SELF_CORRECTED_WARNINGS]
             if not todo or self.halted is not None:
                 break
             round_report: dict[str, Any] = {"round": round_no, "problems": len(todo), "batches": []}
@@ -443,9 +448,19 @@ class Drawer:
 
     def _write(self, started, plan, report, initial, final, rounds) -> dict[str, Any]:
         st = self.state
+        trace = self._trace_rows()
+        pdf = self.step1 / "source.pdf"
+        if pdf.is_file():
+            # What to do at each visit, from the protocol's own schedule tables (no model call), and the rules the
+            # map links to each visit. A table that cannot be read leaves the map as drawn.
+            from ..activities import attach, read_tables
+            try:
+                st.map = attach(st.map, read_tables(pdf), trace)
+                final = [*final, *(p.as_dict() for p in check_map(st.map) if p.code.startswith("table_"))]
+            except Exception as error:  # noqa: BLE001 - activities are an addition; never lose the drawn map
+                self.log(f"activities: schedule tables not read ({error})")
         fmap = st.map
         (self.out / "map.json").write_text(json.dumps(fmap, ensure_ascii=False, indent=1), encoding="utf-8")
-        trace = self._trace_rows()
         (self.out / "traceability.json").write_text(json.dumps(trace, ensure_ascii=False, indent=1), encoding="utf-8")
         (self.out / "traceability.md").write_text(_trace_md(trace), encoding="utf-8")
         for name, data in (("problems-initial", initial), ("problems-final", final), ("corrections", rounds),

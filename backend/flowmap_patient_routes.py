@@ -20,7 +20,7 @@ Routes (all under ``/api``):
 - ``POST /trials/{id}/flowmap/rules/{rule}/confirm``  confirm a rule created at runtime (one tap)
 
 The patient routes need no switch: they only ever act on trials that already have a saved flow map, which only
-exists when ``FLOWMAP_UPLOAD=1`` was on when the trial was added. Kit trials are untouched."""
+exists when a flow map has been saved for the trial."""
 
 from __future__ import annotations
 

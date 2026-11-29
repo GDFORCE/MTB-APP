@@ -62,7 +62,7 @@ A second upload, whose program adds 6 days while its tests expect 7, is blocked 
 - a generated date calculation ("first Wednesday at least 10 days after each injection") re-dates an existing repeating visit;
 - results are deterministic.
 
-**Try it without a provider:** start `backend/start-backend-offline.cmd`, create a trial with protocol ID `SYN-GEN-PK`, and upload `protocol.txt`.
+**Try it without a provider:** start `backend/start-backend-offline.cmd` and upload `protocol.txt` from the Kit visit schedule screen.
 
 ## Results
 

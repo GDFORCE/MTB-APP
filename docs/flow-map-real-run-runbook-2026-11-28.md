@@ -27,10 +27,10 @@ real (paid) model calls.
 
    ```powershell
    cd backend
-   $env:FLOWMAP_UPLOAD = "1"; python -m app.flowmap.preflight
+   python -m app.flowmap.preflight
    ```
 
-   It must end with **Ready for a real run.** Today every check passes once the switch is on:
+   Look for **Ready for a real run.** The checks cover:
    - the OpenAI and LlamaParse keys are set;
    - the model is `gpt-6-sol`, with prices;
    - the work folder is writable and lasting, with 12.8 GB free;
@@ -44,13 +44,10 @@ real (paid) model calls.
    It reads every page from the PDF's own text and prints the estimated cost of the condition list.
 4. Make sure the OpenAI account has at least $10 of credit. The 27 November run stopped when the credit ran out.
 
-## 2. Start the server with the flow map on
+## 2. Start the local backend
 
-Run `backend\start-backend-flowmap.cmd`:
-- it is `start-backend-local.cmd` with `FLOWMAP_UPLOAD=1` added;
-- new Add Trial uploads draw a flow map;
-- kit trials (S-103 among them) are unchanged;
-- to switch back, start `start-backend-local.cmd` again.
+Run `backend\start-backend-local.cmd`. New Add Trial uploads draw a flow map. Existing Kit trials, including S-103,
+continue to use their saved Kit schedules.
 
 ## 3. Add the trial (sponsor, CRO or PI)
 

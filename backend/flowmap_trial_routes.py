@@ -1,8 +1,5 @@
-"""Add Trial with the flow map (stage D, step 1): the protocol upload runs the whole flow-map pipeline, and the
-reviewed map is saved with the trial. Off unless ``FLOWMAP_UPLOAD=1``; with it off, Add Trial uses kit exactly as
-before, so kit trials (S-103 among them) are untouched.
+"""Add Trial runs the flow-map pipeline on protocol upload and saves the reviewed map with the trial.
 
-- ``GET  /api/flowmap/upload-mode``            whether Add Trial's upload uses the flow map
 - ``POST /api/flowmap/analyze``                a PDF → a job running the pipeline. Paid calls (the model, and
   LlamaParse when ``LLAMA_CLOUD_API_KEY`` is set) start when the person presses "Analyse protocol", as with kit.
 - ``GET  /api/flowmap/jobs/{job_id}``          its stages and, when done, the map, its check and its questions
@@ -19,8 +16,7 @@ as interrupted (upload the same file again: every saved reply is reused) instead
 Storage is new collections only: ``trial_flowmaps`` (the current map of a trial) and ``trial_flowmap_history``
 (replaced versions). No existing collection changes. Each uploaded file has a work folder named by its SHA-256 under
 ``FLOWMAP_WORK_DIR`` (default ``.tmp/flowmap-uploads``): the PDF, every saved model reply and the drawn map. Uploading
-the same file again reuses the saved replies instead of paying again. Patients are not enrolled on flow-map trials
-yet; that is the next step.
+the same file again reuses the saved replies instead of paying again.
 """
 
 from __future__ import annotations
@@ -53,10 +49,6 @@ STAGES = (("pages", "Reading every page"), ("conditions", "Listing every conditi
           ("flowmap", "Drawing the flow map"), ("review", "Checking the map"))
 FINISHED = {"done", "reused", "rebuilt", "ready", "blocked"}
 SHA = re.compile(r"^[0-9a-f]{64}$")
-
-
-def upload_enabled() -> bool:
-    return os.environ.get("FLOWMAP_UPLOAD", "").strip() == "1"
 
 
 def work_root() -> Path:
@@ -185,9 +177,11 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
     running: Dict[str, str] = {}  # file SHA-256 → the job working in its folder
     lock = threading.Lock()
 
-    def enabled() -> None:
-        if not upload_enabled():
-            raise HTTPException(404, "The flow-map upload is switched off (FLOWMAP_UPLOAD)")
+    async def require_readiness() -> None:
+        missing = [c for c in await run_in_threadpool(preflight_check) if c["blocking"]]
+        if missing:
+            raise HTTPException(503, {"message": "This server cannot draw a flow map yet: "
+                                      + " ".join(c["detail"] for c in missing), "checks": missing})
 
     def new_job(user: dict, sha: str, file_name: str) -> Dict[str, Any]:
         job = {"id": uuid.uuid4().hex, "user_id": user["id"], "sha": sha, "file_name": file_name, "status": "running",
@@ -253,10 +247,6 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             await execute(job)
         return job
 
-    @router.get("/flowmap/upload-mode", dependencies=[Depends(roles(*READ_ROLES))])
-    async def upload_mode():
-        return {"flowmap": upload_enabled()}
-
     @router.get("/flowmap/readiness", dependencies=[Depends(roles(*EDIT_ROLES, "admin"))])
     async def readiness():
         checks = await run_in_threadpool(preflight_check)
@@ -265,12 +255,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
     @router.post("/flowmap/analyze", dependencies=[Depends(roles(*EDIT_ROLES))])
     async def analyze(file: UploadFile = File(...), expected_protocol_id: Optional[str] = Form(None),
                       user=Depends(current_user)):
-        enabled()
-        missing = [c for c in preflight_check() if c["blocking"] and c["id"] != "upload_switch"]
-        if missing:
-            # Refused before the file is kept or anything is paid: the run could not finish.
-            raise HTTPException(503, {"message": "This server cannot draw a flow map yet: "
-                                      + " ".join(c["detail"] for c in missing), "checks": missing})
+        await require_readiness()
         name = file.filename or "protocol.pdf"
         if (file.content_type or "").lower() != "application/pdf" and not name.lower().endswith(".pdf"):
             raise HTTPException(400, "Upload the protocol as a PDF")
@@ -319,13 +304,13 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
 
     @router.post("/flowmap/files/{sha}/answers", dependencies=[Depends(roles(*EDIT_ROLES))])
     async def apply_answers(sha: str, body: AnswersIn, user=Depends(current_user)):
-        enabled()
         folder = _own_folder(sha, user)
         map_path = folder / "step1" / "flowmap" / "map.json"
         if not map_path.is_file():
             raise HTTPException(409, "This protocol has no drawn map yet")
         fmap = json.loads(map_path.read_text(encoding="utf-8"))
         answers = clean_answers(body.answers, {q.get("id") for q in fmap.get("questions", [])})
+        await require_readiness()
         (folder / "step1" / "flowmap" / "answers.json").write_text(json.dumps(answers, ensure_ascii=False, indent=1),
                                                                     encoding="utf-8")
         job = await start(user, sha, "protocol.pdf")
@@ -372,7 +357,6 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
     async def redraw_saved(trial_id: str, body: AnswersIn, user=Depends(current_user)):
         """Redraw a saved trial's map with reviewer answers. Anyone who may edit the trial may do it, not only the
         person who uploaded the file; the new map is saved with ``PUT /trials/{id}/flowmap`` as usual."""
-        enabled()
         await trial_for(user, trial_id)
         doc = await db.trial_flowmaps.find_one({"trial_id": trial_id}, {"_id": 0})
         if not doc:
@@ -384,6 +368,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                                      "in Add Trial to redraw it.")
         fmap = json.loads(map_path.read_text(encoding="utf-8"))
         answers = clean_answers(body.answers, {q.get("id") for q in fmap.get("questions", [])})
+        await require_readiness()
         (folder / "step1" / "flowmap" / "answers.json").write_text(json.dumps(answers, ensure_ascii=False, indent=1),
                                                                     encoding="utf-8")
         _add_uploader(folder, user["id"])

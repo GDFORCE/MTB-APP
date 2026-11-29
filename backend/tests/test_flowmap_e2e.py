@@ -62,7 +62,6 @@ def world(tmp_path_factory):
     patch = pytest.MonkeyPatch()
     work = tmp_path_factory.mktemp("flowmap-work")
     patch.setenv("FLOWMAP_WORK_DIR", str(work))
-    patch.setenv("FLOWMAP_UPLOAD", "1")
     patch.delenv("UCTSM_AUTHORITATIVE", raising=False)
 
     async def capture(channel, target, code, **_):

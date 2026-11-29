@@ -85,13 +85,9 @@ async def trial_for(user, trial_id):
     return {"id": trial_id}
 
 
-def make(monkeypatch, tmp_path, pipeline=None, on=True, preflight_check=None):
+def make(monkeypatch, tmp_path, pipeline=None, preflight_check=None):
     monkeypatch.setenv("FLOWMAP_WORK_DIR", str(tmp_path / "work"))
     monkeypatch.delenv("LLAMA_CLOUD_API_KEY", raising=False)
-    if on:
-        monkeypatch.setenv("FLOWMAP_UPLOAD", "1")
-    else:
-        monkeypatch.delenv("FLOWMAP_UPLOAD", raising=False)
     db, audits = DB(), []
 
     async def audit(user, action, text):
@@ -114,17 +110,15 @@ def upload(c, headers=None):
                   headers=headers or {})
 
 
-def test_switched_off_add_trial_keeps_kit(monkeypatch, tmp_path):
-    c, _, pipeline, _ = make(monkeypatch, tmp_path, on=False)
-    assert c.get("/api/flowmap/upload-mode").json() == {"flowmap": False}
-    assert upload(c).status_code == 404 and pipeline.calls == []
-    assert c.get("/api/flowmap/upload-mode", headers={"x-role": "patient"}).status_code == 403
+def test_upload_requires_a_trial_editor(monkeypatch, tmp_path):
+    c, _, pipeline, _ = make(monkeypatch, tmp_path)
+    assert upload(c, {"x-role": "patient"}).status_code == 403
     assert upload(c, {"x-role": "crc"}).status_code == 403  # crc reads maps but does not add trials
+    assert pipeline.calls == []
 
 
-def test_an_upload_runs_the_whole_pipeline_and_returns_the_review(monkeypatch, tmp_path):
+def test_add_trial_upload_runs_the_flow_map_pipeline_by_default(monkeypatch, tmp_path):
     c, _, pipeline, audits = make(monkeypatch, tmp_path)
-    assert c.get("/api/flowmap/upload-mode").json() == {"flowmap": True}
     started = upload(c).json()
     job = c.get(f"/api/flowmap/jobs/{started['job_id']}").json()
     assert job["status"] == "done", job
@@ -271,3 +265,20 @@ def test_an_upload_is_refused_before_anything_is_kept_when_the_server_cannot_fin
     ready = c.get("/api/flowmap/readiness").json()
     assert ready["ready"] is False and [x["id"] for x in ready["checks"]] == ["ai_key", "llamaparse"]
     assert c.get("/api/flowmap/readiness", headers={"x-role": "crc"}).status_code == 403
+
+
+def test_offline_mode_refuses_uploads_and_redraws_even_with_an_api_key(monkeypatch, tmp_path):
+    env = {"FLOWMAP_WORK_DIR": str(tmp_path / "work"), "OPENAI_API_KEY": "unused"}
+    c, _, pipeline, _ = make(monkeypatch, tmp_path, preflight_check=lambda: routes.preflight.readiness(env))
+    sha = upload(c).json()["fileSha256"]
+    assert c.put("/api/trials/t1/flowmap", json={"fileSha256": sha}).status_code == 200
+
+    env["KIT_OFFLINE"] = "1"
+    for response in (
+        upload(c),
+        c.post(f"/api/flowmap/files/{sha}/answers", json={}),
+        c.post("/api/trials/t1/flowmap/redraw", json={}),
+    ):
+        assert response.status_code == 503
+        assert [check["id"] for check in response.json()["detail"]["checks"]] == ["offline_mode"]
+    assert len(pipeline.calls) == 1

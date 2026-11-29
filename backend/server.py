@@ -11524,7 +11524,7 @@ import org_routes                                # noqa: E402
 import remote_audit_routes                       # noqa: E402
 import kit_routes                                # noqa: E402
 import flowmap_routes                            # noqa: E402  stateless preview, off unless FLOWMAP_PREVIEW=1
-import flowmap_trial_routes                      # noqa: E402  Add Trial with the flow map, off unless FLOWMAP_UPLOAD=1
+import flowmap_trial_routes                      # noqa: E402  Add Trial protocol analysis
 import flowmap_patient_routes                    # noqa: E402  patients on a flow-map trial
 app.include_router(admin_routes.router)
 app.include_router(org_routes.router)

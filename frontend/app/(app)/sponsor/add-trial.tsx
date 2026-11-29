@@ -1,23 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import * as DocumentPicker from "expo-document-picker";
 import { ArrowRight, Check, FileText, Pencil, ShieldCheck, UploadCloud, X } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
-import {
-  KitAnalysisError, saveKitModel, startKitAnalysis, waitForKitJob, type KitStage,
-} from "@/src/features/kit/api";
-import { KitQuestionsModal, type KitConfirmed } from "@/src/features/kit/KitQuestionsModal";
-import type { KitAnalysis, KitModel } from "@/src/features/kit";
 import { FOCUS as G } from "@/src/features/kit/focus";
 import { FlowButton, FlowScreen, FlowSheet, flowStyles as f } from "@/src/features/kit/FlowScreen";
-import { ProtocolTimeline, useProtocolTimeline } from "@/src/features/kit/ProtocolTimeline";
-import { OpenPointsList } from "@/src/features/kit/OpenPointsList";
-import { openPointViews, withCheckedPoints } from "@/src/features/kit/openPoints";
-import { blockedPatternRules } from "@/src/features/kit/patterns";
-import { WorkflowReview, useWorkflowPreview } from "@/src/features/kit/WorkflowReview";
-import type { TimelineSection } from "@/src/features/kit/sections";
 import { fonts } from "@/src/theme/tokens";
 import { FlowchartView } from "@/src/features/flowmap/FlowmapReview";
 import { QuestionsPanel } from "@/src/features/flowmap/FlowmapQuestions";
@@ -25,8 +14,8 @@ import { Banner } from "@/src/features/flowmap/FlowmapForms";
 import { questionRows, raisedSince, unapplied, type Answers } from "@/src/features/flowmap/model";
 import type { FlowMap } from "@/src/features/flowmap/types";
 import {
-  FlowmapAnalysisError, getUploadMode, redrawWithAnswers, saveTrialFlowmap, startFlowmapAnalysis, waitForFlowmapJob,
-  type FlowmapAnalysis,
+  FlowmapAnalysisError, redrawWithAnswers, saveTrialFlowmap, startFlowmapAnalysis, waitForFlowmapJob,
+  type FlowmapAnalysis, type FlowmapJob,
 } from "@/src/features/flowmap/upload";
 import { errorText, getReadiness, type ReadinessCheck } from "@/src/features/flowmap/patients";
 
@@ -132,12 +121,6 @@ function normalized(raw: any): Details {
   };
 }
 
-/** Section renames made on the schedule step, applied to a model by visit id. */
-function withPhases<T extends KitModel>(model: T, renames: Record<string, string>): T {
-  if (!Object.keys(renames).length) return model;
-  return { ...model, visits: model.visits.map((v) => (renames[v.id] ? { ...v, phase: renames[v.id] } : v)) };
-}
-
 export default function AddTrial() {
   const router = useRouter();
   const { user } = useAuth();
@@ -150,32 +133,14 @@ export default function AddTrial() {
   const [lookingUp, setLookingUp] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
   const [picked, setPicked] = useState<any>(null);
-  // The protocol upload is analysed by the Protocol Visit Scheduler kit: its reviewed model is
-  // what the schedule step shows and what Save stores.
-  const [kit, setKit] = useState<KitAnalysis | null>(null);
-  const [kitConfirmed, setKitConfirmed] = useState<KitConfirmed | null>(null);
-  const [showKitQuestions, setShowKitQuestions] = useState(false);
-  const [kitStages, setKitStages] = useState<KitStage[]>([]);
-  const summaryStage = kitStages.find((stage) => stage.id === "summarize");
+  const [stages, setStages] = useState<FlowmapJob["stages"]>([]);
   const [uploadName, setUploadName] = useState("");
-  const [renames, setRenames] = useState<Record<string, string>>({});
-  const [renaming, setRenaming] = useState<TimelineSection | null>(null);
-  const [renameText, setRenameText] = useState("");
   const [showEdit, setShowEdit] = useState(false);
-  const [showNotes, setShowNotes] = useState(false);
-  const [showPoints, setShowPoints] = useState(false);
-  const [checkedPoints, setCheckedPoints] = useState<Record<string, boolean>>({});
-  const [blockEdits, setBlockEdits] = useState<Record<string, Record<string, unknown>>>({});
-  const [resolutions, setResolutions] = useState<Record<string, string>>({});
-  const [workflowApproved, setWorkflowApproved] = useState(false);
+  const [flowmapApproved, setFlowmapApproved] = useState(false);
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
   const [createdTrialId, setCreatedTrialId] = useState<string | null>(null);
   const [showCreateConfirmation, setShowCreateConfirmation] = useState(true);
-  // When the server switches it on (FLOWMAP_UPLOAD=1), the upload builds a flow map instead of a kit model: the
-  // whole pipeline runs (pages, conditions, flow map, check), the reviewer answers what the protocol leaves open,
-  // and the map is saved with the trial. Off, everything below works exactly as before.
-  const [useFlowmap, setUseFlowmap] = useState(false);
   const [fm, setFm] = useState<FlowmapAnalysis | null>(null);
   const [fmMap, setFmMap] = useState<FlowMap | null>(null);
   const [fmAnswers, setFmAnswers] = useState<Answers>({});
@@ -184,48 +149,20 @@ export default function AddTrial() {
   const [fmSavedVersion, setFmSavedVersion] = useState(0);
   // What would stop or weaken a real (paid) run on this server, shown before the upload starts.
   const [fmReadiness, setFmReadiness] = useState<ReadinessCheck[]>([]);
-  useEffect(() => { getUploadMode().then(setUseFlowmap).catch(() => setUseFlowmap(false)); }, []);
   useEffect(() => {
-    if (!useFlowmap) return;
     getReadiness().then((r) => setFmReadiness(r.checks.filter((c) => !c.ok))).catch(() => setFmReadiness([]));
-  }, [useFlowmap]);
-  const fmStop = fmReadiness.filter((c) => c.blocking && c.id !== "upload_switch");
+  }, []);
+  const uploadBlocked = fmReadiness.some((c) => c.blocking);
   const fmOpen = fm && fmMap ? questionRows(fmMap, fmAnswers).filter((q) => !q.answer).length : 0;
   const fmToApply = fm ? Object.keys(unapplied(fm.map, fmAnswers)).length : 0;
 
   const update = (patch: Partial<Details>) => setDetails((current) => ({ ...current, ...patch }));
   const go = (next: Step) => { setErr(""); setStep(next); scrollRef.current?.scrollTo({ y: 0, animated: false }); };
 
-  const basePreview = useMemo(() => {
-    const current = kitConfirmed?.model ?? kit?.model;
-    return current ? withPhases(current, renames) : null;
-  }, [kit, kitConfirmed, renames]);
-  const workflowInput = useMemo(() => kit && kitConfirmed ? {
-    baseModel: withCheckedPoints(withPhases(kit.baseModel, renames), checkedPoints),
-    reviewAnswers: kitConfirmed.reviewAnswers, siteAnswers: kitConfirmed.siteAnswers, fileName: uploadName,
-    fileSha256: kit.fileSha256 ?? null, warnings: kit.warnings, corrections: kit.corrections,
-    analysisJobId: kit.jobId || undefined, expectedVersion: 0, blockEdits, resolutions,
-  } : null, [kit, kitConfirmed, renames, checkedPoints, uploadName, blockEdits, resolutions]);
-  const workflowResult = useWorkflowPreview(step === "schedule" ? workflowInput : null);
-  const review = workflowResult?.preview;
-  const model = review?.model || basePreview;
-  const timeline = useProtocolTimeline(model, kitConfirmed?.siteAnswers);
-  // What must be checked against the protocol before the schedule can be relied on.
-  const points = useMemo(() => openPointViews(model, checkedPoints), [model, checkedPoints]);
-  const pointsLeft = points.filter((p) => !p.checked).length;
-  // Protocol rules nothing calculates yet: the trial can be saved, but nobody enrolled.
-  const blockedCount = blockedPatternRules(model).length;
-  const questionCount = kit ? kit.model.review_questions.length + kit.model.questions.filter((q) => q.scope === "study").length : 0;
-
   const changeProtocolId = (value: string) => {
     setProtocolId(value);
     setSource(null);
     setDetails(EMPTY);
-    setKit(null);
-    setKitConfirmed(null);
-    setRenames({});
-    setBlockEdits({});
-    setResolutions({});
     setFm(null);
     setFmMap(null);
     setFmAnswers({});
@@ -256,26 +193,26 @@ export default function AddTrial() {
   };
 
   const pick = async () => {
-    const result = await DocumentPicker.getDocumentAsync({ type: ["application/pdf", "text/plain"], copyToCacheDirectory: true });
+    const result = await DocumentPicker.getDocumentAsync({ type: "application/pdf", copyToCacheDirectory: true });
     if (!result.canceled) { setPicked(result.assets[0]); setErr(""); }
   };
 
   /** Run the flow-map pipeline on the upload (fresh) or redraw the map with the reviewer's answers. */
-  const runFlowmap = async (startJob: () => Promise<{ job_id: string; stages: KitStage[] }>, fresh: boolean) => {
+  const runFlowmap = async (startJob: () => Promise<Pick<FlowmapJob, "job_id" | "stages">>, fresh: boolean) => {
     const run = ++analysisRun.current;
-    const raised = fm && fmMap ? raisedSince(fm.map, fmMap) : [];
+    const raised = !fresh && fm && fmMap ? raisedSince(fm.map, fmMap) : [];
     setShowUpload(false);
-    setKitStages([]);
+    setStages([]);
     if (fresh) {
-      setKit(null); setKitConfirmed(null); setFm(null); setFmMap(null); setFmAnswers({});
+      setFm(null); setFmMap(null); setFmAnswers({}); setFmTab("flowchart");
       setUploadName(picked?.name || "protocol.pdf");
     }
     go("analysing");
     try {
       const started = await startJob();
       if (run !== analysisRun.current) return;
-      setKitStages(started.stages);
-      const result = await waitForFlowmapJob(started.job_id, (job) => { if (run === analysisRun.current) setKitStages(job.stages); });
+      setStages(started.stages);
+      const result = await waitForFlowmapJob(started.job_id, (job) => { if (run === analysisRun.current) setStages(job.stages); });
       if (run !== analysisRun.current) return;
       setFm(result);
       setFmMap({ ...result.map, questions: [...(result.map.questions ?? []), ...raised] });
@@ -296,52 +233,11 @@ export default function AddTrial() {
 
   const redraw = () => fm && runFlowmap(() => redrawWithAnswers(fm.fileSha256, unapplied(fm.map, fmAnswers)), false);
 
-  const analyse = async () => {
-    if (!picked) return;
-    if (useFlowmap) { const file = picked; return runFlowmap(() => startFlowmapAnalysis(file, protocolId.trim()), true); }
-    const run = ++analysisRun.current;
-    setShowUpload(false);
-    setKit(null);
-    setKitConfirmed(null);
-    setRenames({});
-    setBlockEdits({});
-    setResolutions({});
-    setKitStages([]);
-    setUploadName(picked.name || "protocol.pdf");
-    go("analysing");
-    try {
-      // Only an identifier the sponsor actually entered is an expected identity; the file name never is.
-      const started = await startKitAnalysis(picked, protocolId.trim());
-      if (run !== analysisRun.current) return;
-      setKitStages(started.stages);
-      const analysis = await waitForKitJob(started.job_id, (job) => { if (run === analysisRun.current) setKitStages(job.stages); });
-      if (run !== analysisRun.current) return;
-      setKit({ ...analysis, jobId: started.job_id });
-      const found = normalized({
-        title: analysis.details.title, phase: analysis.details.phase, indications: analysis.details.indications,
-        total_visits: analysis.model.visits.length,
-      });
-      // A registry match keeps its details; the protocol only fills what is still empty.
-      setDetails((current) => (source === "registry" || source === "organization")
-        ? { ...current, title: current.title || found.title, phase: current.phase || found.phase,
-            indications: current.indications.length ? current.indications : found.indications, total_visits: found.total_visits }
-        : found);
-      if (!protocolId.trim() && analysis.details.protocol_number) setProtocolId(analysis.details.protocol_number);
-      if (!source) setSource("upload");
-      const needsAnswers = analysis.model.review_questions.length > 0 || analysis.model.questions.some((q) => q.scope === "study");
-      if (needsAnswers) setShowKitQuestions(true);
-      else setKitConfirmed({ model: analysis.model, reviewAnswers: analysis.reviewAnswers, siteAnswers: {} });
-      go(source === "registry" || source === "organization" ? "schedule" : "details");
-    } catch (error: any) {
-      if (run !== analysisRun.current) return;
-      go("id");
-      setShowUpload(true);
-      setErr(error instanceof KitAnalysisError ? error.message
-        : error?.response?.data?.detail || "We could not analyse this protocol. Check the file and try again.");
-    }
+  const analyse = () => {
+    if (picked && !uploadBlocked) return runFlowmap(() => startFlowmapAnalysis(picked, protocolId.trim()), true);
   };
 
-  const cancelAnalysis = () => { analysisRun.current += 1; go("id"); };
+  const cancelAnalysis = () => { analysisRun.current += 1; go(fm ? "schedule" : "id"); };
 
   const indications = details.indications.map((item) => item.trim()).filter(Boolean);
   const missingRequired = [
@@ -350,9 +246,7 @@ export default function AddTrial() {
 
   const save = async (approve = false) => {
     if (missingRequired.length) { go("details"); setErr(`Add: ${missingRequired.join(", ")}.`); return; }
-    if (kit && !workflowInput) { setShowKitQuestions(true); return; }
-    if (approve && fm && fm.check.blocking) return;
-    if (approve && !fm && (!workflowResult?.current || !review || review.problems.length)) return;
+    if (approve && (!fm || !fmMap || fm.check.blocking)) return;
     setSaving(true);
     setErr("");
     try {
@@ -381,22 +275,10 @@ export default function AddTrial() {
             raisedQuestions: raisedSince(fm.map, fmMap), expectedVersion: fmSavedVersion,
           });
           setFmSavedVersion(savedFm.version);
-          setWorkflowApproved(approve);
+          setFlowmapApproved(savedFm.status === "approved");
         } catch (saveError: any) {
           const detail = saveError?.response?.data?.detail;
           setErr(`The trial was created, but its flow map could not be saved: ${
-            typeof detail === "string" ? detail : detail?.message || saveError?.message || "unknown error"}. Press Save again to retry.`);
-          return;
-        }
-      } else if (workflowInput) {
-        try {
-          await saveKitModel(trialId, {
-            ...workflowInput, workflowAction: approve ? "approve" : "draft", workflowDigest: review?.digest,
-          });
-          setWorkflowApproved(approve);
-        } catch (saveError: any) {
-          const detail = saveError?.response?.data?.detail;
-          setErr(`The trial was created, but its visit schedule could not be saved: ${
             typeof detail === "string" ? detail : detail?.message || saveError?.message || "unknown error"}. Press Save again to retry.`);
           return;
         }
@@ -413,7 +295,7 @@ export default function AddTrial() {
   const openTrial = () => createdTrialId && router.replace({ pathname: "/(app)/clinical/trial-summary", params: { id: createdTrialId } });
 
   return <>
-    {step === "id" && <FlowScreen title="Add trial" step={1} steps={5} onBack={() => router.back()} scrollRef={scrollRef}
+    {step === "id" && <FlowScreen title="Add trial" step={1} steps={4} onBack={() => router.back()} scrollRef={scrollRef}
       eyebrow="Protocol" heading="Enter the protocol ID"
       sub="If we have it on record, the details fill in. If not, you upload the protocol PDF.">
       <Text style={[f.label, { marginTop: 32 }]}>Protocol ID</Text>
@@ -431,21 +313,15 @@ export default function AddTrial() {
       {!!err && !showUpload && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
     </FlowScreen>}
 
-    {step === "analysing" && <FlowScreen title="Add trial" step={2} steps={5} scrollRef={scrollRef}
-      eyebrow="Analysing" heading={summaryStage?.status === "run" ? "Summarising your protocol" : "Reading your protocol"}
-      sub={`${uploadName ? uploadName + " · " : ""}${useFlowmap
-        ? "We read every page, list every condition with its page quote, draw the flow map and check it. A long protocol can take 20 minutes or more."
-        : summaryStage
-        ? summaryStage.status === "done"
-          ? "Building your schedule from summaries of every section, then checking the original schedule tables."
-          : "This protocol is too large to analyse at once. We’re summarising every section for visit timings, assessments, conditions and footnotes. This may take longer."
-        : "This usually takes 1 to 3 minutes."}`}
+    {step === "analysing" && <FlowScreen title="Add trial" step={2} steps={4} scrollRef={scrollRef}
+      eyebrow="Analysing" heading="Building the flow map"
+      sub={`${uploadName ? uploadName + " · " : ""}A long protocol can take 20 minutes or more.`}
       footer={<View style={s.analysingFooter}>
         <Text style={[f.hint, { flex: 1 }]}>Keep this screen open while we read it.</Text>
         <View style={{ width: 110 }}><FlowButton label="Cancel" variant="secondary" onPress={cancelAnalysis} /></View>
       </View>}>
       <View style={{ marginTop: 28 }}>
-        {(kitStages.length ? kitStages : [{ id: "start", label: "Starting", status: "run", detail: "" } as KitStage]).map((stage, index, all) =>
+        {(stages.length ? stages : [{ id: "start", label: "Starting", status: "run", detail: "" }]).map((stage, index, all) =>
           <View key={stage.id} style={s.stage}>
             <View style={s.stageRail}>
               {stage.status === "done"
@@ -463,7 +339,7 @@ export default function AddTrial() {
       </View>
     </FlowScreen>}
 
-    {step === "details" && <FlowScreen title="Add trial" step={4} steps={5} onBack={() => go("id")} scrollRef={scrollRef}
+    {step === "details" && <FlowScreen title="Add trial" step={3} steps={4} onBack={() => go("id")} scrollRef={scrollRef}
       eyebrow="Trial details" heading="Are these details right?"
       sub={source === "upload" ? "Read from the protocol. Fix anything that is wrong." : "Found on record. Fix anything that is wrong."}
       footer={<>
@@ -476,7 +352,6 @@ export default function AddTrial() {
           ["Title", details.title.trim(), true],
           ["Phase", details.phase, true],
           ["Indication", indications.join(", "), true],
-          ...(kit?.details.version ? [["Version", kit.details.version, false]] : []),
           ["Study drug", details.drug.trim(), false],
           ["Duration", details.duration.trim(), false],
           ["Sample size", details.target_enrollment, false],
@@ -496,27 +371,19 @@ export default function AddTrial() {
       {!!err && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
     </FlowScreen>}
 
-    {step === "schedule" && <FlowScreen title="Add trial" step={5} steps={5} onBack={() => go("details")} scrollRef={scrollRef}
-      eyebrow={fm ? "Flow map" : "Visit workflow"}
-      heading={fm ? "Review the flow map" : timeline ? "Review the protocol workflow" : "No visit schedule yet"}
+    {step === "schedule" && <FlowScreen title="Add trial" step={4} steps={4} onBack={() => go("details")} scrollRef={scrollRef}
+      eyebrow="Flow map"
+      heading={fm ? "Review the flow map" : "No visit schedule yet"}
       sub={fm ? "Check each lane, step and rule against its page quote, and answer what the protocol leaves open."
-        : timeline ? `Review the blocks and sample calendar before approval.`
         : "Upload the protocol PDF to build the visit schedule, or save the trial without one."}
       footer={<>
         {!!err && <Text style={f.error}>{err}</Text>}
-        {!!workflowResult?.error && <Text style={f.error}>{workflowResult.error}</Text>}
-        {!!workflowResult?.error && !!Object.keys(blockEdits).length &&
-          <FlowButton label="Reset block edits" variant="secondary" onPress={() => setBlockEdits({})} />}
         {fm ? <>
           {fmToApply > 0 && <FlowButton testID="flowmap-redraw" label={`Redraw the map with ${fmToApply} answer${fmToApply === 1 ? "" : "s"}`}
             variant="secondary" disabled={saving} onPress={redraw} />}
           <FlowButton testID="add-trial-submit" label="Approve flow map and save trial" loading={saving}
             disabled={!!fm.check.blocking} onPress={() => save(true)} />
           <FlowButton label="Save flow map draft" variant="secondary" disabled={saving} onPress={() => save()} />
-        </> : kit ? <>
-          <FlowButton testID="add-trial-submit" label="Approve workflow and save trial" loading={saving}
-            disabled={!workflowResult?.current || !review || !!review.problems.length} onPress={() => save(true)} />
-          <FlowButton label="Save workflow draft" variant="secondary" disabled={saving || !workflowInput} onPress={() => save()} />
         </> : <FlowButton testID="add-trial-submit" label="Save trial" loading={saving} onPress={() => save()} />}
       </>}>
       {fm && fmMap ? <>
@@ -536,63 +403,23 @@ export default function AddTrial() {
           ? <FlowchartView graph={fm.check.graph} problems={fm.check.problems} />
           : <QuestionsPanel map={fmMap} graph={fm.check.graph} answers={fmAnswers} role={user?.role || "sponsor"}
               today={new Date().toISOString().slice(0, 10)} onAnswers={setFmAnswers} onMap={setFmMap} />}
-      </> : timeline && kit ? <>
-        <View style={s.checks}>
-          <View style={[s.check, kit.corrections === null ? s.checkWarn : s.checkOk]}>
-            {kit.corrections === null ? <X size={15} color={G.amberInk} /> : <Check size={15} color={G.accent} strokeWidth={2.5} />}
-            <Text style={s.checkText}>
-              {kit.corrections === null ? "Table check didn't run" : kit.corrections.length ? `${kit.corrections.length} fixed from the tables` : "Matches the tables"}
-            </Text>
-          </View>
-          {!!questionCount && <Pressable accessibilityRole="button" onPress={() => setShowKitQuestions(true)} style={[s.check, s.checkLink]}>
-            <Text style={s.checkText}>{questionCount} answer{questionCount === 1 ? "" : "s"}</Text>
-            <Text style={s.linkText}>Review</Text>
-          </Pressable>}
-        </View>
-        {!!blockedCount && <Pressable testID="blockers-row" accessibilityRole="button" onPress={() => setShowPoints(true)} style={[s.pointsRow, s.blockRow]}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.blockTitle}>{blockedCount} protocol rule{blockedCount === 1 ? "" : "s"} the app cannot calculate yet</Text>
-            <Text style={s.blockSub}>Save a draft to continue review. Approval requires a supported operation for each rule.</Text>
-          </View>
-          <Text style={s.linkText}>See</Text>
-        </Pressable>}
-        {!!points.length && <Pressable testID="open-points-row" accessibilityRole="button" onPress={() => setShowPoints(true)} style={s.pointsRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.pointsTitle}>
-              {pointsLeft ? `${pointsLeft} point${pointsLeft === 1 ? "" : "s"} to check against the protocol` : `All ${points.length} points checked`}
-            </Text>
-            <Text style={s.pointsSub}>Where the protocol is unclear, or says something this schedule does not fully carry.</Text>
-          </View>
-          <Text style={s.linkText}>{pointsLeft ? "Check" : "Open"}</Text>
-        </Pressable>}
-        {review ? <WorkflowReview initialTab="Sample calendar" workflow={review.workflow} model={review.model} site={workflowInput!.siteAnswers}
-          onEdit={(id, op) => setBlockEdits((prior) => ({ ...prior, [id]: op }))}
-          onResolve={(id, value) => setResolutions((prior) => ({ ...prior, [id]: value }))} resolutions={resolutions} />
-          : <ProtocolTimeline data={timeline} onRename={(section) => { setRenaming(section); setRenameText(section.label); }} />}
-        {(!!model?.notes.length || !!kit.warnings.length) && <Pressable accessibilityRole="button" onPress={() => setShowNotes(true)} style={s.notesRow}>
-          <Text style={s.notesText}>{(model?.notes.length || 0) + kit.warnings.length} notes from the protocol</Text>
-          <Text style={s.linkText}>Read</Text>
-        </Pressable>}
       </> : <View style={{ marginTop: 24 }}>
         <FlowButton label="Upload protocol PDF" variant="secondary" onPress={() => { setPicked(null); setShowUpload(true); }} />
       </View>}
     </FlowScreen>}
 
     {step === "saved" && <FlowScreen title="Add trial" eyebrow="Saved"
-      heading={fm ? (workflowApproved ? `${trialName} is saved with its approved flow map` : `${trialName} is saved with a flow map draft`)
-        : workflowApproved ? `${trialName} is ready for patients` : `${trialName} is saved`}
-      sub={fm ? "Patients can't be enrolled on a flow-map trial yet; that is the next step to build."
-        : workflowApproved ? "Each patient gets their own dates when they are added."
-        : timeline ? "The workflow draft is ready for further review." : "It has no visit schedule yet."}
+      heading={fm ? (flowmapApproved ? `${trialName} is saved with its approved flow map` : `${trialName} is saved with a flow map draft`)
+        : `${trialName} is saved`}
+      sub={fm ? (flowmapApproved ? "The trial is ready for patient enrolment." : "Approve the flow map before enrolling patients.")
+        : "It has no visit schedule yet."}
       footer={<>
-        {!fm && (user?.role === "pi" || user?.role === "crc") && workflowApproved
+        {(user?.role === "pi" || user?.role === "crc") && flowmapApproved
           ? <FlowButton label="Add first patient" onPress={() => createdTrialId && router.replace({
               pathname: "/(app)/clinical/add-patient", params: { trialId: createdTrialId } })} />
           : <FlowButton label="Open trial" onPress={openTrial} />}
         {!!fm && <FlowButton label="View the flow map" variant="secondary" onPress={() => createdTrialId && router.replace({
           pathname: "/(app)/sponsor/flowmap-review", params: { id: createdTrialId, trialName } })} />}
-        {!!timeline && <FlowButton label="View visit schedule" variant="secondary" onPress={() => createdTrialId && router.replace({
-          pathname: "/(app)/sponsor/kit-schedule", params: { id: createdTrialId, trialName } })} />}
       </>}>
       <View style={s.savedCard}>
         <View style={s.savedRow}><Text style={s.detailLabel}>Protocol</Text><Text style={s.savedValue}>{[protocolId.trim(), details.phase].filter(Boolean).join(" · ")}</Text></View>
@@ -602,14 +429,6 @@ export default function AddTrial() {
             const lanes = nodes.filter((n) => n.type === "lane").length, steps = nodes.filter((n) => n.type === "step").length;
             return `${lanes} lane${lanes === 1 ? "" : "s"} · ${steps} step${steps === 1 ? "" : "s"} · ${fmOpen} open question${fmOpen === 1 ? "" : "s"}`;
           })()}</Text></View>}
-        {!!timeline && <View style={s.savedRow}><Text style={s.detailLabel}>Schedule starts at</Text><Text style={s.savedValue}>{timeline.startLabel}</Text></View>}
-        {!!model && <View style={[s.savedRow, { borderBottomWidth: 0 }]}>
-          <Text style={s.detailLabel}>Asked per patient</Text>
-          <Text style={s.savedValue}>{(() => {
-            const labels = model.questions.filter((q) => q.scope === "participant").map((q) => q.label);
-            return labels.length ? labels.slice(0, 2).join(", ") + (labels.length > 2 ? `, ${labels.length - 2} more` : "") : "Start date only";
-          })()}</Text>
-        </View>}
       </View>
     </FlowScreen>}
 
@@ -642,22 +461,22 @@ export default function AddTrial() {
               <X size={20} color={G.muted} />
             </Pressable>
           </View>
-          <Text style={s.dialogTitle}>{protocolId.trim() ? `${protocolId.trim()} is not on record` : "Upload the protocol"}</Text>
+          <Text style={s.dialogTitle}>{source === null && protocolId.trim() ? `${protocolId.trim()} is not on record` : "Upload the protocol"}</Text>
           <Text style={[f.hint, { fontSize: 15, lineHeight: 22, marginTop: 8 }]}>Upload the protocol PDF. We read it and build the visit schedule for you to check.</Text>
           {!!err && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
-          {useFlowmap && fmReadiness.map((c) => <Text key={c.id} testID={`flowmap-readiness-${c.id}`}
-            style={[c.blocking && c.id !== "upload_switch" ? f.error : f.hint, { marginTop: 10 }]}>{c.detail}</Text>)}
+          {fmReadiness.map((c) => <Text key={c.id} testID={`flowmap-readiness-${c.id}`}
+            style={[c.blocking ? f.error : f.hint, { marginTop: 10 }]}>{c.detail}</Text>)}
           <Pressable testID="upload-protocol" accessibilityRole="button" onPress={pick} style={s.dropZone}>
             <UploadCloud size={24} color={G.accent} />
             <Text style={s.dropTitle}>{picked ? "Choose a different file" : "Choose protocol PDF"}</Text>
-            <Text style={f.hint}>{useFlowmap ? "PDF · up to 25 MB" : "PDF or text · up to 25 MB"}</Text>
+            <Text style={f.hint}>PDF · up to 25 MB</Text>
           </Pressable>
           {!!picked && <View style={s.fileChip}>
             <Check size={18} color={G.accent} strokeWidth={2.5} />
             <Text style={s.fileName} numberOfLines={1}>{picked.name}</Text>
           </View>}
           <View style={{ marginTop: 20 }}>
-            <FlowButton testID="analyse-protocol" label="Analyse protocol" disabled={!picked || (useFlowmap && fmStop.length > 0)} onPress={analyse} />
+            <FlowButton testID="analyse-protocol" label="Analyse protocol" disabled={!picked || uploadBlocked} onPress={analyse} />
           </View>
         </View>
       </View>
@@ -704,36 +523,6 @@ export default function AddTrial() {
       <FlowButton label="Done" onPress={() => setShowEdit(false)} />
     </FlowSheet>
 
-    <FlowSheet visible={!!renaming} title="Rename section" onClose={() => setRenaming(null)}>
-      <Text style={f.hint}>Give it the same name as the section before or after it to join them.</Text>
-      <TextInput value={renameText} onChangeText={setRenameText} autoFocus style={f.input} placeholder="Section name" placeholderTextColor={G.muted} />
-      <FlowButton label="Save name" disabled={!renameText.trim()} onPress={() => {
-        if (!renaming) return;
-        const label = renameText.trim();
-        setRenames((current) => ({ ...current, ...Object.fromEntries(renaming.visitIds.map((id) => [id, label])) }));
-        setRenaming(null);
-      }} />
-    </FlowSheet>
-
-    <FlowSheet visible={showPoints} title="Check against the protocol" onClose={() => setShowPoints(false)}>
-      <Text style={f.hint}>Each point shows the protocol's own words and page where there are any. The schedule is saved as it is; nothing here is decided for you.</Text>
-      <OpenPointsList points={points} onToggle={(id: string, checked: boolean) => setCheckedPoints((current) => ({ ...current, [id]: checked }))} />
-    </FlowSheet>
-
-    <FlowSheet visible={showNotes} title="Notes from the protocol" onClose={() => setShowNotes(false)}>
-      {kit?.warnings.map((w) => <Text key={w} style={[f.hint, { color: G.amberText }]}>{w}</Text>)}
-      {model?.notes.map((note) => <Text key={note} style={[f.hint, { color: G.ink, fontSize: 14, lineHeight: 20 }]}>• {note}</Text>)}
-    </FlowSheet>
-
-    {kit && <KitQuestionsModal
-      visible={showKitQuestions}
-      baseModel={kit.baseModel}
-      model={kitConfirmed?.model ?? kit.model}
-      reviewAnswers={kitConfirmed?.reviewAnswers ?? kit.reviewAnswers}
-      siteAnswers={kitConfirmed?.siteAnswers ?? {}}
-      onConfirm={(confirmed) => { setKitConfirmed(confirmed); setShowKitQuestions(false); }}
-      onDismiss={kitConfirmed ? () => setShowKitQuestions(false) : undefined}
-    />}
   </>;
 }
 
@@ -765,21 +554,6 @@ const s = StyleSheet.create({
   detailValue: { flex: 1, color: G.ink, fontFamily: fonts.medium, fontSize: 15, lineHeight: 21 },
   editButton: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 18, minHeight: 48, borderWidth: 1, borderColor: G.line, borderRadius: 14 },
   editText: { color: G.accent, fontFamily: fonts.semibold, fontSize: 15 },
-  checks: { flexDirection: "row", gap: 8, marginTop: 18 },
-  check: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12 },
-  checkOk: { backgroundColor: G.selected },
-  checkWarn: { backgroundColor: G.amberBg },
-  checkLink: { borderWidth: 1, borderColor: G.line, justifyContent: "space-between" },
-  checkText: { flexShrink: 1, color: G.ink, fontFamily: fonts.medium, fontSize: 13 },
-  linkText: { color: G.accent, fontFamily: fonts.semibold, fontSize: 14 },
-  notesRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 14 },
-  pointsRow: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 14, padding: 14, borderRadius: 12, backgroundColor: G.amberBg, borderWidth: 1, borderColor: G.amberLine },
-  pointsTitle: { color: G.amberInk, fontFamily: fonts.semibold, fontSize: 14 },
-  pointsSub: { color: G.amberText, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17, marginTop: 2 },
-  blockRow: { backgroundColor: G.redBg, borderColor: G.redBg },
-  blockTitle: { color: G.redInk, fontFamily: fonts.semibold, fontSize: 14 },
-  blockSub: { color: G.redInk, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17, marginTop: 2 },
-  notesText: { color: G.ink, fontFamily: fonts.medium, fontSize: 14 },
   savedCard: { marginTop: 28, borderWidth: 1, borderColor: G.line, borderRadius: 14, paddingHorizontal: 16 },
   savedRow: { flexDirection: "row", gap: 12, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: G.softLine },
   savedValue: { flex: 1, color: G.ink, fontFamily: fonts.semibold, fontSize: 14, textAlign: "right" },

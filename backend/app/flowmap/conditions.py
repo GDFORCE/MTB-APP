@@ -66,6 +66,8 @@ class ConditionMixin:
     # ----- values -----
 
     def _c_compare(self, c, entry, at):
+        if c.get("which") in ("any", "all"):
+            return self._compare_entries(c, at)
         source = self._source_entry(c, entry, at)
         if is_unknown(source):
             return source
@@ -269,6 +271,29 @@ class ConditionMixin:
         if at is not None:
             items = [(t, e) for t, e in items if T.compare(t, at, self.cal) <= 0]
         return items
+
+    def _compare_entries(self, c: dict, at) -> bool | Unknown:
+        """COMPARE with which "any" / "all": an input recorded more than once (one FFR per lesion, one value per
+        visit) is read entry by entry up to `at`, instead of only its latest entry."""
+        input_id, field_name = c.get("input"), c.get("field", "value")
+        if input_id is None:
+            return unknown("which input the condition reads")
+        items = self._upto(input_id, at)
+        if not items:
+            return unknown(f"{input_id} not recorded yet")
+        results = []
+        for _, e in items:
+            value = e.fields.get(field_name)
+            results.append(unknown(f"{input_id}.{field_name}") if value is None
+                           else OPS[c.get("op", "==")](value, c.get("value")))
+        maybe = [r for r in results if is_unknown(r)]
+        if c["which"] == "any":
+            if any(r is True for r in results):
+                return True
+            return merge_unknown(*maybe) if maybe else False
+        if any(r is False for r in results):
+            return False
+        return merge_unknown(*maybe) if maybe else True
 
     def _source_entry(self, c: dict, entry, at):
         input_id = c.get("input")

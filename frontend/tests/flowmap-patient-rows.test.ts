@@ -48,3 +48,27 @@ test("staff work and undated items are never shown to the participant, and an er
   assert.deepEqual(rows, []);
   assert.deepEqual(flowmapVisitRows({ patient: { trial_id: "T1" }, schedule: { error: "x", occurrences: [occ({})] } }), []);
 });
+
+test("visits of another arm or regimen are not shown to the participant as cancelled appointments", () => {
+  const rows = flowmapVisitRows({
+    patient: { trial_id: "T1" }, graph: GRAPH,
+    schedule: { occurrences: [
+      occ({ key: "dose#c1" }),
+      occ({ key: "r7_dose#c1", step: "r7_dose", name: "Regimen 7 dose", status: "not_applicable" }),
+      occ({ key: "late#1", step: "late", name: "Optional visit", kind: "VISIT", status: "inactive" }),
+      occ({ key: "dose#c2", target: "2026-01-26", status: "cancelled" }),
+    ] },
+  });
+  assert.deepEqual(rows.map((r) => [r.id, r.status]), [["dose#c1", "scheduled"], ["dose#c2", "cancelled"]]);
+});
+
+test("a participant's visit lists what will be done there, from the protocol's schedule table", () => {
+  const graph: Graph = { ...GRAPH, nodes: [...GRAPH.nodes, { id: "steps.dose", type: "step", kind: "DOSE", label: "Drug A",
+    activities: [{ name: "Blood test (CBC)" }, { name: "Physical Examination", note: "only if not done within 30 days" }],
+    requirements: [{ text: "Notify the sponsor of any SAE." }] }] };
+  const rows = flowmapVisitRows({ patient: { trial_id: "T1" }, graph, schedule: { occurrences: [occ({ key: "dose#c1" })] } });
+  assert.deepEqual(rows[0].procedures, [
+    { label: "Blood test (CBC)" },
+    { label: "Physical Examination", description: "only if not done within 30 days" },
+  ]); // staff rules are not shown to the participant
+});

@@ -133,6 +133,24 @@ def _garbled_share(text: str) -> float:
     return bad / len(shown)
 
 
+#: Share of a page's characters on lines whose characters are shifted by a font with no text mapping (each character
+#: offset by a fixed number: "Selinexor" reads "6HOLQH[RU", a space reads "\x03", digits read as control characters).
+SHIFTED_SHARE = 0.05
+
+
+def _shifted_share(text: str) -> float:
+    """NCT02088541 pages 11, 55 and 124 (part of the schedule table) were passed as readable text this way."""
+    shown = sum(1 for ch in text if not ch.isspace())
+    if not shown:
+        return 0.0
+    shifted = 0
+    for line in text.splitlines():
+        controls = sum(1 for ch in line if ord(ch) < 32 and ch not in "\t\r\n\x0b\x0c")
+        if controls >= 3:
+            shifted += sum(1 for ch in line if not ch.isspace())
+    return shifted / shown
+
+
 def _new_words(text: str | None, known: Counter) -> int:
     return sum((words(text) - known).values())
 
@@ -268,11 +286,18 @@ def _page_record(page: Any, number: int, views: dict[str, dict[int, dict[str, An
             record["textSource"] = None if not _visible(text) else "pdf_text_layer"
             if not _visible(text):
                 _problem(record, "note", "Blank page.")
-    elif _garbled_share(text) >= GARBLED_SHARE:
+    elif _garbled_share(text) >= GARBLED_SHARE or _shifted_share(text) >= SHIFTED_SHARE:
         if _new_words(reply_text, known) >= MIN_NEW_WORDS:
             record["ocrText"] = reply_text
             _problem(record, "warning", "Much of this page's PDF text uses an unreadable font encoding. LlamaParse's "
                                         "reading of the page was added and may contain reading errors.")
+        elif _shifted_share(text) >= SHIFTED_SHARE:
+            # Scrambled letters look like text, so the model would read and quote nonsense: unreadable, not a warning.
+            record["status"] = "error"
+            needs_image = True
+            _problem(record, "error", "This page's PDF text is scrambled by a font with no text mapping (letters "
+                                      "shifted, e.g. '6HOLQH[RU' for 'Selinexor'); it cannot be used"
+                                      + ("" if views else " and no LlamaParse reply was used") + ".")
         else:
             _problem(record, "warning", "Much of this page's PDF text uses an unreadable font encoding"
                                         + ("" if views else " and no LlamaParse reply was used") + ".")

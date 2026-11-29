@@ -24,6 +24,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Mapping
 
+from app.kit.offline import offline_folder
+
 PRICES = Path(__file__).resolve().parents[1] / "protocol_v3" / "conditions" / "prices.json"
 DEFAULT_MODEL = "gpt-6-sol"
 
@@ -45,15 +47,12 @@ def _check(cid: str, ok: bool, blocking: bool, detail: str) -> dict[str, Any]:
     return {"id": cid, "ok": bool(ok), "blocking": bool(blocking) and not ok, "detail": detail}
 
 
-def readiness(env: Mapping[str, str] | None = None, *, for_upload: bool = True) -> list[dict[str, Any]]:
+def readiness(env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
     """Every check, in the order a person would fix them. Secrets are never echoed, only whether they are set."""
     env = os.environ if env is None else env
     out: list[dict[str, Any]] = []
-    if for_upload:
-        on = (env.get("FLOWMAP_UPLOAD") or "").strip() == "1"
-        out.append(_check("upload_switch", on, True, "FLOWMAP_UPLOAD=1: Add Trial's upload draws a flow map" if on else
-                          "FLOWMAP_UPLOAD is not 1, so Add Trial's upload builds a kit model. Set FLOWMAP_UPLOAD=1 in "
-                          "backend/.env and restart the server."))
+    if offline_folder(env) is not None:
+        out.append(_check("offline_mode", False, True, "Turn off Kit offline mode for live flow-map analysis."))
     key = (env.get("OPENAI_API_KEY") or "").strip()
     out.append(_check("ai_key", bool(key), True, "OPENAI_API_KEY is set" if key else
                       "OPENAI_API_KEY is not set: the condition list and the map are drawn by the model."))
@@ -136,7 +135,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pdf", type=Path, help="also dry-run the pipeline on this PDF (no paid call)")
     parser.add_argument("--out", type=Path, help="where the dry run writes (required with --pdf; not the work folder)")
     parser.add_argument("--seed", type=Path, help="copy this step-1 folder's saved replies into the work folder")
-    parser.add_argument("--cli", action="store_true", help="checks for a command-line run (no upload switch)")
     from_shell = argv is None
     args = parser.parse_args(argv)
     if from_shell:  # the server's settings, as the server reads them (a shell variable wins)
@@ -153,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         print(f"Seeded {target}. Upload the same PDF in Add Trial to resume from its saved replies.")
         return 0
-    checks = readiness(for_upload=not args.cli)
+    checks = readiness()
     for c in checks:
         mark = "OK  " if c["ok"] else ("STOP" if c["blocking"] else "WARN")
         print(f"[{mark}] {c['id']}: {c['detail']}")

@@ -3,12 +3,14 @@
 // - the rules that change the schedule are listed with an event diamond, their condition in plain words;
 // - the checker's result is a banner on top; the reviewer questions are in the Questions tab.
 // Every lane, step and rule shows its page quote.
-import React from "react";
-import { StyleSheet, Text, View } from "react-native";
+import React, { useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { fonts } from "@/src/theme/tokens";
 import { FOCUS as G } from "../kit/focus";
 import { Banner, s, SectionHead } from "./FlowmapForms";
+import { FlowSheet } from "../kit/FlowScreen";
 import { Tags } from "./FlowTimeline";
+import { VisitWorkList } from "./FlowmapSchedule";
 import type { Graph, GraphEdge, GraphNode, Problem } from "./types";
 
 const KIND_WORD: Record<string, string> = {
@@ -25,11 +27,12 @@ function Quote({ source }: { source?: { page?: number; quote?: string } }) {
   return <Text style={s.quote}>p. {source.page}: “{source.quote}”</Text>;
 }
 
-function RailRow({ dot, last, title, detail, source, tags }: {
+function RailRow({ dot, last, title, detail, source, tags, onPress, testID }: {
   dot: "todo" | "decision" | "event"; last: boolean; title: string; detail?: string; source?: GraphNode["source"];
-  tags: { text: string; tone: "green" | "grey" | "violet" | "amber" | "red" }[];
+  tags: { text: string; tone: "green" | "grey" | "violet" | "amber" | "red" }[]; onPress?: () => void; testID?: string;
 }) {
-  return <View style={rv.row}>
+  return <Pressable disabled={!onPress} onPress={onPress} accessibilityRole={onPress ? "button" : undefined} testID={testID}
+    style={rv.row}>
     <View style={rv.railCol}><View style={DOT[dot]} />{!last && <View style={rv.rail} />}</View>
     <View style={rv.content}>
       <Text style={rv.name}>{title}</Text>
@@ -37,10 +40,13 @@ function RailRow({ dot, last, title, detail, source, tags }: {
       <Quote source={source} />
       <Tags tags={tags} />
     </View>
-  </View>;
+  </Pressable>;
 }
 
 export function FlowchartView({ graph, problems }: { graph: Graph; problems: Problem[] }) {
+  // Tapping a visit that has a list of what to do (from the schedule table) opens it.
+  const [open, setOpen] = useState<GraphNode | null>(null);
+  const hasWork = (n: GraphNode) => !!(n.activities?.length || n.requirements?.length);
   const label = (id: string | null) => graph.nodes.find((n) => n.id === id)?.label ?? id ?? "?";
   const lanes = graph.nodes.filter((n) => n.type === "lane");
   const loose = graph.nodes.filter((n) => n.type === "step" && !n.lane);
@@ -49,7 +55,8 @@ export function FlowchartView({ graph, problems }: { graph: Graph; problems: Pro
   const order = graph.edges.filter((e) => e.kind === "NEXT" && e.to);
   const stepRow = (n: GraphNode, i: number, all: GraphNode[]) => <RailRow key={n.id} last={i === all.length - 1}
     dot={n.kind === "DECISION" || n.kind === "CHECK" ? "decision" : "todo"} title={n.label} detail={n.detail} source={n.source}
-    tags={[{ text: word(n.kind), tone: "grey" }, ...(n.fromPiece ? [{ text: n.fromPiece, tone: "violet" as const }] : [])]} />;
+    tags={[{ text: word(n.kind), tone: "grey" }, ...(n.fromPiece ? [{ text: n.fromPiece, tone: "violet" as const }] : [])]}
+    onPress={hasWork(n) ? () => setOpen(n) : undefined} testID={`flowchart-${n.id}`} />;
   const ruleRow = (e: GraphEdge, i: number, all: GraphEdge[]) => <RailRow key={e.id ?? `${e.from}-${e.to}-${i}`} last={i === all.length - 1}
     dot="event" title={`${label(e.from)} → ${label(e.to)}`} detail={e.label ? e.label.charAt(0).toUpperCase() + e.label.slice(1) : undefined}
     source={e.source} tags={[{ text: word(e.kind), tone: "amber" }, ...(e.studyWide ? [{ text: "Every participant", tone: "violet" as const }] : [])]} />;
@@ -89,6 +96,9 @@ export function FlowchartView({ graph, problems }: { graph: Graph; problems: Pro
       <SectionHead title="What starts what" />
       <View style={{ marginTop: 10 }}>{order.map(ruleRow)}</View>
     </View>}
+    <FlowSheet visible={!!open} title={open?.label ?? ""} onClose={() => setOpen(null)}>
+      {open && <VisitWorkList work={{ activities: open.activities ?? [], requirements: open.requirements ?? [] }} />}
+    </FlowSheet>
   </View>;
 }
 

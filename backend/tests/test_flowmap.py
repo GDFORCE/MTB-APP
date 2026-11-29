@@ -313,3 +313,159 @@ def test_the_same_inputs_always_give_the_same_schedule():
     record = cycles_record(RECOVERED)
     first = follow(m, copy.deepcopy(record), "2026-02-25")
     assert follow(m, copy.deepcopy(record), "2026-02-25") == first
+
+
+# ----- cycles until an event, and conditions on inputs recorded more than once (2026-11-28 offline-run debug) -----
+
+SRC = {"page": 1, "quote": "Treatment continues in 21-day cycles until disease progression."}
+
+
+def _input(iid, **more):
+    return {"id": iid, "kind": "INPUT-EVENT", "name": iid, "dates": ["effective"], "recordedBy": ["crc"],
+            "source": SRC, **more}
+
+
+def until_map(**repeat):
+    return {
+        "protocol": {"id": "T-UNTIL", "title": "until progression", "version": "1"},
+        "inputs": [_input("c1d1"), _input("progression"),
+                   _input("ffr", repeatable=True, fields={"value": {"valueType": "number"}})],
+        "lanes": [
+            {"id": "treatment", "kind": "CYCLE", "name": "Treatment", "source": SRC, "startStep": "dose",
+             "start": {"kind": "ANCHOR-EVENT", "input": "c1d1"}, "showAhead": 3,
+             "repeat": {"every": {"kind": "OFFSET-DAYS", "days": 21}, "basis": "previous_actual", **repeat}},
+            {"id": "safety", "kind": "PERIOD", "name": "Safety", "source": SRC,
+             "start": {"kind": "ANCHOR-LANE-END", "lane": "treatment"}},
+        ],
+        "steps": [
+            {"id": "dose", "kind": "VISIT", "name": "Dose", "lane": "treatment", "source": SRC,
+             "timing": {"anchor": {"kind": "ANCHOR-LANE-START", "lane": "treatment"}}},
+            {"id": "safety_visit", "kind": "VISIT", "name": "Safety visit", "lane": "safety", "source": SRC,
+             "timing": {"anchor": {"kind": "ANCHOR-LANE-START", "lane": "safety"},
+                        "offset": {"kind": "OFFSET-DAYS", "days": 30}}},
+        ],
+        "arrows": [], "questions": [],
+    }
+
+
+def _entry(iid, day, eid=None, **fields):
+    return {"id": eid or iid, "input": iid, "dates": {"effective": day}, "fields": fields}
+
+
+FOUR_GIVEN = [{"key": f"dose#c{k}", "status": "done", "date": d}
+              for k, d in enumerate(["2026-01-05", "2026-01-26", "2026-02-16", "2026-03-09"], 1)]
+
+
+def test_cycles_until_progression_are_a_stated_end_not_a_blocker():
+    assert not [p for p in check_map(until_map(until={"input": "progression"})) if p.blocking]
+    # No count, no until, no question: still blocked (nothing is assumed).
+    assert "repeat_without_end" in {p.code for p in check_map(until_map()) if p.blocking}
+
+
+def test_open_ended_cycles_keep_going_after_show_ahead_cycles_were_given():
+    # C1 5 Jan, then +21 from each given date: 26 Jan, 16 Feb, 9 Mar (all given). showAhead 3 counts cycles still to
+    # come: 30 Mar, 20 Apr, 11 May. Before the fix the lane stopped at C3 whatever had been given.
+    result = follow(until_map(until={"input": "progression"}),
+                    {"entries": [_entry("c1d1", "2026-01-05")], "steps": FOUR_GIVEN}, "2026-03-20")
+    occ = by_key(result)
+    assert [occ[f"dose#c{k}"]["target"] for k in range(5, 8)] == ["2026-03-30", "2026-04-20", "2026-05-11"]
+    assert "dose#c8" not in occ
+
+
+def test_no_cycle_starts_after_progression_and_follow_up_counts_from_it():
+    # Progression 1 Apr: C5 (30 Mar) is before it and stays; C6 (20 Apr) never starts. The treatment lane ends on
+    # 1 Apr, so the safety visit is 1 Apr + 30 = 1 May.
+    record = {"entries": [_entry("c1d1", "2026-01-05"), _entry("progression", "2026-04-01")], "steps": FOUR_GIVEN}
+    occ = by_key(follow(until_map(until={"input": "progression"}), record, "2026-04-02"))
+    assert "dose#c5" in occ and "dose#c6" not in occ
+    assert occ["safety_visit#1"]["target"] == "2026-05-01"
+    # Before progression is recorded, the follow-up waits for it instead of guessing.
+    early = by_key(follow(until_map(until={"input": "progression"}),
+                          {"entries": [_entry("c1d1", "2026-01-05")], "steps": FOUR_GIVEN}, "2026-03-20"))
+    assert early["safety_visit#1"]["target"] is None
+
+
+def _lesion_map(which=None):
+    m = until_map(until={"input": "progression"})
+    cond = {"kind": "COMPARE", "input": "ffr", "field": "value", "op": "<=", "value": 0.8}
+    if which:
+        cond["which"] = which
+    m["lanes"].append({"id": "pci", "kind": "PERIOD", "name": "Non-culprit PCI", "source": SRC,
+                       "start": {"kind": "ANCHOR-EVENT", "input": "c1d1"}, "appliesTo": cond})
+    m["steps"].append({"id": "pci_visit", "kind": "VISIT", "name": "PCI", "lane": "pci", "source": SRC,
+                       "timing": {"anchor": {"kind": "ANCHOR-LANE-START", "lane": "pci"}}})
+    return m
+
+
+def test_a_condition_on_a_repeated_input_says_which_entries_it_reads():
+    lesions = {"entries": [_entry("c1d1", "2026-01-05"), _entry("ffr", "2026-01-05", "l1", value=0.75),
+                           _entry("ffr", "2026-01-05", "l2", value=0.85)]}
+    status = lambda which: by_key(follow(_lesion_map(which), lesions, "2026-01-05"))["pci_visit#1"]["status"]
+    assert status("any") != "not_applicable"  # one qualifying lesion is enough
+    assert status("all") == "not_applicable"
+    # Unsaid, it reads the latest lesion only, and the checker says so.
+    assert status(None) == "not_applicable"
+    assert ("latest_entry_only", "lanes.pci") in {(p.code, p.where) for p in check_map(_lesion_map())}
+    assert "latest_entry_only" not in {p.code for p in check_map(_lesion_map("any"))}
+
+
+# ----- guards that turn a silently wrong schedule into a visible problem (2026-11-28 detailed debug) -----
+
+def _calls_after_visit(stop_calls_too=False):
+    """F10 at day 30 of the safety lane; survival calls 6 months after the F10 that took place. Progression stops
+    F10 (ChemoID's shape)."""
+    m = until_map(until={"input": "progression"})
+    m["lanes"].append({"id": "survival", "kind": "PERIOD", "name": "Survival", "source": SRC,
+                       "start": {"kind": "ANCHOR-ACTUAL", "step": "safety_visit"}})
+    m["steps"].append({"id": "call", "kind": "CONTACT", "name": "Survival call", "lane": "survival", "source": SRC,
+                       "timing": {"anchor": {"kind": "ANCHOR-LANE-START", "lane": "survival"},
+                                  "offset": {"kind": "OFFSET-MONTHS", "months": 6}}})
+    m["arrows"].append({"id": "prog_stops_visit", "kind": "STOP", "from": {"input": "progression"},
+                        "to": {"step": "safety_visit"}, "source": SRC})
+    if stop_calls_too:
+        m["arrows"].append({"id": "prog_stops_calls", "kind": "STOP", "from": {"input": "progression"},
+                            "to": {"lane": "survival"}, "source": SRC})
+    return m
+
+
+def test_a_stop_that_removes_what_others_count_from_is_reported_and_asked_about():
+    assert ("anchor_can_be_stopped", "lanes.survival") in {(p.code, p.where) for p in check_map(_calls_after_visit())}
+    assert "anchor_can_be_stopped" not in {p.code for p in check_map(_calls_after_visit(stop_calls_too=True))}
+    record = {"entries": [_entry("c1d1", "2026-01-05"), _entry("progression", "2026-04-01")], "steps": FOUR_GIVEN}
+    result = follow(_calls_after_visit(), record, "2026-04-02")
+    call = by_key(result)["call#1"]
+    assert call["status"] == "waiting" and call["target"] is None
+    # Not a silent wait: the study team is asked, in words.
+    assert [c["reason"] for c in result["clarifications"]] == ["anchor_did_not_happen"]
+    assert "safety_visit, which did not take place" in result["clarifications"][0]["question"]
+
+
+def test_a_visit_dated_before_the_event_it_counts_from_is_reported():
+    m = until_map(until={"input": "progression"})
+    m["steps"].append({"id": "pre_labs", "kind": "PROCEDURE", "name": "Labs", "lane": "treatment", "source": SRC,
+                       "timing": {"anchor": {"kind": "ANCHOR-EVENT", "input": "c1d1"},
+                                  "offset": {"kind": "OFFSET-DAYS", "days": -1},
+                                  "window": {"kind": "WINDOW", "before": {"days": 27}, "after": {"days": 0}}}})
+    assert ("before_its_anchor", "steps.pre_labs") in {(p.code, p.where) for p in check_map(m)}
+
+
+def test_a_number_its_quote_does_not_show_is_reported():
+    def problems(quote, timing):
+        m = until_map(until={"input": "progression"})
+        m["steps"].append({"id": "v", "kind": "VISIT", "name": "V", "lane": "treatment",
+                           "source": {"page": 1, "quote": quote}, "timing": {"anchor": {"kind": "ANCHOR-EVENT",
+                                                                                        "input": "c1d1"}, **timing}})
+        return [p.message for p in check_map(m) if p.code == "value_not_in_quote" and p.where == "steps.v"]
+
+    week8 = {"offset": {"kind": "OFFSET-DAYS", "days": 56}, "window": {"before": {"days": 7}, "after": {"days": 7}}}
+    assert problems("imaging every 8 weeks (+/- 7 days)", week8) == []
+    assert problems("Days 1 to 5 of each cycle", {"offset": {"kind": "OFFSET-DAYS", "days": 2}}) == []
+    assert problems("at 12-16 weeks after completion", {"offset": {"kind": "OFFSET-DAYS", "days": 84},
+                                                        "window": {"before": {"days": 0}, "after": {"days": 28}}}) == []
+    assert problems("followed annually", {"offset": {"kind": "OFFSET-MONTHS", "months": 12}}) == []
+    # A table title or a sentence that stops before the number does not support it.
+    assert problems("Table 9-2: Required Post Operative Follow-Up Schedule", {"offset": {"kind": "OFFSET-DAYS",
+                                                                                         "days": 730}})
+    fractions = {"repeat": {"kind": "REPEAT-EVERY", "every": {"kind": "OFFSET-DAYS", "days": 1}, "count": 30}}
+    assert problems("treatment 5 days per week, in once daily fractions", fractions)
+    assert problems("The total dose will be 60 Gy in 30 fractions.", fractions) == []

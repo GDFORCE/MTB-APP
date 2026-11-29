@@ -280,3 +280,16 @@ def test_the_command_builds_and_checks_pages_without_model_calls(tmp_path, capsy
     (out / "llamaparse.json").write_text(json.dumps(cached), encoding="utf-8")
     assert main([str(source), "--out", str(out), "--pages-only"]) == 2
     assert "different PDF" in capsys.readouterr().out
+
+
+def test_text_scrambled_by_a_font_with_no_mapping_is_detected():
+    from app.protocol_v3.parse import SHIFTED_SHARE, _shifted_share
+
+    def shift(s):  # how NCT02088541's font reads: every character 29 code points lower ("Selinexor" -> "6HOLQH[RU")
+        return "".join(chr(ord(c) - 29) for c in s)
+
+    plain = "Visit 3 (Day 15 +/- 2 days): physical examination, vital signs and CBC.\nCycle 2 Day 1."
+    assert _shifted_share(plain) == 0.0
+    assert shift("Selinexor") == "6HOLQH[RU"
+    scrambled = plain + "\n" + shift("Screening Cycle 1 Day 1 Cycle 1 Day 8 Final Visit (within 30 days)")
+    assert _shifted_share(scrambled) >= SHIFTED_SHARE

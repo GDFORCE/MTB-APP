@@ -2,7 +2,7 @@
 // rows in date order, grouped into sections, each with a dot, a day/month, a name, one line of detail and tags.
 // Nothing here works out a date: every date comes from the backend follower. This file only words and orders them.
 import type { PDot, PTone } from "../kit/patientSections";
-import type { FollowResult, Graph, Occurrence } from "./types";
+import type { FollowResult, Graph, Occurrence, StepRequirement, VisitActivity } from "./types";
 
 export type FlowTag = { text: string; tone: PTone };
 export type FlowHold = FollowResult["holds"][number];
@@ -48,6 +48,13 @@ export function namesOf(graph?: Graph | null): Names {
     if (/^[A-Za-z]\w*$/.test(id) && (n.type === "input" || n.type === "ask" || /[_\d]/.test(id))) words.push(id);
   }
   return { label, words: words.sort((a, b) => b.length - a.length) };
+}
+
+/** What is done at a step's visit (from the protocol's schedule table) and the protocol rules the map links to it,
+ * for the sheet a tap opens. Empty when the map has none for this step. */
+export function visitWork(graph: Graph | null | undefined, step: string): { activities: VisitActivity[]; requirements: StepRequirement[] } {
+  const node = graph?.nodes.find((n) => n.id === `steps.${step}`);
+  return { activities: node?.activities ?? [], requirements: node?.requirements ?? [] };
 }
 
 /** The follower's sentences with ids replaced by their names and ISO dates by short dates. */
@@ -151,11 +158,14 @@ function holdRow(h: FlowHold, graph: Graph | null | undefined, names: Names): Dr
 /** The schedule as timeline sections, banners and a heading, in kit's words and order. */
 export function flowTimeline(result: FollowResult, graph?: Graph | null): FlowTimelineData {
   const names = namesOf(graph);
+  // A branch that does not apply to this participant (another arm, another regimen) is left out: listing it as
+  // "Not applicable" under every date buried the participant's own visits (ChemoID: 12 other regimens).
+  const shown = result.occurrences.filter((o) => o.status !== "not_applicable");
   const counts = new Map<string, number>();
-  for (const o of result.occurrences) counts.set(o.step, (counts.get(o.step) ?? 0) + 1);
+  for (const o of shown) counts.set(o.step, (counts.get(o.step) ?? 0) + 1);
   const lastDose = new Map<string, string>();
   const drafts: Draft[] = [];
-  for (const o of result.occurrences) {
+  for (const o of shown) {
     drafts.push(occurrenceRow(o, names, counts.get(o.step) ?? 1, lastDose.get(o.step)));
     if (o.dose && !GONE.has(o.status)) lastDose.set(o.step, o.dose);
   }

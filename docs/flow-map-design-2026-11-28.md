@@ -34,7 +34,7 @@ Background:
 | **A. Flow map in the system** | See below | **Complete** |
 | **B. Required inputs and the frontend** | Screens generated from `required_inputs`; see section 9 | **Built as a dev preview**: a stateless API, off by default, and a dev screen. Storing records for real trials is stage D |
 | **C. Run the whole pipeline once** | PDF → pages → condition list → the AI draws the map → checks and corrections → the follower on test participants → report | **Built and tested with a scripted model** (section 10). The live run needs the finished NCT01852942 condition list (about $0.25), OpenAI credit and your approval. The `--plan` estimate for NCT01852942 is 40 calls, about $3.96 |
-| **D. Integrate** | API routes with storage, new trials behind a switch; kit trials unchanged | **Steps 1–2 built** behind `FLOWMAP_UPLOAD=1` (sections 14–15). Reminders and moving patients between versions are not |
+| **D. Integrate** | API routes with storage for new trials and continued support for saved Kit schedules | **Steps 1–2 built** (sections 14–15). Reminders and moving patients between versions are not |
 
 **Stage A contains:**
 - every keyword;
@@ -495,8 +495,8 @@ old dose level (test `test_a_delayed_cycle_that_was_given_keeps_its_delayed_plan
 
 ## 14. Stage D, step 1: Add Trial's upload uses the flow map (28 November 2026, owner asked)
 
-The upload button in Add Trial runs the whole pipeline when the server sets `FLOWMAP_UPLOAD=1`. With it off (the
-default), Add Trial is kit exactly as before, so kit trials (S-103 among them) are untouched.
+Add Trial runs the flow-map pipeline for every protocol upload. Existing Kit trials, including S-103, use their
+saved Kit schedules.
 
 **The screens:**
 - **Analysing:** the four stages, then the details step as before.
@@ -507,7 +507,7 @@ default), Add Trial is kit exactly as before, so kit trials (S-103 among them) a
 - **Saved map:** `sponsor/flowmap-review.tsx`.
 
 **The server**, `backend/flowmap_trial_routes.py`:
-- **Routes:** `upload-mode`, `analyze`, `jobs/{id}`, `files/{sha}/answers`, `PUT`/`GET /trials/{id}/flowmap`.
+- **Routes:** `readiness`, `analyze`, `jobs/{id}`, `files/{sha}/answers`, `PUT`/`GET /trials/{id}/flowmap`.
 - **Pipeline:** it runs with `--live`, so the model is called, and LlamaParse too when `LLAMA_CLOUD_API_KEY` is set;
   without it, the PDF text alone, with a note.
 - **Work folder:** one per file SHA-256 (`FLOWMAP_WORK_DIR`, default `.tmp/flowmap-uploads`). It keeps the PDF and
@@ -572,12 +572,12 @@ These are new optional fields that only flow-map patients carry. No existing fie
   - jobs are written to `<work>/jobs/<id>.json`, so a server restart mid-run reads as "interrupted: upload the same
     file again" instead of an unknown job.
 - **`app/flowmap/preflight.py`** (`python -m app.flowmap.preflight`):
-  - the readiness checks: switch, AI key, model prices, LlamaParse, a lasting writable work folder, disk space, PDF
+  - the readiness checks: offline mode, AI key, model prices, LlamaParse, a lasting writable work folder, disk space, PDF
     reader, tokenizer. A secret is never echoed;
   - `--pdf --out`: a free dry run;
   - `--seed <step-1 folder>`: copies an earlier run's paid replies into the work folder.
   NCT01852942's 27 November replies have been seeded.
-- **`backend/start-backend-flowmap.cmd`:** the local backend with `FLOWMAP_UPLOAD=1`.
+- **`backend/start-backend-local.cmd`:** starts the local backend for Add Trial and patient scheduling.
 
 **The screens:**
 - **Add Patient** enrols on an approved flow map. It records what has already happened (optional) and the site

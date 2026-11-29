@@ -35,63 +35,16 @@ Start it (bound to all interfaces so the phone can reach it):
 uvicorn server:app --host 0.0.0.0 --port 8000
 ```
 
-### Verified Gemini protocol extraction
+### Flow Map protocol analysis
 
-With `PROTOCOL_EXTRACTION_PROVIDER=gemini`, schedule extraction runs as a
-bounded LangGraph evaluator/optimizer workflow. Gemini maps the document,
-collects traceable timing and visit/activity evidence, builds one schedule, and
-independently reconstructs a second confirmation schedule without seeing the
-builder output. Deterministic code expands and compares both schedules before
-an adjudicating audit. A repair pass fixes evidence-backed omissions or errors
-before both confirmation and audit run again. Configure the maximum number of
-repair passes in `backend/.env`:
+Add Trial uses Flow Map for protocol PDF uploads. Set `OPENAI_API_KEY` in
+`backend/.env`. Set `LLAMA_CLOUD_API_KEY` to read table layout and text in
+images. `python -m app.flowmap.preflight` checks the setup without making
+provider calls. Pressing **Analyse protocol** can incur provider charges.
 
-```dotenv
-PROTOCOL_EXTRACTION_PROVIDER=gemini
-GEMINI_API_KEY=your-key
-PROTOCOL_EXTRACTION_MAX_REFINEMENTS=2
-```
-
-The API returns `verification.status`, audit confidence, refinement count,
-remaining issues, and separate accuracy values for visit coverage, timing,
-windows, visit types, procedure mapping, and the overall schedule. Every
-applicable dimension must score at least 95%, all populated fields must link to
-high-confidence evidence, and the builder and confirmer must agree. Missing
-windows remain unknown instead of becoming a fabricated default. A schedule
-that reaches the limit with unresolved findings is marked `needs_review`;
-extraction remains a draft requiring human approval.
-
-The Add Trial PDF upload uses this same workflow to populate both screens. It
-returns trial metadata and stores the audited schedule for two
-hours under a user-scoped extraction ID. After the trial is created, the Visit
-Schedule screen consumes that prepared result without uploading the PDF or
-calling the AI again.
-
-### Local protocol extraction (no AI API key)
-
-For offline development on Windows, install Ollama, then download the small
-Qwen model:
-
-```powershell
-[Environment]::SetEnvironmentVariable('OLLAMA_MODELS', 'D:\ollama_models', 'User')
-ollama pull qwen3-vl:4b-instruct-q4_K_M
-```
-
-Restart Ollama after setting `OLLAMA_MODELS`, then use these values in
-`backend/.env`:
-
-```dotenv
-PROTOCOL_EXTRACTION_PROVIDER=ollama
-OLLAMA_HOST=http://localhost:11434
-OLLAMA_PROTOCOL_EXTRACTION_MODEL=qwen3-vl:4b-instruct-q4_K_M
-OLLAMA_PDF_BATCH_PAGES=2
-OLLAMA_EXTRACTION_CACHE_DIR=D:\OllamaExtractionCache
-```
-
-The local provider renders two pages at a time and checkpoints every batch, so
-scanned and 250-page documents work without separate OCR or loading the entire
-PDF into model memory. Retrying the same PDF resumes from its saved SHA-256
-checkpoint. Processing is sequential and can take hours on an 8 GB CPU-only PC.
+The app shows the flowchart and reviewer questions before you save a draft
+or approve the map. Existing Kit trials continue to use their saved schedules.
+[Flow Map walkthrough](docs/flow-map-real-run-runbook-2026-11-28.md)
 
 ## 3. Frontend (Expo)
 In a second terminal:

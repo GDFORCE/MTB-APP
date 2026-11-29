@@ -1,5 +1,4 @@
-// Add Trial with the flow map (backend/flowmap_trial_routes.py). Used only when the server says the upload uses the
-// flow map (FLOWMAP_UPLOAD=1); otherwise Add Trial uses kit's upload exactly as before.
+// Protocol upload and flow-map review (backend/flowmap_trial_routes.py).
 import { Platform } from "react-native";
 import { api } from "@/src/api/client";
 import type { KitStage } from "../kit/api";
@@ -20,11 +19,6 @@ export type SavedFlowmap = FlowmapAnalysis & {
 
 export class FlowmapAnalysisError extends Error {
   constructor(message: string, readonly code: string) { super(message); }
-}
-
-/** Whether Add Trial's upload builds a flow map (true) or a kit model (false). */
-export async function getUploadMode(): Promise<boolean> {
-  return !!(await api.get("/flowmap/upload-mode")).data?.flowmap;
 }
 
 export async function startFlowmapAnalysis(asset: any, expectedProtocolId: string): Promise<{ job_id: string; stages: KitStage[]; fileSha256: string }> {

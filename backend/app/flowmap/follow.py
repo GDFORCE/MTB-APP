@@ -30,6 +30,8 @@ MAX_OCCURRENCES = 500
 MAX_RANGE_DAYS = 400
 NOT_HAPPENING = {"cancelled", "not_applicable", "substituted", "blocked", "missed", "not_done", "inactive"}
 RECORDED = {"done", "missed", "not_done", "not_applicable"}
+DID_NOT_HAPPEN = {"cancelled", "substituted", "missed", "not_done"}
+GONE_NEED = "did not take place, so a date counted from it cannot be worked out"
 
 
 @dataclass
@@ -640,9 +642,13 @@ class Follower(ConditionMixin):
         return order.index(ref["lane"]), order
 
     def _step_time(self, ref: dict, actual: bool) -> tuple[Point | Unknown, bool]:
-        occs = [o for o in self.step_occurrences(ref["step"]) if o.status not in NOT_HAPPENING or o.actual is not None]
+        everything = self.step_occurrences(ref["step"])
+        occs = [o for o in everything if o.status not in NOT_HAPPENING or o.actual is not None]
         occs = [o for o in occs if not (o.status in ("missed", "not_done") and o.actual is None)]
         if not occs:
+            if any(o.status in DID_NOT_HAPPEN for o in everything):
+                # Stopped, replaced or missed: whatever counts from it would wait forever without saying why.
+                return unknown(f"{ref['step']} {GONE_NEED}"), False
             return unknown(f"no remaining {ref['step']}"), False
         which = ref.get("occurrence", "first")
         if which == "last":
@@ -694,6 +700,7 @@ class Follower(ConditionMixin):
         if is_unknown(start) and start_ref.get("kind") == "ANCHOR-ARROW":
             return [Run(lane["id"], 1, start, False, "inactive", needs=start.needs)]
         rep = lane.get("repeat")
+        until = self._until(rep) if rep else None
         holds = self._holds_for({"lane": lane["id"]})
         stops = self._stops_for({"lane": lane["id"]})
         runs: list[Run] = []
@@ -721,14 +728,23 @@ class Follower(ConditionMixin):
                         run.status = "cancelled"
                         run.because.append(self._because(effect.arrow, f"stopped on {T.iso(effect.at)}",
                                                          basis=effect.basis))
+            # repeat.until: no further cycle starts after the recorded end event (a cycle given anyway is kept).
+            if (until is not None and done is None and not is_unknown(run.start)
+                    and T.compare(run.start, until, self.cal) > 0):
+                break
             runs.append(run)
             if not rep or run.status == "cancelled" or is_unknown(run.start):
                 break
             count = rep.get("count")
             if isinstance(count, int) and k >= count:
                 break
-            if not isinstance(count, int) and k >= lane.get("showAhead", SHOW_AHEAD):
-                break
+            if not isinstance(count, int):
+                # Open-ended: show a few cycles AHEAD of what was given. Counting every cycle here capped the whole
+                # treatment at showAhead cycles, so cycle 6 never appeared once cycles 1-5 were done.
+                ahead = [r for r in runs if r.status in ("active", "waiting", "on_hold")
+                         and self._run_done(lane, r.k) is None]
+                if len(ahead) >= lane.get("showAhead", rep.get("showAhead", SHOW_AHEAD)):
+                    break
             if k >= MAX_OCCURRENCES:
                 break
             base = done if (done is not None and rep.get("basis", "previous_actual") == "previous_actual") else run.start
@@ -798,6 +814,13 @@ class Follower(ConditionMixin):
             if last and not is_unknown(last[-1].start):
                 point, proj = self.shift_span(last[-1].start, rep["every"])
                 natural = (point, last[-1].projected or self._run_done(lane, last[-1].k) is None or proj)
+        elif rep and rep.get("until"):
+            if "pending" in rep["until"]:
+                natural = (unknown(f"reviewer question {rep['until']['pending']}"), False)
+            else:
+                point = self._until(rep)
+                natural = (point, False) if point is not None else \
+                    (unknown(f"{rep['until']['input']} not recorded yet"), False)
         if runs and runs[0].status in ("inactive", "not_applicable"):
             return unknown(f"{lane_id} is {runs[0].status.replace('_', ' ')}"), False
         if stops:
@@ -1074,6 +1097,13 @@ class Follower(ConditionMixin):
         if is_unknown(occ.target):
             if occ.status == "upcoming":
                 occ.status, occ.needs = "waiting", tuple(occ.needs) + occ.target.needs
+            gone = [n for n in occ.target.needs if n.endswith(GONE_NEED)]
+            if gone and occ.status == "waiting":
+                anchor = gone[0][: -len(GONE_NEED) - 1]
+                name = step.get("name") or step["id"]
+                self.clarify(step["id"], f"{name} counts from {anchor}, which did not take place for this participant. "
+                             f"Does {name} still happen, and from which date?", "anchor_did_not_happen",
+                             step.get("source"))
         elif not done and occ.status in ("upcoming", "on_hold", "waiting"):
             self._effects(occ, step, stops, holds)
         elif done:

@@ -12,18 +12,16 @@ def by_id(checks):
     return {c["id"]: c for c in checks}
 
 
-def test_a_server_without_the_key_or_the_switch_is_not_ready_and_says_why(tmp_path):
+def test_a_server_without_the_key_is_not_ready_and_says_why(tmp_path):
     checks = by_id(preflight.readiness({"FLOWMAP_WORK_DIR": str(tmp_path / "work")}))
-    assert checks["upload_switch"]["blocking"] and checks["ai_key"]["blocking"]
+    assert checks["ai_key"]["blocking"]
     assert not checks["llamaparse"]["blocking"] and "PDF's own text only" in checks["llamaparse"]["detail"]
     assert checks["work_dir"]["ok"] and checks["pdf_reader"]["ok"]
     assert not preflight.ready(list(checks.values()))
-    # A command-line run does not need Add Trial's switch.
-    assert "upload_switch" not in by_id(preflight.readiness({"FLOWMAP_WORK_DIR": str(tmp_path)}, for_upload=False))
 
 
 def test_a_configured_server_is_ready_and_no_secret_is_echoed(tmp_path):
-    env = {"FLOWMAP_UPLOAD": "1", "OPENAI_API_KEY": "sk-secret-value", "LLAMA_CLOUD_API_KEY": "llx-secret",
+    env = {"OPENAI_API_KEY": "sk-secret-value", "LLAMA_CLOUD_API_KEY": "llx-secret",
            "KIT_EXTRACTION_MODEL": "'gpt-6-sol'", "FLOWMAP_WORK_DIR": str(tmp_path / "lasting")}
     checks = preflight.readiness(env)
     assert preflight.ready(checks)
@@ -33,7 +31,7 @@ def test_a_configured_server_is_ready_and_no_secret_is_echoed(tmp_path):
 
 def test_an_unpriced_model_and_a_temporary_work_folder_are_warnings(tmp_path, monkeypatch):
     monkeypatch.setattr(preflight.tempfile, "gettempdir", lambda: str(tmp_path))
-    env = {"FLOWMAP_UPLOAD": "1", "OPENAI_API_KEY": "k", "PROTOCOL_V3_MODEL": "some-other-model",
+    env = {"OPENAI_API_KEY": "k", "PROTOCOL_V3_MODEL": "some-other-model",
            "FLOWMAP_WORK_DIR": str(tmp_path / "work")}
     checks = by_id(preflight.readiness(env))
     assert not checks["model_prices"]["ok"] and not checks["model_prices"]["blocking"]

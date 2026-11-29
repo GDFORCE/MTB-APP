@@ -230,7 +230,9 @@ def graph(fmap: dict) -> dict:
                           "label": "must pass" if step.get("onFail", "block") == "block" else "warns"})
         nodes.append({"id": node_id, "type": "step", "kind": step.get("kind"), "label": step.get("name") or step["id"],
                       "lane": f"lanes.{step['lane']}" if step.get("lane") else None, "detail": detail,
-                      "fromPiece": step.get("fromPiece"), "source": src(step)})
+                      "fromPiece": step.get("fromPiece"), "source": src(step),
+                      # What to do at the visit (from the schedule table) and the protocol rules linked to it.
+                      "activities": step.get("activities") or [], "requirements": step.get("requirements") or []})
         anchor = (step.get("timing") or {}).get("anchor") or {}
         if anchor.get("occurrence") == "each":
             edges.append({"from": f"inputs.{anchor.get('input')}", "to": node_id, "kind": "ADD", "label": "each one"})

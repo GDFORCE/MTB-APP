@@ -23,7 +23,7 @@ from typing import Any
 from ..keywords import KEYWORDS
 from ..library import load_library
 
-VERSION = "fm-1"
+VERSION = "fm-3"  # fm-2: repeat.until on CYCLE lanes, COMPARE "which"; fm-3: steps name their schedule-table columns
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "cycles_toxicity.map.json"
 
 COMMON = """You draw one clinical-trial protocol as a FLOW MAP: lanes, steps (boxes), arrows and conditions, built ONLY
@@ -34,8 +34,12 @@ THE RULES
 1. Represent the protocol exactly. Every lane, step, input, arrow, ask, convention, formula and code tool carries
    "source": {"page": <PDF page number>, "quote": "<verbatim words from that page>"}. Quote; never paraphrase.
 2. Never guess. A value the protocol does not state is {"pending": "Q<n>"} with a reviewer question in "questions"
-   ({"id", "text"}). Typical cases: a visit window that is not stated, the end of an open-ended repeat, what happens
-   to doses missed during a hold, an undefined word such as "persistent".
+   ({"id", "text"}). Typical cases: a visit window that is not stated, the end of a repeat the protocol leaves
+   open, what happens to doses missed during a hold, an undefined word such as "persistent".
+   An end the protocol DOES state as an event ("until progression or unacceptable toxicity") is not a doubt: give
+   the repeat or CYCLE lane "until": {"input": <that event's input>} and keep its STOP arrows; never invent a count.
+   A COMPARE on an input recorded more than once (one value per lesion, per visit) says which entries it reads:
+   "which": "latest", "any" or "all".
 3. Counting rules come only from the protocol. Put them in "conventions", each {"value": ..., "source": ...}:
    monthLength ("calendar" or {"days": N} when the protocol defines a month in days), monthEnd, dayNumbering
    (day1 or day0), workingDays, holidays ("none", "site" or dates), timezone. Plain days never skip weekends;
@@ -137,6 +141,10 @@ def task_frame(sections: list[dict[str, Any]]) -> str:
     return ("TASK: FRAME\nFRAME base\nDraw the base map: conventions, anchors, recorded inputs, lanes and every "
             "scheduled step with its timing, window and repeats, from the schedule of assessments and the visit "
             "descriptions. Do not draw the conditional rules yet (later tasks do).\n"
+            "Every column of a schedule-of-assessments table is a visit: give the step that is that visit "
+            "\"table\": [{\"page\": <page>, \"column\": \"<the column's header text as printed>\"}] (one step may "
+            "name several columns; several steps may name one column, e.g. \"2 - 5 Year FU\"). What is done at each "
+            "visit is read from the table's marks by the program; do not list it yourself.\n"
             "SECTIONS OF THE PROTOCOL:\n" + _j(sections))
 
 

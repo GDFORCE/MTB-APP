@@ -9,8 +9,8 @@ import { FOCUS as G } from "../kit/focus";
 import { FlowButton, FlowSheet } from "../kit/FlowScreen";
 import { Banner, s } from "./FlowmapForms";
 import { FlowTimeline, Tags } from "./FlowTimeline";
-import { flowTimeline, namesOf, plain, short, windowLine, type FlowRow, type Names } from "./timeline";
-import type { FollowResult, Graph, Occurrence } from "./types";
+import { flowTimeline, namesOf, plain, short, visitWork, windowLine, type FlowRow, type Names } from "./timeline";
+import type { FollowResult, Graph, Occurrence, StepRequirement, VisitActivity } from "./types";
 
 function Line({ label, value }: { label: string; value?: string | null }) {
   if (!value) return null;
@@ -22,8 +22,34 @@ function Quote({ page, quote }: { page?: number | null; quote?: string | null })
   return <Text style={s.quote}>{page ? `p. ${page}` : ""}{page && quote ? ": " : ""}{quote ? `“${quote}”` : ""}</Text>;
 }
 
-function OccurrenceDetail({ row, o, names, onConfirm, onAsk }: {
-  row: FlowRow; o: Occurrence; names: Names; onConfirm: (id: string) => void; onAsk?: (o: Occurrence) => void;
+type Work = { activities: VisitActivity[]; requirements: StepRequirement[] };
+
+/** What to do at a visit, as the protocol's schedule table lists it (with its footnotes), and the protocol rules the
+ * map links to the visit. Shown when a visit is tapped; nothing when the map has none for it. */
+export function VisitWorkList({ work }: { work: Work }) {
+  if (!work.activities.length && !work.requirements.length) return null;
+  const pages = [...new Set(work.activities.map((a) => a.page).filter(Boolean))].join(", ");
+  return <View style={{ gap: 12 }} testID="visit-work">
+    {work.activities.length > 0 && <View style={{ gap: 6 }}>
+      <Text style={s.label}>What to do at this visit ({work.activities.length})</Text>
+      {work.activities.map((a, i) => <View key={`${a.name}-${i}`} style={st.item} testID="visit-activity">
+        <Text style={st.bullet}>•</Text>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text style={st.body}>{a.name}</Text>
+          {!!a.note && <Text style={s.meta}>{a.note}</Text>}
+        </View>
+      </View>)}
+      {!!pages && <Text style={s.quote}>From the protocol's schedule table, p. {pages}</Text>}
+    </View>}
+    {work.requirements.length > 0 && <View style={{ gap: 6 }}>
+      <Text style={s.label}>Protocol rules for this visit</Text>
+      {work.requirements.map((r, i) => <Text key={`${r.id ?? ""}-${i}`} style={st.body}>{r.text}</Text>)}
+    </View>}
+  </View>;
+}
+
+function OccurrenceDetail({ row, o, names, work, onConfirm, onAsk }: {
+  row: FlowRow; o: Occurrence; names: Names; work: Work; onConfirm: (id: string) => void; onAsk?: (o: Occurrence) => void;
 }) {
   return <View style={{ gap: 12 }}>
     <Tags tags={row.tags} />
@@ -36,6 +62,7 @@ function OccurrenceDetail({ row, o, names, onConfirm, onAsk }: {
       <Line label="Dose" value={o.dose} />
       <Line label="Booked" value={o.booked ? short(o.booked) : null} />
     </View>
+    <VisitWorkList work={work} />
     {o.projected && !o.actual && <Text style={s.meta}>Projected: counted from planned dates, so it moves when earlier
       items are recorded.</Text>}
     {!!o.needs?.length && <View style={{ gap: 4 }}>
@@ -96,7 +123,8 @@ export function ScheduleView({ result, graph, onConfirm, onAsk, onOpenQuestions 
         {c.reason ? `: ${c.reason}` : ""}</Text>)}
     </View>}
     <FlowSheet visible={!!open} title={open ? [open.name, open.meta.split(" · ")[0]].filter(Boolean).join(" · ") : ""} onClose={() => setOpen(null)}>
-      {open?.occurrence ? <OccurrenceDetail row={open} o={open.occurrence} names={names} onConfirm={onConfirm}
+      {open?.occurrence ? <OccurrenceDetail row={open} o={open.occurrence} names={names}
+          work={visitWork(graph, open.occurrence.step)} onConfirm={onConfirm}
           onAsk={onAsk ? (o) => { setOpen(null); onAsk(o); } : undefined} />
         : open?.hold ? <HoldDetail row={open} /> : null}
     </FlowSheet>
@@ -107,4 +135,6 @@ const st = StyleSheet.create({
   heading: { color: G.ink, fontFamily: fonts.semibold, fontSize: 24, lineHeight: 30, letterSpacing: -0.3, marginTop: 20 },
   sub: { color: G.muted, fontFamily: fonts.regular, fontSize: 15, lineHeight: 22, marginTop: 6 },
   body: { color: G.ink, fontFamily: fonts.regular, fontSize: 14, lineHeight: 20 },
+  item: { flexDirection: "row", gap: 8 },
+  bullet: { color: G.accent, fontFamily: fonts.semibold, fontSize: 14, lineHeight: 20 },
 });

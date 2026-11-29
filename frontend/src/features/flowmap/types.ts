@@ -48,9 +48,15 @@ export type FollowResult = {
   notes: string[];
 };
 
+/** Something done at a visit, read from the protocol's schedule table (row name, its footnote, page, column). */
+export type VisitActivity = { name: string; note?: string | null; page?: number | null; column?: string | null };
+/** A protocol requirement the map links to a step (from traceability). */
+export type StepRequirement = { id?: string | null; text: string };
+
 export type GraphNode = {
   id: string; type: "lane" | "step" | "input" | "ask"; kind?: string; label: string; detail?: string;
   lane?: string | null; scope?: string; fromPiece?: string; source?: { page?: number; quote?: string };
+  activities?: VisitActivity[]; requirements?: StepRequirement[];
 };
 export type GraphEdge = {
   id?: string; from: string; to: string | null; kind?: string; label?: string; studyWide?: boolean;

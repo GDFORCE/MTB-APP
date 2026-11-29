@@ -1,7 +1,7 @@
 @echo off
-REM Protocol upload WITHOUT any AI provider: the PDF is read for real, and the analysis comes from
+REM Existing Kit schedule analysis WITHOUT any AI provider: the document is read, and the analysis comes from
 REM the answers prepared for that exact file in app\kit\offline_answers (see app\kit\offline.py).
-REM A file with no prepared answer is refused with a clear message; nothing is guessed or sent out.
+REM Flow-map analysis is unavailable in this offline mode.
 cd /d "%~dp0"
 set TEMP=D:\mtb_tmp2
 set TMP=D:\mtb_tmp2
