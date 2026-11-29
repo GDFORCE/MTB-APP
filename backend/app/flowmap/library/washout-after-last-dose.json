@@ -1,0 +1,17 @@
+{
+  "id": "WASHOUT-AFTER-LAST-DOSE",
+  "version": 1,
+  "kind": "COMBINED",
+  "meaning": "A timing constraint: the step may not happen until a stated washout has passed since the last dose actually given of another step (for example, at least 14 days after the last Period 1 dose).",
+  "params": {
+    "doseStep": {"required": true, "type": "step id of the earlier dose"},
+    "washout": {"required": true, "type": "a span, e.g. {\"kind\": \"OFFSET-DAYS\", \"days\": 14}"}
+  },
+  "template": {
+    "kind": "MIN-GAP",
+    "after": {"kind": "ANCHOR-ACTUAL", "step": {"$param": "doseStep"}, "occurrence": "last"},
+    "atLeast": {"$param": "washout"}
+  },
+  "approvedBy": "developer (built-in library)",
+  "usedBy": []
+}
