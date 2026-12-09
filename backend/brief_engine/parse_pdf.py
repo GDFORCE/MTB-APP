@@ -31,9 +31,12 @@ def parse(pdf: Path, run_dir: Path) -> Path:
         return out
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    client = LlamaCloud()                              # reads LLAMA_CLOUD_API_KEY
+    # reads LLAMA_CLOUD_API_KEY. The SDK's default 60 s per request is too short to upload a large PDF (a 16 MB,
+    # 75-page protocol failed with "Client Closed Request"), and its 300 s wait too short for an agentic parse of one.
+    client = LlamaCloud(timeout=600, max_retries=2)
     file = client.files.create(file=pdf, purpose="parse")
     result = client.parsing.parse(
+        timeout=3600,
         file_id=file.id,
         tier=TIER,
         version=VERSION,
