@@ -26,7 +26,7 @@ import {
 } from "lucide-react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { api } from "@/src/api/client";
-import { fetchMyVisits } from "@/src/features/kit/patientVisits";
+import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Card, Eyebrow, Small } from "@/src/components/ui";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";

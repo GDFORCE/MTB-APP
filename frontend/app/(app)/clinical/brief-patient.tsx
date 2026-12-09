@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useAuth } from "@/src/auth/AuthContext";
 import { BriefPatientView, type BriefPatient } from "@/src/features/brief/BriefPatientView";
-import { errorText } from "@/src/features/program/api";
+import { errorText } from "@/src/features/brief/recordApi";
 import { getPatientBrief, savePatientBrief } from "@/src/features/brief/api";
 
 export default function BriefPatientScreen() {

@@ -7,9 +7,6 @@ import { api } from "@/src/api/client";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
-import { getKitModel, type SavedKitModel } from "@/src/features/kit/api";
-import { computeKitSchedule, todayIso, type KitParticipant } from "@/src/features/kit";
-import { kitStatus, nextVisit } from "@/src/features/kit/participant";
 
 const C = {
   bg: "#EDF1F6", surface: "#EDF1F6", card: "#FFFFFF", fg: "#0F1B2D", muted: "#556275", border: "#DDE3EA",
@@ -30,39 +27,16 @@ type PatientRow = {
   trial?: any;
   status: DerivedStatus;
   next_visit: NextVisit | null;
-  kit: boolean;
-  // Flow-map patients: their status and next visit come from the server's follower with the list itself.
-  flowmap: boolean;
-  // Schedule-program patients: worked out on the server by the trial's program, with the list itself.
-  program: boolean;
   // The server calculates schedules for protocol-brief patients.
   brief: boolean;
 };
-
-// Kit patients have no visit rows on the server: their status and next visit
-// are computed here from the trial's reviewed model, like their schedule screen.
-function kitRow(row: PatientRow, saved: SavedKitModel | undefined, participant: KitParticipant): PatientRow {
-  if (!saved) return row;
-  try {
-    const schedule = computeKitSchedule(saved.model, saved.site_answers || {}, participant);
-    const today = todayIso();
-    const next = nextVisit(schedule, today);
-    const seq = next ? schedule.rows.filter((r) => r.type === "visit").indexOf(next) + 1 : 0;
-    return {
-      ...row, status: kitStatus(schedule, today),
-      next_visit: next ? { id: next.key, name: `${next.code} · ${next.name}`, seq, scheduled_date: next.booked || next.date || "", status: "scheduled" } : null,
-    };
-  } catch {
-    return row;
-  }
-}
 
 const STATUS_META: Record<DerivedStatus, { label: string; bg: string; fg: string }> = {
   active: { label: "Active", bg: "rgba(11,128,116,0.12)", fg: C.accent },
   overdue: { label: "⚠ Overdue", bg: "rgba(194,48,48,0.12)", fg: C.destructive },
   completed: { label: "Completed", bg: "rgba(30,122,70,0.14)", fg: C.success },
   no_visits: { label: "No visits", bg: "rgba(85,98,117,0.10)", fg: C.muted },
-  // Flow-map patients whose participation ended (death, consent withdrawn, lost to follow-up, ...).
+  // Patients whose participation ended (death, consent withdrawn, lost to follow-up, ...).
   ended: { label: "Ended", bg: "rgba(85,98,117,0.10)", fg: C.muted },
 };
 
@@ -112,20 +86,9 @@ export default function PatientList() {
         trial: trialById[p.trial_id],
         status: (p.status as DerivedStatus) || "no_visits",
         next_visit: p.next_visit || null,
-        kit: !!p.kit,
-        flowmap: !!p.flowmap_schedule,
-        program: !!p.program_schedule,
         brief: !!p.brief_schedule,
       }));
-      // Each patient is scheduled with the model version they were enrolled on.
-      const modelKey = (p: any) => `${p.trial_id}:${p.kit_model_version ?? ""}`;
-      const kitKeys = [...new Map<string, any>((r.data || []).filter((p: any) => p.kit).map((p: any) => [modelKey(p), p])).values()];
-      const models = Object.fromEntries(await Promise.all(kitKeys.map(async (p: any) =>
-        [modelKey(p), await getKitModel(p.trial_id, p.kit_model_version ?? null).catch(() => undefined)] as const)));
-      setRows(mapped.map((row, i) => {
-        const raw = r.data[i];
-        return raw.kit ? kitRow(row, models[modelKey(raw)], raw.kit) : row;
-      }));
+      setRows(mapped);
     } catch {
       setError("Couldn't load patients. Tap Retry to try again.");
       setRows([]);
@@ -255,8 +218,7 @@ export default function PatientList() {
                   <Pressable
                     key={p.id}
                     testID={`patient-${p.id}`}
-                    onPress={() => router.push({ pathname: p.kit ? "/(app)/clinical/kit-patient" : p.flowmap ? "/(app)/clinical/flowmap-patient"
-                      : p.program ? "/(app)/clinical/program-patient" : p.brief ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: p.id } })}
+                    onPress={() => router.push({ pathname: p.brief ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: p.id } })}
                     style={s.subjectCard}
                   >
                     <View style={s.subjectTop}>

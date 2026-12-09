@@ -4,7 +4,7 @@ save -> enrolment -> a patient's record and dates -> summaries.
 The pipeline is a scripted stand-in (no AI calls): "extract" stops at one question, then writes a small but real
 handoff (brief.json + report.md); "template" writes a small real schedule.py and checks it with the real
 template_runner. Everything after that is real: engine_cli view, the sandboxed template run, record cleaning, the
-schedule shape. The database is the in-memory stand-in from test_program_routes."""
+schedule shape. The database is the in-memory stand-in in fake_db.py."""
 
 import json
 
@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 
 import brief_routes as routes
 import brief_service as bs
-from test_program_routes import DB, Coll, current_user, roles
+from fake_db import DB, Coll, current_user, roles
 
 BRIEF = {
     "protocol": {"id": "BR-01", "title": "Tiny study", "version": "1", "sponsor": "S", "design": "d", "max_duration_weeks": 3},
@@ -295,20 +295,6 @@ def test_template_sandbox_refuses_unsafe_code(tmp_path):
     assert not out["ok"] and "did not finish" in out["error"]
     out = bs.run_template("def generate_schedule(i, t):\n    raise NotImplementedError('brief silent: X')\n", {}, "2027-01-01", tmp_path)
     assert not out["ok"] and "brief silent" in out["error"]
-
-
-def test_engine_setting():
-    import program_routes
-    import os
-    old = os.environ.pop("ADD_TRIAL_ENGINE", None)
-    try:
-        assert program_routes.engine() == "brief"
-        os.environ["ADD_TRIAL_ENGINE"] = "program"
-        assert program_routes.engine() == "program"
-    finally:
-        os.environ.pop("ADD_TRIAL_ENGINE", None)
-        if old is not None:
-            os.environ["ADD_TRIAL_ENGINE"] = old
 
 
 def test_another_paths_visits_stay_not_applicable():

@@ -3,12 +3,12 @@
 Production-Grade Implementation Plan v1.3, Phases 3 (equipment auto-identify
 from a photo) and 4 (calibration-certificate date extraction) — the concept
 is lifted from a local prototype (D:\\...\\pssv-equipment-register) that did
-the same thing against Kimi K3; this reuses Claude/Gemini instead, since both
-are already configured in this backend (ANTHROPIC_API_KEY / GEMINI_API_KEY)
-for protocol extraction, rather than adding a third AI vendor.
+the same thing against Kimi K3; this reuses Claude/OpenAI instead, since both
+are already configured in this backend (ANTHROPIC_API_KEY / OPENAI_API_KEY),
+rather than adding another AI vendor.
 
 Deliberately its OWN small module rather than extending
-`app/extraction/llm_client.py`'s `AnthropicClient`/`GeminiClient` in place:
+`app/extraction/llm_client.py`'s `AnthropicClient`/`OpenAIClient` in place:
 those classes are tuned for PDF protocol extraction (prompt caching, a
 19-category pipeline) and are load-bearing, well-tested infrastructure this
 work should not risk destabilizing. What's safely reusable from there --
@@ -30,8 +30,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, Literal, Optional, Tuple
 
 from app.extraction.llm_client import (
-    DEFAULT_GEMINI_MODEL,
     DEFAULT_MODEL,
+    DEFAULT_OPENAI_MODEL,
     ExtractionModelError,
     ExtractionNotConfigured,
     parse_json_object,
@@ -70,8 +70,8 @@ def _anthropic_configured() -> bool:
     return bool(os.environ.get("ANTHROPIC_API_KEY"))
 
 
-def _gemini_configured() -> bool:
-    return bool(os.environ.get("GEMINI_API_KEY"))
+def _openai_configured() -> bool:
+    return bool(os.environ.get("OPENAI_API_KEY"))
 
 
 async def _call_claude_vision(*, image_bytes: bytes, media_type: str, prompt: str) -> Tuple[str, str]:
@@ -107,33 +107,29 @@ async def _call_claude_vision(*, image_bytes: bytes, media_type: str, prompt: st
     return text, model
 
 
-async def _call_gemini_vision(*, image_bytes: bytes, media_type: str, prompt: str) -> Tuple[str, str]:
-    from google import genai  # lazy so the app boots without the dependency or key
-    from google.genai import types
+async def _call_openai_vision(*, image_bytes: bytes, media_type: str, prompt: str) -> Tuple[str, str]:
+    from openai import OpenAI  # lazy so the app boots without the dependency or key
 
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    model = os.environ.get("REMOTE_AUDIT_VISION_MODEL_GEMINI", DEFAULT_GEMINI_MODEL)
+    client = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+    model = os.environ.get("REMOTE_AUDIT_VISION_MODEL_OPENAI", DEFAULT_OPENAI_MODEL)
+    data_url = f"data:{media_type};base64,{base64.b64encode(image_bytes).decode('ascii')}"
     try:
-        response = client.models.generate_content(
+        response = client.chat.completions.create(
             model=model,
-            contents=[types.Part.from_bytes(data=image_bytes, mime_type=media_type), prompt],
-            config=types.GenerateContentConfig(
-                max_output_tokens=1024,
-                temperature=0.1,
-                # See AnthropicClient/GeminiClient's identical setting in
-                # app/extraction/llm_client.py: a thinking-capable model
-                # otherwise shares its token budget with invisible reasoning,
-                # which can truncate the JSON answer.
-                thinking_config=types.ThinkingConfig(thinking_budget=1),
-            ),
+            max_tokens=1024,
+            temperature=0.1,
+            messages=[{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": data_url}},
+                {"type": "text", "text": prompt},
+            ]}],
         )
     except Exception as error:  # noqa: BLE001
         raise ExtractionModelError(f"model request failed: {error}") from error
-    return response.text or "", model
+    return (response.choices[0].message.content or "") if response.choices else "", model
 
 
 async def analyze_image(*, image_bytes: bytes, media_type: str, prompt: str) -> VisionExtractionResult:
-    """Tries Claude first, falls back to Gemini if Claude isn't configured --
+    """Tries Claude first, falls back to OpenAI if Claude isn't configured --
     this app's existing 'one AI adapter, swappable provider' pattern. Raises
     ExtractionNotConfigured only if NEITHER is configured; the caller then
     falls back to manual entry, never a crash (LLD doc's own guardrail:
@@ -142,11 +138,11 @@ async def analyze_image(*, image_bytes: bytes, media_type: str, prompt: str) -> 
     if _anthropic_configured():
         text, model = await _call_claude_vision(image_bytes=image_bytes, media_type=media_type, prompt=prompt)
         provider = "anthropic"
-    elif _gemini_configured():
-        text, model = await _call_gemini_vision(image_bytes=image_bytes, media_type=media_type, prompt=prompt)
-        provider = "gemini"
+    elif _openai_configured():
+        text, model = await _call_openai_vision(image_bytes=image_bytes, media_type=media_type, prompt=prompt)
+        provider = "openai"
     else:
-        raise ExtractionNotConfigured("neither ANTHROPIC_API_KEY nor GEMINI_API_KEY is set")
+        raise ExtractionNotConfigured("neither ANTHROPIC_API_KEY nor OPENAI_API_KEY is set")
 
     parsed = parse_json_object(text)
     confidence = parsed.get("confidence")

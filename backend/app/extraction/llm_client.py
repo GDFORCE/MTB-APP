@@ -27,9 +27,6 @@ log = logging.getLogger(__name__)
 #: Matches the Claude model the rest of the product already uses.
 DEFAULT_MODEL = "claude-opus-5"
 
-#: Matches the Gemini model the legacy pipeline already uses
-#: (protocol_extraction.py's GeminiProtocolExtractor).
-DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
 
 #: Generous, because a schedule-of-assessments answer for one category on a large
 #: protocol can be long. Truncated JSON is unrecoverable, so this is not a place
@@ -158,80 +155,6 @@ class AnthropicClient(DocumentContextClient):
         )
 
 
-class GeminiClient(DocumentContextClient):
-    """Google Gemini, via the genai SDK - the same ``LLMClient`` contract as
-    ``AnthropicClient``, so ``ClaudeExtractionProvider`` (the assembler; the
-    name predates this client and is unrelated to which provider answers)
-    works unchanged regardless of which one is behind it. A fallback
-    provider sitting behind the same interface, not a second pipeline.
-
-    Gemini's own native PDF understanding covers the AD-2a image fallback the
-    same way Claude's does (``types.Part.from_bytes``), so a caller's
-    "attach the PDF only when a page needs it" decision applies unchanged no
-    matter which client ends up handling the call.
-    """
-
-    def __init__(
-        self,
-        *,
-        api_key: str | None = None,
-        model: str | None = None,
-        document_text: str = "",
-        pdf_bytes: bytes | None = None,
-    ):
-        self._api_key = api_key or os.getenv("GEMINI_API_KEY")
-        self._model = model or os.getenv("UCTSM_EXTRACTION_MODEL") or DEFAULT_GEMINI_MODEL
-        self._document_text = document_text
-        self._pdf_bytes = pdf_bytes
-
-    @property
-    def configured(self) -> bool:
-        return bool(self._api_key)
-
-    def _client(self):
-        if not self._api_key:
-            raise ExtractionNotConfigured(
-                "GEMINI_API_KEY is not set; extraction cannot run"
-            )
-        from google import genai  # lazy so the app boots without the dependency or key
-
-        return genai.Client(api_key=self._api_key)
-
-    def complete(
-        self, *, system: str, prompt: str, max_tokens: int = DEFAULT_MAX_TOKENS,
-    ) -> str:
-        client = self._client()
-        from google.genai import types
-
-        contents: list[Any] = []
-        if self._pdf_bytes:
-            contents.append(types.Part.from_bytes(
-                data=self._pdf_bytes, mime_type="application/pdf"))
-        if self._document_text:
-            contents.append(f"<protocol_document>\n{self._document_text}\n</protocol_document>")
-        contents.append(prompt)
-        try:
-            response = client.models.generate_content(
-                model=self._model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    max_output_tokens=max_tokens,
-                    temperature=0.1,
-                    system_instruction=system,
-                    # See GeminiProtocolExtractor's identical setting: a
-                    # thinking-capable model otherwise shares max_output_tokens
-                    # between invisible reasoning and the actual answer, which
-                    # can truncate the JSON before it's written. 1 is the
-                    # smallest budget every generation observed so far accepts
-                    # (0 is rejected outright by newer models).
-                    thinking_config=types.ThinkingConfig(thinking_budget=1),
-                ),
-            )
-        except Exception as error:  # noqa: BLE001 - re-raised as our own type
-            raise ExtractionModelError(f"model request failed: {error}") from error
-        return response.text or ""
-
-
 #: Matches the model the schedule prototype was tuned against
 #: (prototypes/visit_schedule). Override with UCTSM_EXTRACTION_MODEL.
 DEFAULT_OPENAI_MODEL = "gpt-4.1"
@@ -239,7 +162,7 @@ DEFAULT_OPENAI_MODEL = "gpt-4.1"
 
 class OpenAIClient(DocumentContextClient):
     """OpenAI, via the Chat Completions API - the same ``LLMClient`` contract
-    as the Anthropic and Gemini clients.
+    as the Anthropic client.
 
     The reply is requested as a JSON object: every reader prompt asks for one,
     and constraining the output removes a whole class of unparseable replies.

@@ -9,7 +9,7 @@ import {
 } from "lucide-react-native";
 import { colors, spacing, radii, fonts, shadows, dawnGradient } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
-import { fetchMyVisits } from "@/src/features/kit/patientVisits";
+import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 
 // ── Date helpers ────────────────────────────────────────────────────────────

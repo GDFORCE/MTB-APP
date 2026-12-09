@@ -17,13 +17,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from app.protocol_v3.schedule import service as program_service
+import brief_records
 
 ENGINE = Path(__file__).resolve().parent / "brief_engine"
 RUN_TIMEOUT_S = int(os.getenv("BRIEF_TEMPLATE_RUN_TIMEOUT", "20"))
 # How far past today an open-ended series is shown; later occurrences appear as time passes (each read uses today).
 HORIZON_DAYS = int(os.getenv("BRIEF_HORIZON_DAYS", "182"))
-RecordError = program_service.RecordError
+RecordError = brief_records.RecordError
 STATUS = {"planned": "planned", "done": "done", "missed": "missed", "cancelled": "cancelled",
           "on_hold": "waiting", "undated": "waiting", "waiting": "waiting",
           # another arm's or path's visit: the screens leave it out. Before this it fell through to "waiting", so an
@@ -56,7 +56,7 @@ def _label(identifier: str) -> str:
 
 
 def specs(brief: dict) -> dict:
-    """{inputs: {id: spec}, visits: {id: {name}}}: the rule-book-like map program_service.clean_record checks against.
+    """{inputs: {id: spec}, visits: {id: {name}}}: the rule-book-like map brief_records.clean_record checks against.
     Inputs = the brief's inputs (not actual_visit_dates: visits are entered as visits) + one date per event."""
     inputs = {}
     for i in brief.get("inputs") or []:
@@ -72,7 +72,7 @@ def specs(brief: dict) -> dict:
 
 
 def clean_record(brief: dict, raw: Any) -> dict:
-    return program_service.clean_record(specs(brief), raw)
+    return brief_records.clean_record(specs(brief), raw)
 
 
 def outline(brief: dict) -> dict:
@@ -304,7 +304,7 @@ def dates(doc: dict, record: dict, as_of: str, root: Path) -> dict:
 def summary(result: dict) -> dict:
     """The program engine's status + next visit; when nothing is plainly planned, the first dated visit that waits
     for an entry (a template holds later visits until a gate such as randomization is entered)."""
-    out = program_service.summary(result)
+    out = brief_records.summary(result)
     if out.get("next_visit") or result.get("error"):
         return out
     waiting = sorted((e for e in result.get("visits") or [] if e.get("status") == "waiting" and e.get("date")

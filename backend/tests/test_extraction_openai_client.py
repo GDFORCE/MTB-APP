@@ -1,4 +1,4 @@
-"""The OpenAI client honours the same LLMClient contract as Anthropic/Gemini.
+"""The OpenAI client honours the same LLMClient contract as Anthropic.
 
 No network: the SDK client is replaced by a recorder, so these tests prove what
 is sent and how replies are turned into text or a visible error.

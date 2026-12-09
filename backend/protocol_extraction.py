@@ -280,13 +280,13 @@ class ExtractedVisit(BaseModel):
 
 
 class ScheduleDraft(BaseModel):
-    """AI-authored schedule fields supported by Gemini's structured-output API."""
+    """AI-authored schedule fields kept as plain types for structured-output APIs."""
     schedule_kind: Optional[str] = Field(
         default=None,
         description="One of: 'linear' (fixed visit list), 'cyclic' (repeating cycles), "
         "'crossover' (periods + washout), 'multi_arm' (different schedule per arm), "
         "'intra_day' (hour-level timepoints only), 'none' (document has no schedule).")
-    # Deliberately a plain int rather than Literal[0, 1]: Gemini's structured-output
+    # Deliberately a plain int rather than Literal[0, 1]: some structured-output
     # Schema only accepts string enum values, so an integer Literal makes the SDK
     # reject the entire request before it is sent. The validator below keeps the
     # 0/1 domain that the rest of the pipeline relies on.

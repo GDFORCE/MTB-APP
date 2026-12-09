@@ -46,11 +46,7 @@ import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { getCanonicalSchedules } from "@/src/features/uctsm/api";
 import type { CanonicalScheduleRow } from "@/src/features/uctsm/api";
-import { getKitModel, type SavedKitModel } from "@/src/features/kit/api";
-import { getTrialProgram, type SavedProgram } from "@/src/features/program/api";
 import { getTrialBrief, type SavedBrief } from "@/src/features/brief/api";
-import { computeKitSchedule, todayIso } from "@/src/features/kit";
-import { nextVisit } from "@/src/features/kit/participant";
 import type {
   RecruitmentFunnel,
   SponsorTrialSubject,
@@ -107,7 +103,6 @@ type VisitTemplate = {
 
 type RecruitmentPayload = {
   recruitment: RecruitmentFunnel;
-  workflow_calendar_counts?: { participants: number; completed_visits: number; open_bookings: number };
   sites: {
     id: string;
     name: string;
@@ -184,21 +179,6 @@ function dateLabel(value?: string) {
 
 const scheduledDateLabel = (value?: string) => formatIsoCalendarDate(value, value || "Not recorded");
 
-// A kit subject's next visit, in the shape the subject card shows for everyone.
-function kitCurrentVisit(saved: SavedKitModel, participant: NonNullable<SponsorTrialSubject["kit"]>) {
-  try {
-    const schedule = computeKitSchedule(saved.model, saved.site_answers || {}, participant);
-    const next = nextVisit(schedule, todayIso());
-    if (!next) return null;
-    return {
-      visit_number: schedule.rows.filter((row) => row.type === "visit").indexOf(next) + 1,
-      name: `${next.code} · ${next.name}`, visit_type: next.phase, scheduled_date: next.booked || next.date || undefined,
-    };
-  } catch {
-    return null;
-  }
-}
-
 const SCHEDULE_STATUS_LABELS: Record<string, string> = {
   DRAFT: "Draft",
   VALIDATION_REQUIRED: "Needs review",
@@ -232,11 +212,8 @@ export default function TrialSummary() {
   const [documents, setDocuments] = useState<UploadedFile[]>([]);
   const [versions, setVersions] = useState<Version[]>([]);
   const [canonicalSchedules, setCanonicalSchedules] = useState<CanonicalScheduleRow[]>([]);
-  const [kitSaved, setKitSaved] = useState<SavedKitModel | null>(null);
-  // The schedule program saved by Add Trial (program_routes.py); 404 (or no access) just means none.
-  const [programSaved, setProgramSaved] = useState<SavedProgram | null>(null);
+  // The protocol brief saved by Add Trial (brief_routes.py); 404 (or no access) just means none.
   const [briefSaved, setBriefSaved] = useState<SavedBrief | null>(null);
-  const [kitHistory, setKitHistory] = useState<Record<number, SavedKitModel>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -305,25 +282,6 @@ export default function TrialSummary() {
       } catch {
         setCanonicalSchedules([]);
       }
-      // The reviewed schedule saved by the Add Trial protocol upload lives in its own
-      // store, separate from the canonical engine; 404 just means none was saved.
-      try {
-        const current = await getKitModel(id);
-        setKitSaved(current);
-        const versions = new Set<number>((Array.isArray(subjectsRes.data) ? subjectsRes.data : [])
-          .filter((subject: SponsorTrialSubject) => subject.kit && subject.kit_model_version && subject.kit_model_version !== (current.version || 1))
-          .map((subject: SponsorTrialSubject) => subject.kit_model_version!));
-        const history = await Promise.allSettled([...versions].map(async (version) => [version, await getKitModel(id, version)] as const));
-        setKitHistory(Object.fromEntries(history.flatMap((result) => result.status === "fulfilled" ? [result.value] : [])));
-      } catch {
-        setKitSaved(null);
-        setKitHistory({});
-      }
-      try {
-        setProgramSaved(await getTrialProgram(id));
-      } catch {
-        setProgramSaved(null);
-      }
       try {
         setBriefSaved(await getTrialBrief(id));
       } catch {
@@ -354,18 +312,9 @@ export default function TrialSummary() {
   // instead of the flat visit_instances list this used to fetch inline -
   // same screen `clinical/visit-detail.tsx` already links to for one patient.
   const openSubject = (subject: SponsorTrialSubject) => {
-    if (subject.kit_schedule) {
-      router.push({ pathname: "/(app)/clinical/kit-patient", params: { id: subject.id } });
-      return;
-    }
-    if (subject.flowmap_schedule) {
-      // Worked out on the server from the trial's approved flow map; site staff only, like kit.
-      router.push({ pathname: "/(app)/clinical/flowmap-patient", params: { id: subject.id } });
-      return;
-    }
-    if (subject.program_schedule) {
-      // Worked out on the server by the trial's approved schedule program; site staff only, like the flow map.
-      router.push({ pathname: "/(app)/clinical/program-patient", params: { id: subject.id } });
+    if (subject.brief_schedule) {
+      // Worked out on the server by the trial's protocol-brief template; site staff only.
+      router.push({ pathname: "/(app)/clinical/brief-patient", params: { id: subject.id } });
       return;
     }
     if (!subject.uctsm_patient_id) return;
@@ -709,9 +658,7 @@ export default function TrialSummary() {
             ) : undefined}
           >
             {subjects.length ? subjects.map((subject) => {
-              const version = subject.kit_model_version;
-              const model = !version || version === (kitSaved?.version || 1) ? kitSaved : kitHistory[version];
-              const visit = subject.kit && model ? kitCurrentVisit(model, subject.kit) : subject.current_visit;
+              const visit = subject.current_visit;
               const subjectStatus = subject.current_visit?.status === "overdue"
                 ? "overdue"
                 : subject.status;
@@ -720,8 +667,7 @@ export default function TrialSummary() {
                   key={subject.id}
                   testID={`subject-${subject.id}`}
                   onPress={() => openSubject(subject)}
-                  disabled={!subject.uctsm_patient_id && !(subject.kit_schedule && subject.kit)
-                    && !(subject.flowmap_schedule && !sponsorLike) && !(subject.program_schedule && !sponsorLike)}
+                  disabled={!subject.uctsm_patient_id && !(subject.brief_schedule && !sponsorLike)}
                   style={s.subjectCard}
                 >
                   <View style={s.between}>
@@ -766,8 +712,7 @@ export default function TrialSummary() {
                     <PatientField label="VISIT TYPE" value={visit?.visit_type || "—"} />
                     <PatientField label="VISIT DATE" value={scheduledDateLabel(visit?.scheduled_date)} />
                   </View>
-                  {(subject.uctsm_patient_id || subject.kit_schedule || (subject.flowmap_schedule && !sponsorLike)
-                    || (subject.program_schedule && !sponsorLike)) && (
+                  {(subject.uctsm_patient_id || (subject.brief_schedule && !sponsorLike)) && (
                     <View style={s.subjectVisits}>
                       <Text style={s.viewScheduleLink}>View protocol schedule ›</Text>
                     </View>
@@ -808,9 +753,6 @@ export default function TrialSummary() {
               </Pressable>
             )}
           >
-            {!!recruitment?.workflow_calendar_counts?.participants && <Text style={s.versionMeta}>
-              {recruitment.workflow_calendar_counts.completed_visits} recorded visits · {recruitment.workflow_calendar_counts.open_bookings} open bookings
-            </Text>}
             {briefSaved && (
               <Pressable
                 testID="brief-schedule-summary"
@@ -826,47 +768,6 @@ export default function TrialSummary() {
                   <Text style={s.versionMeta}>
                     {`${briefSaved.view.visits.length} visits · ${briefSaved.view.inputs.length} inputs · `
                       + (briefSaved.status === "ready" ? "schedule template ready" : "schedule template not ready")}
-                  </Text>
-                </View>
-                <ChevronRight size={15} color={colors.mutedFg} />
-              </Pressable>
-            )}
-            {programSaved && (
-              <Pressable
-                testID="program-schedule-summary"
-                onPress={() => router.push({
-                  pathname: "/(app)/sponsor/program-review",
-                  params: { id: trial.id, trialName: trial.protocol_id || trial.title || "" },
-                })}
-                style={s.versionRow}
-              >
-                <View style={s.versionBadge}><CalendarDays size={14} color={colors.primary} /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.versionTitle}>{`Schedule program version ${programSaved.version} · ${programSaved.status}`}</Text>
-                  <Text style={s.versionMeta}>
-                    {`${programSaved.ruleBook.visits.length} visits · ${programSaved.ruleBook.rules.length} rules · `
-                      + (programSaved.state.readyForUse ? "ready for use" : "not ready for use yet")}
-                  </Text>
-                </View>
-                <ChevronRight size={15} color={colors.mutedFg} />
-              </Pressable>
-            )}
-            {!programSaved && !briefSaved && (kitSaved || ["sponsor", "cro", "pi"].includes(user?.role || "")) && (
-              <Pressable
-                testID="kit-schedule-summary"
-                onPress={() => router.push({
-                  pathname: "/(app)/sponsor/kit-schedule",
-                  params: { id: trial.id, trialName: trial.protocol_id || trial.title || "" },
-                })}
-                style={s.versionRow}
-              >
-                <View style={s.versionBadge}><CalendarDays size={14} color={colors.primary} /></View>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.versionTitle}>{kitSaved?.workflow ? `Approved workflow version ${kitSaved.version}`
-                    : kitSaved ? "Reviewed protocol schedule" : "Protocol workflow"}</Text>
-                  <Text style={s.versionMeta}>
-                    {kitSaved ? `${kitSaved.model.visits.length} visit types${kitSaved.file_name ? ` · ${kitSaved.file_name}` : ""}`
-                      : "Upload a protocol or continue a draft"}
                   </Text>
                 </View>
                 <ChevronRight size={15} color={colors.mutedFg} />
@@ -892,7 +793,7 @@ export default function TrialSummary() {
                 </View>
                 <ChevronRight size={15} color={colors.mutedFg} />
               </Pressable>
-            )) : kitSaved ? null : <Empty text="No schedule has been built yet. Upload a protocol PDF above to build one." />}
+            )) : briefSaved ? null : <Empty text="No schedule has been built yet. Add the protocol PDF with Add Trial to build one." />}
           </Section>
         </Entrance>
 

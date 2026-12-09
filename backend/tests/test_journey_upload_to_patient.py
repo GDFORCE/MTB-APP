@@ -299,7 +299,7 @@ def environment():
     patcher.delenv("UCTSM_AUTHORITATIVE", raising=False)
     scripted = {"client": ScriptedClient(FACTS)}
     patcher.setattr(runner, "build_client", lambda **_: scripted["client"])
-    for name in ("AnthropicClient", "GeminiClient", "OpenAIClient"):
+    for name in ("AnthropicClient", "OpenAIClient"):
         if hasattr(runner, name):
             patcher.setattr(runner, name, _NoRealModel)
         if hasattr(llm_client, name):

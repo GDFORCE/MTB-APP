@@ -9,8 +9,8 @@ the request that started it.
 facts (``reader.py``), deterministic code compiles them into one canonical
 schedule per independent Schedule of Assessments (``compiler.py``). The
 engine is available only when a provider and its key are configured
-(``UCTSM_EXTRACTION_PROVIDER`` = anthropic | gemini | openai, plus
-``ANTHROPIC_API_KEY``, ``GEMINI_API_KEY`` or ``OPENAI_API_KEY``); otherwise queued runs fail immediately with a clear
+(``UCTSM_EXTRACTION_PROVIDER`` = anthropic | openai, plus
+``ANTHROPIC_API_KEY`` or ``OPENAI_API_KEY``); otherwise queued runs fail immediately with a clear
 reason.
 """
 
@@ -36,7 +36,7 @@ from .contracts import DocumentPage, ExtractionResult
 from .documents import load_pages
 from .facts import DocumentFacts, TrialMetadata
 from .llm_client import (
-    AnthropicClient, ExtractionModelError, ExtractionNotConfigured, GeminiClient, LLMClient,
+    AnthropicClient, ExtractionModelError, ExtractionNotConfigured, LLMClient,
     OpenAIClient,
 )
 from .artifacts import ArtifactStore, StorageArtifactStore
@@ -48,11 +48,11 @@ log = logging.getLogger(__name__)
 
 ENGINE_UNAVAILABLE_MESSAGE = (
     "Automatic protocol extraction is not configured on this server: set "
-    "UCTSM_EXTRACTION_PROVIDER (anthropic, gemini or openai) and the matching API key."
+    "UCTSM_EXTRACTION_PROVIDER (anthropic or openai) and the matching API key."
 )
 
 _PROVIDER_KEYS = {
-    "anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY", "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY",
 }
 
 
@@ -96,8 +96,6 @@ def build_client(*, pdf_bytes: bytes | None = None) -> LLMClient:
     provider = configured_provider()
     if provider is None:
         raise ExtractionNotConfigured(ENGINE_UNAVAILABLE_MESSAGE)
-    if provider == "gemini":
-        return GeminiClient(pdf_bytes=pdf_bytes)
     if provider == "openai":
         return OpenAIClient(pdf_bytes=pdf_bytes)
     return AnthropicClient(pdf_bytes=pdf_bytes)

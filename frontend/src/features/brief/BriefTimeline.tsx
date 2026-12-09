@@ -5,9 +5,9 @@
 import React, { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { fonts } from "@/src/theme/tokens";
-import { FOCUS as G } from "../kit/focus";
-import { DateField, ValueField } from "../program/ProgramViews";
-import { dmyToIso } from "../program/model";
+import { FOCUS as G } from "@/src/features/common/focus";
+import { DateField, ValueField } from "@/src/features/brief/RecordViews";
+import { dmyToIso } from "@/src/features/brief/record";
 import { INPUT_KIND, inputLabel, type BDot, type BInput, type BRow, type BSection, type BTag, type BTone } from "./timeline";
 
 export const TONE: Record<BTone, { bg: string; fg: string }> = {

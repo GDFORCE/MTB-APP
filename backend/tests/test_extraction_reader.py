@@ -261,8 +261,8 @@ def test_engine_is_available_only_with_an_explicit_provider_and_its_key(monkeypa
     monkeypatch.setenv("UCTSM_EXTRACTION_PROVIDER", "anthropic")
     assert runner.engine_available() is True
 
-    monkeypatch.setenv("UCTSM_EXTRACTION_PROVIDER", "gemini")
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setenv("UCTSM_EXTRACTION_PROVIDER", "openai")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert runner.engine_available() is False
 
     monkeypatch.setenv("UCTSM_EXTRACTION_PROVIDER", "something-else")

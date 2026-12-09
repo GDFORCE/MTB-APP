@@ -7,7 +7,7 @@ import { colors, spacing, radii, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Card, Button } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
-import { fetchMyKitVisit } from "@/src/features/kit/patientVisits";
+import { fetchMyBriefVisit } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";
 
@@ -49,7 +49,7 @@ export default function VisitDetail() {
           return;
         }
         // Kit visits are computed on the device from the patient's protocol schedule.
-        const kitVisit = String(id).includes("#") ? await fetchMyKitVisit(String(id)) : null;
+        const kitVisit = String(id).includes("#") ? await fetchMyBriefVisit(String(id)) : null;
         if (kitVisit) { setVisit(kitVisit); return; }
         const response = await api.get(`/visits/mine/${id}`);
         setVisit(response.data || null);

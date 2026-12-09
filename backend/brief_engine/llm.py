@@ -14,23 +14,10 @@ from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
 
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-
-
-def provider(env=os.environ) -> str:
-    """Which AI service writes the brief and template: BRIEF_LLM_PROVIDER (openai | gemini); unset = gemini when only
-    GEMINI_API_KEY is set, else openai. Gemini is called through its OpenAI-compatible endpoint, same code path."""
-    chosen = (env.get("BRIEF_LLM_PROVIDER") or "").strip().lower()
-    if chosen in ("openai", "gemini"):
-        return chosen
-    return "gemini" if (env.get("GEMINI_API_KEY") or "").strip() and not (env.get("OPENAI_API_KEY") or "").strip() else "openai"
-
-
-PROVIDER = provider()
-_DEFAULTS = {"openai": ("gpt-6.2-sol", "gpt-6.1-terra"), "gemini": ("gemini-pro-latest", "gemini-flash-latest")}
+# OpenAI is the only AI service (Gemini support was removed 2026-12-09).
 # One strong model (skeleton, tables, merge, fix-up, narrative, template) and one cheap one (page sweep).
-STRONG = os.getenv("MODEL_STRONG") or _DEFAULTS[PROVIDER][0]
-CHEAP = os.getenv("MODEL_CHEAP") or _DEFAULTS[PROVIDER][1]
+STRONG = os.getenv("MODEL_STRONG") or "gpt-6.2-sol"
+CHEAP = os.getenv("MODEL_CHEAP") or "gpt-6.1-terra"
 MAX_PARALLEL = int(os.getenv("MAX_PARALLEL", "15"))
 # A non-streamed call returns nothing until it is done, so this is the limit for the WHOLE answer.
 # Merge B is split in two calls to stay well under it (S-103: one 24k-token answer took 286 s).
@@ -46,8 +33,7 @@ PRICES = {
     "gpt-6.1-terra": (0.50, 0.025, 2.50),
     "gpt-6-luna":    (0.05, 0.005, 0.25),
 }
-# Gemini prices are not built in (they change by model and context size): set BRIEF_PRICES as JSON, e.g.
-# {"gemini-pro-latest": [in, cached_in, out]} in USD per 1M tokens; without it Gemini calls log usd 0 ("not priced").
+# Prices for other models: set BRIEF_PRICES as JSON {"model": [in, cached_in, out]} in USD per 1M tokens.
 try:
     PRICES.update({k: tuple(v) for k, v in json.loads(os.getenv("BRIEF_PRICES") or "{}").items()})
 except (ValueError, TypeError):
@@ -67,14 +53,7 @@ class LLM:
         from openai import AsyncOpenAI
         # max_retries=0: retries happen only in call() below (the SDK would otherwise retry each failure
         # 2 more times on its own, multiplying timeouts and cost)
-        if PROVIDER == "gemini":
-            key = (os.getenv("GEMINI_API_KEY") or "").strip()
-            if not key:
-                raise RuntimeError("invalid_api_key: GEMINI_API_KEY is not set (BRIEF_LLM_PROVIDER=gemini)")
-            self.client = AsyncOpenAI(api_key=key, base_url=GEMINI_BASE_URL, timeout=TIMEOUT_S, max_retries=0)
-        else:
-            self.client = AsyncOpenAI(timeout=TIMEOUT_S, max_retries=0)
-        self.json_mode: set[str] = set()    # answer types the service would not take as a schema: plain JSON instead
+        self.client = AsyncOpenAI(timeout=TIMEOUT_S, max_retries=0)
         self.run_dir = run_dir
         self.sem = asyncio.Semaphore(MAX_PARALLEL)
 
@@ -88,18 +67,8 @@ class LLM:
             for attempt in range(retries + 1):
                 try:
                     t0 = time.time()
-                    if out.__name__ in getattr(self, "json_mode", ()):
-                        return await self._json_call(stage, model, messages, out, t0)
-                    try:
-                        resp = await self.client.chat.completions.parse(
-                            model=model, messages=messages, response_format=out)
-                    except Exception as e:  # noqa: BLE001
-                        if PROVIDER == "gemini" and type(e).__name__ == "BadRequestError" and "key" not in str(e).lower():
-                            # Gemini takes only part of JSON Schema: ask for plain JSON that follows the schema
-                            # (given in the prompt) and validate it here with the same pydantic model.
-                            self.__dict__.setdefault("json_mode", set()).add(out.__name__)
-                            return await self._json_call(stage, model, messages, out, t0)
-                        raise
+                    resp = await self.client.chat.completions.parse(
+                        model=model, messages=messages, response_format=out)
                     self._log(stage, model, resp.usage, time.time() - t0)
                     msg = resp.choices[0].message
                     if getattr(msg, "refusal", None):
@@ -113,24 +82,11 @@ class LLM:
                     transient = any(k in name for k in ("RateLimit", "Timeout", "APIConnection", "InternalServer",
                                                         "ValidationError")) or isinstance(e, ValueError)
                     text = str(e)
-                    if "insufficient_quota" in text or ("RESOURCE_EXHAUSTED" in text and "quota" in text.lower()
-                                                        and "per day" in text.lower()):
-                        transient = False                 # out of credits / daily quota: waiting never fixes it
+                    if "insufficient_quota" in text:
+                        transient = False                 # out of credits: waiting never fixes it
                     if not transient or attempt == retries or timeouts > MAX_TIMEOUT_RETRIES:
                         raise
                     await asyncio.sleep(_wait(e, attempt))
-
-    async def _json_call(self, stage: str, model: str, messages: list, out: Type[T], t0: float) -> T:
-        schema = json.dumps(out.model_json_schema(), ensure_ascii=False)
-        msgs = [{"role": "system", "content": messages[0]["content"] + "\n\nReply with one JSON object only, valid "
-                 "against this JSON Schema (no markdown, no comments):\n" + schema}] + messages[1:]
-        resp = await self.client.chat.completions.create(model=model, messages=msgs,
-                                                         response_format={"type": "json_object"})
-        self._log(stage, model, resp.usage, time.time() - t0)
-        text = (resp.choices[0].message.content or "").strip()
-        if text.startswith("```"):
-            text = text.strip("`").split("\n", 1)[-1].rsplit("```", 1)[0]
-        return out.model_validate_json(text)
 
     def _log(self, stage, model, usage, secs):
         if usage is None:

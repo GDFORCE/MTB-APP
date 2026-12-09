@@ -6,12 +6,12 @@
 import React, { useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { fonts } from "@/src/theme/tokens";
-import { FlowScreen, flowStyles as f } from "../kit/FlowScreen";
-import { FOCUS as G } from "../kit/focus";
-import { Banner, Chip, s as fs, SectionHead } from "../flowmap/FlowmapForms";
-import { deviceToday, type ProgramPatient } from "../program/api";
-import { DateField, ValueField } from "../program/ProgramViews";
-import { addInput, addVisit, dmyToIso, removeInput, removeVisit, short, type ProgramRecord } from "../program/model";
+import { FlowScreen, flowStyles as f } from "@/src/features/common/FlowScreen";
+import { FOCUS as G } from "@/src/features/common/focus";
+import { Banner, Chip, s as fs, SectionHead } from "@/src/features/common/forms";
+import { deviceToday, type ProgramPatient } from "@/src/features/brief/recordApi";
+import { DateField, ValueField } from "@/src/features/brief/RecordViews";
+import { addInput, addVisit, dmyToIso, removeInput, removeVisit, short, type ProgramRecord } from "@/src/features/brief/record";
 import { BriefTimeline, CardGroup, InputCard, TONE } from "./BriefTimeline";
 import { conditionGroups, eventRows, eventsAtVisit, generalInputs, inputLabel, isoToDmy, participationOver, patientSections, plain, shortDate, type BOutline, type BResult, type BRow } from "./timeline";
 

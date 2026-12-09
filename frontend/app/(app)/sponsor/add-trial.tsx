@@ -5,24 +5,10 @@ import * as DocumentPicker from "expo-document-picker";
 import { ArrowRight, Check, FileText, Pencil, ShieldCheck, UploadCloud, X } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
-import { FOCUS as G } from "@/src/features/kit/focus";
-import { FlowButton, FlowScreen, FlowSheet, flowStyles as f } from "@/src/features/kit/FlowScreen";
+import { FOCUS as G } from "@/src/features/common/focus";
+import { FlowButton, FlowScreen, FlowSheet, flowStyles as f } from "@/src/features/common/FlowScreen";
 import { fonts } from "@/src/theme/tokens";
-import { FlowchartView } from "@/src/features/flowmap/FlowmapReview";
-import { QuestionsPanel } from "@/src/features/flowmap/FlowmapQuestions";
-import { Banner } from "@/src/features/flowmap/FlowmapForms";
-import { questionRows, raisedSince, unapplied, type Answers } from "@/src/features/flowmap/model";
-import type { FlowMap } from "@/src/features/flowmap/types";
-import {
-  FlowmapAnalysisError, redrawWithAnswers, saveTrialFlowmap, startFlowmapAnalysis, waitForFlowmapJob,
-  type FlowmapAnalysis, type FlowmapJob,
-} from "@/src/features/flowmap/upload";
-import { errorText, getReadiness, type ReadinessCheck } from "@/src/features/flowmap/patients";
-import { ReviewPanel } from "@/src/features/program/ProgramViews";
-import {
-  getProgramReadiness, ProgramAnalysisError, saveTrialProgram, startProgramAnalysis, waitForProgramJob,
-  errorText as programErrorText, type ProgramAnalysis,
-} from "@/src/features/program/api";
+import { errorText as programErrorText } from "@/src/features/brief/recordApi";
 import { untag } from "@/src/features/brief/timeline";
 import {
   anchorName, anchorText, answeredCount, askedPerPatient, BriefQuestions, BriefSchedule, scheduleHeading, spanText,
@@ -146,53 +132,26 @@ export default function AddTrial() {
   const [lookingUp, setLookingUp] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
   const [picked, setPicked] = useState<any>(null);
-  const [stages, setStages] = useState<FlowmapJob["stages"]>([]);
+  const [stages, setStages] = useState<BriefJob["stages"]>([]);
   const [uploadName, setUploadName] = useState("");
   const [showEdit, setShowEdit] = useState(false);
-  const [flowmapApproved, setFlowmapApproved] = useState(false);
   const [err, setErr] = useState("");
   const [saving, setSaving] = useState(false);
   const [createdTrialId, setCreatedTrialId] = useState<string | null>(null);
   const [showCreateConfirmation, setShowCreateConfirmation] = useState(true);
-  const [fm, setFm] = useState<FlowmapAnalysis | null>(null);
-  const [fmMap, setFmMap] = useState<FlowMap | null>(null);
-  const [fmAnswers, setFmAnswers] = useState<Answers>({});
-  const [fmTab, setFmTab] = useState<"flowchart" | "questions">("flowchart");
-  // The flow-map version saved with this trial so far (0 = none): "Save draft" then "Approve" saves version 2.
-  const [fmSavedVersion, setFmSavedVersion] = useState(0);
   // What would stop or weaken a real (paid) run on this server, shown before the upload starts.
-  const [fmReadiness, setFmReadiness] = useState<ReadinessCheck[]>([]);
-  // Which engine reads the upload (the server's ADD_TRIAL_ENGINE): the schedule program (rule book + Python program,
-  // backend program_routes.py) or the flow map. A server without the program routes uses the flow map.
-  const [engine, setEngine] = useState<"brief" | "program" | "flowmap">("brief");
-  // The protocol brief (the default engine): questions -> brief -> schedule template.
+  const [readiness, setReadiness] = useState<{ id: string; ok: boolean; blocking: boolean; detail: string }[]>([]);
+  // The protocol brief: questions -> brief -> schedule template.
   const [bJob, setBJob] = useState<BriefJob | null>(null);
   const [bView, setBView] = useState<BriefView | null>(null);
   const [bAnswers, setBAnswers] = useState<Record<string, BriefAnswer>>({});
   const [bSavedVersion, setBSavedVersion] = useState(0);
   const [bReady, setBReady] = useState(false);
   const [bBusy, setBBusy] = useState(false);
-  const [pg, setPg] = useState<ProgramAnalysis | null>(null);
-  const [pgAnswers, setPgAnswers] = useState<Record<string, unknown>>({});
-  const [pgSavedVersion, setPgSavedVersion] = useState(0);
-  const [pgApproved, setPgApproved] = useState(false);
   useEffect(() => {
-    getProgramReadiness()
-      .then((r) => {
-        setEngine(r.engine);
-        if (r.engine === "brief") getBriefReadiness().then((b) => setFmReadiness(b.checks.filter((c) => !c.ok))).catch(() => setFmReadiness([]));
-        else setFmReadiness(r.checks.filter((c) => !c.ok));
-      })
-      .catch(() => { setEngine("flowmap");
-        getReadiness().then((r) => setFmReadiness(r.checks.filter((c) => !c.ok))).catch(() => setFmReadiness([])); });
+    getBriefReadiness().then((b) => setReadiness(b.checks.filter((c) => !c.ok))).catch(() => setReadiness([]));
   }, []);
-  const pgUnanswered = pg ? pg.state.settings.declared.filter((x) => pgAnswers[x.name] == null || pgAnswers[x.name] === "") : [];
-  // Approval needs everything but the settings to be in order (the answers are checked again by the server on save).
-  const pgApprovable = !!pg && !pgUnanswered.length
-    && !pg.state.blockers.some((b) => !b.includes("setting(s) the protocol does not state"));
-  const uploadBlocked = fmReadiness.some((c) => c.blocking);
-  const fmOpen = fm && fmMap ? questionRows(fmMap, fmAnswers).filter((q) => !q.answer).length : 0;
-  const fmToApply = fm ? Object.keys(unapplied(fm.map, fmAnswers)).length : 0;
+  const uploadBlocked = readiness.some((c) => c.blocking);
 
   const update = (patch: Partial<Details>) => setDetails((current) => ({ ...current, ...patch }));
   const go = (next: Step) => { setErr(""); setStep(next); scrollRef.current?.scrollTo({ y: 0, animated: false }); };
@@ -201,11 +160,6 @@ export default function AddTrial() {
     setProtocolId(value);
     setSource(null);
     setDetails(EMPTY);
-    setFm(null);
-    setFmMap(null);
-    setFmAnswers({});
-    setPg(null);
-    setPgAnswers({});
     setBJob(null); setBView(null); setBAnswers({});
     setErr("");
   };
@@ -236,68 +190,6 @@ export default function AddTrial() {
   const pick = async () => {
     const result = await DocumentPicker.getDocumentAsync({ type: "application/pdf", copyToCacheDirectory: true });
     if (!result.canceled) { setPicked(result.assets[0]); setErr(""); }
-  };
-
-  /** Run the flow-map pipeline on the upload (fresh) or redraw the map with the reviewer's answers. */
-  const runFlowmap = async (startJob: () => Promise<Pick<FlowmapJob, "job_id" | "stages">>, fresh: boolean) => {
-    const run = ++analysisRun.current;
-    const raised = !fresh && fm && fmMap ? raisedSince(fm.map, fmMap) : [];
-    setShowUpload(false);
-    setStages([]);
-    if (fresh) {
-      setFm(null); setFmMap(null); setFmAnswers({}); setFmTab("flowchart");
-      setUploadName(picked?.name || "protocol.pdf");
-    }
-    go("analysing");
-    try {
-      const started = await startJob();
-      if (run !== analysisRun.current) return;
-      setStages(started.stages);
-      const result = await waitForFlowmapJob(started.job_id, (job) => { if (run === analysisRun.current) setStages(job.stages); });
-      if (run !== analysisRun.current) return;
-      setFm(result);
-      setFmMap({ ...result.map, questions: [...(result.map.questions ?? []), ...raised] });
-      if (!fresh) { go("schedule"); return; }
-      const found = normalized({ title: result.details.title });
-      setDetails((current) => (source === "registry" || source === "organization")
-        ? { ...current, title: current.title || found.title } : found);
-      if (!protocolId.trim() && result.details.protocol_number) setProtocolId(result.details.protocol_number);
-      if (!source) setSource("upload");
-      go(source === "registry" || source === "organization" ? "schedule" : "details");
-    } catch (error: any) {
-      if (run !== analysisRun.current) return;
-      if (fresh) { go("id"); setShowUpload(true); } else go("schedule");
-      setErr(error instanceof FlowmapAnalysisError ? error.message
-        : errorText(error, "We could not read this protocol. Check the file and try again."));
-    }
-  };
-
-  const redraw = () => fm && runFlowmap(() => redrawWithAnswers(fm.fileSha256, unapplied(fm.map, fmAnswers)), false);
-
-  /** Read the upload into a schedule rule book and a schedule program (the program engine). */
-  const runProgram = async () => {
-    const run = ++analysisRun.current;
-    setShowUpload(false);
-    setStages([]);
-    setPg(null); setPgAnswers({});
-    setUploadName(picked?.name || "protocol.pdf");
-    go("analysing");
-    try {
-      const started = await startProgramAnalysis(picked, protocolId.trim());
-      if (run !== analysisRun.current) return;
-      setStages(started.stages);
-      const result = await waitForProgramJob(started.job_id, (job) => { if (run === analysisRun.current) setStages(job.stages); });
-      if (run !== analysisRun.current) return;
-      setPg(result);
-      setPgAnswers(result.state.settings.answers || {});
-      if (!source) setSource("upload");
-      go(source === "registry" || source === "organization" ? "schedule" : "details");
-    } catch (error: any) {
-      if (run !== analysisRun.current) return;
-      go("id"); setShowUpload(true);
-      setErr(error instanceof ProgramAnalysisError ? error.message
-        : programErrorText(error, "We could not read this protocol. Check the file and try again."));
-    }
   };
 
   /** Follow a protocol-brief job to its questions or to the finished brief + template. */
@@ -364,22 +256,18 @@ export default function AddTrial() {
 
   const analyse = () => {
     if (!picked || uploadBlocked) return;
-    if (engine === "brief") return runBrief();
-    if (engine === "program") return runProgram();
-    return runFlowmap(() => startFlowmapAnalysis(picked, protocolId.trim()), true);
+    return runBrief();
   };
 
-  const cancelAnalysis = () => { analysisRun.current += 1; go(fm || pg || bView ? "schedule" : bJob?.status === "questions" ? "questions" : "id"); };
+  const cancelAnalysis = () => { analysisRun.current += 1; go(bView ? "schedule" : bJob?.status === "questions" ? "questions" : "id"); };
 
   const indications = details.indications.map((item) => item.trim()).filter(Boolean);
   const missingRequired = [
     !details.title.trim() ? "Title" : "", !details.phase ? "Phase" : "", !indications.length ? "Indication" : "",
   ].filter(Boolean);
 
-  const save = async (approve = false) => {
+  const save = async () => {
     if (missingRequired.length) { go("details"); setErr(`Add: ${missingRequired.join(", ")}.`); return; }
-    if (approve && !pg && (!fm || !fmMap || fm.check.blocking)) return;
-    if (approve && pg && !pgApprovable) return;
     setSaving(true);
     setErr("");
     try {
@@ -409,35 +297,6 @@ export default function AddTrial() {
         } catch (saveError: any) {
           setErr(`The trial was created, but its protocol brief could not be saved: ${
             programErrorText(saveError, saveError?.message || "unknown error")}. Press Save again to retry.`);
-          return;
-        }
-      }
-      if (pg) {
-        try {
-          const savedPg = await saveTrialProgram(trialId, {
-            fileSha256: pg.fileSha256, action: approve ? "approve" : "draft", answers: pgAnswers,
-            expectedVersion: pgSavedVersion,
-          });
-          setPgSavedVersion(savedPg.version);
-          setPgApproved(savedPg.status === "approved");
-        } catch (saveError: any) {
-          setErr(`The trial was created, but its schedule program could not be saved: ${
-            programErrorText(saveError, saveError?.message || "unknown error")}. Press Save again to retry.`);
-          return;
-        }
-      }
-      if (fm && fmMap) {
-        try {
-          const savedFm = await saveTrialFlowmap(trialId, {
-            fileSha256: fm.fileSha256, action: approve ? "approve" : "draft", answers: fmAnswers,
-            raisedQuestions: raisedSince(fm.map, fmMap), expectedVersion: fmSavedVersion,
-          });
-          setFmSavedVersion(savedFm.version);
-          setFlowmapApproved(savedFm.status === "approved");
-        } catch (saveError: any) {
-          const detail = saveError?.response?.data?.detail;
-          setErr(`The trial was created, but its flow map could not be saved: ${
-            typeof detail === "string" ? detail : detail?.message || saveError?.message || "unknown error"}. Press Save again to retry.`);
           return;
         }
       }
@@ -550,57 +409,16 @@ export default function AddTrial() {
       <BriefSchedule view={bView} onRewrite={saving ? undefined : rewriteBriefTemplate} rewriting={bBusy} />
     </FlowScreen>}
 
-    {step === "schedule" && pg && <FlowScreen title="Add trial" step={5} steps={5} onBack={() => go("details")} scrollRef={scrollRef}
-      eyebrow="Schedule program" heading="Review the schedule program"
-      sub="Follow the visit tree. Open Checks for approval details."
+    {step === "schedule" && !bView && <FlowScreen title="Add trial" step={5} steps={5} onBack={() => go("details")} scrollRef={scrollRef}
+      eyebrow="Visit schedule" heading="No visit schedule yet"
+      sub="Upload the protocol PDF to build the visit schedule, or save the trial without one."
       footer={<>
         {!!err && <Text style={f.error}>{err}</Text>}
-        <FlowButton testID="add-trial-submit" label="Approve and save trial" loading={saving}
-          disabled={!pgApprovable} onPress={() => save(true)} />
-        <FlowButton label="Save as a draft" variant="secondary" disabled={saving} onPress={() => save()} />
+        <FlowButton testID="add-trial-submit" label="Save trial" loading={saving} onPress={() => save()} />
       </>}>
-      {pg.warnings.length > 0 && <View style={{ gap: 8, marginTop: 16 }}>
-        {pg.warnings.map((w) => <Banner key={w} tone="amber" title="Note:" text={w} />)}
-      </View>}
-      <ReviewPanel review={pg} answers={pgAnswers} editable
-        onAnswer={(name, value) => setPgAnswers((a) => ({ ...a, [name]: value }))} />
-    </FlowScreen>}
-
-    {step === "schedule" && !pg && !bView && <FlowScreen title="Add trial" step={5} steps={5} onBack={() => go("details")} scrollRef={scrollRef}
-      eyebrow="Flow map"
-      heading={fm ? "Review the flow map" : "No visit schedule yet"}
-      sub={fm ? "Check each lane, step and rule against its page quote, and answer what the protocol leaves open."
-        : "Upload the protocol PDF to build the visit schedule, or save the trial without one."}
-      footer={<>
-        {!!err && <Text style={f.error}>{err}</Text>}
-        {fm ? <>
-          {fmToApply > 0 && <FlowButton testID="flowmap-redraw" label={`Redraw the map with ${fmToApply} answer${fmToApply === 1 ? "" : "s"}`}
-            variant="secondary" disabled={saving} onPress={redraw} />}
-          <FlowButton testID="add-trial-submit" label="Approve flow map and save trial" loading={saving}
-            disabled={!!fm.check.blocking} onPress={() => save(true)} />
-          <FlowButton label="Save flow map draft" variant="secondary" disabled={saving} onPress={() => save()} />
-        </> : <FlowButton testID="add-trial-submit" label="Save trial" loading={saving} onPress={() => save()} />}
-      </>}>
-      {fm && fmMap ? <>
-        {fm.warnings.length > 0 && <View style={{ gap: 8, marginTop: 16 }}>
-          {fm.warnings.map((w) => <Banner key={w} tone="amber" title="Note:" text={w} />)}
-        </View>}
-        <View style={[f.chips, { marginTop: 20 }]}>
-          {([["flowchart", "Flowchart"], ["questions", fmOpen ? `Questions · ${fmOpen}` : "Questions"]] as const).map(([id, label]) => {
-            const on = fmTab === id;
-            return <Pressable key={id} testID={`flowmap-tab-${id}`} accessibilityRole="tab" accessibilityState={{ selected: on }}
-              onPress={() => setFmTab(id)} style={[f.chip, on && f.chipOn]}>
-              <Text style={[f.chipText, on && f.chipTextOn]}>{label}</Text>
-            </Pressable>;
-          })}
-        </View>
-        {fmTab === "flowchart"
-          ? <FlowchartView graph={fm.check.graph} problems={fm.check.problems} />
-          : <QuestionsPanel map={fmMap} graph={fm.check.graph} answers={fmAnswers} role={user?.role || "sponsor"}
-              today={new Date().toISOString().slice(0, 10)} onAnswers={setFmAnswers} onMap={setFmMap} />}
-      </> : <View style={{ marginTop: 24 }}>
+      <View style={{ marginTop: 24 }}>
         <FlowButton label="Upload protocol PDF" variant="secondary" onPress={() => { setPicked(null); setShowUpload(true); }} />
-      </View>}
+      </View>
     </FlowScreen>}
 
     {step === "saved" && bView && <FlowScreen title="Add trial"
@@ -628,32 +446,10 @@ export default function AddTrial() {
     </FlowScreen>}
 
     {step === "saved" && !bView && <FlowScreen title="Add trial" eyebrow="Saved"
-      heading={pg ? (pgApproved ? `${trialName} is saved with its approved schedule program` : `${trialName} is saved with a schedule program draft`)
-        : fm ? (flowmapApproved ? `${trialName} is saved with its approved flow map` : `${trialName} is saved with a flow map draft`)
-        : `${trialName} is saved`}
-      sub={pg ? (pgApproved ? "The trial is ready for patient enrolment." : "Approve the schedule program before enrolling patients.")
-        : fm ? (flowmapApproved ? "The trial is ready for patient enrolment." : "Approve the flow map before enrolling patients.")
-        : "It has no visit schedule yet."}
-      footer={<>
-        {(user?.role === "pi" || user?.role === "crc") && (flowmapApproved || pgApproved)
-          ? <FlowButton label="Add first patient" onPress={() => createdTrialId && router.replace({
-              pathname: "/(app)/clinical/add-patient", params: { trialId: createdTrialId } })} />
-          : <FlowButton label="Open trial" onPress={openTrial} />}
-        {!!fm && <FlowButton label="View the flow map" variant="secondary" onPress={() => createdTrialId && router.replace({
-          pathname: "/(app)/sponsor/flowmap-review", params: { id: createdTrialId, trialName } })} />}
-        {!!pg && <FlowButton label="View the schedule program" variant="secondary" onPress={() => createdTrialId && router.replace({
-          pathname: "/(app)/sponsor/program-review", params: { id: createdTrialId, trialName } })} />}
-      </>}>
+      heading={`${trialName} is saved`} sub="It has no visit schedule yet."
+      footer={<FlowButton label="Open trial" onPress={openTrial} />}>
       <View style={s.savedCard}>
-        <View style={s.savedRow}><Text style={s.detailLabel}>Protocol</Text><Text style={s.savedValue}>{[protocolId.trim(), details.phase].filter(Boolean).join(" · ")}</Text></View>
-        {!!pg && <View style={[s.savedRow, { borderBottomWidth: 0 }]}><Text style={s.detailLabel}>Schedule program</Text>
-          <Text style={s.savedValue}>{`${pg.ruleBook.visits.length} visits · ${pg.ruleBook.rules.length} rules · ${pg.state.tests.passed}/${pg.state.tests.of} tests pass`}</Text></View>}
-        {!!fm && <View style={[s.savedRow, { borderBottomWidth: 0 }]}><Text style={s.detailLabel}>Flow map</Text>
-          <Text style={s.savedValue}>{(() => {
-            const nodes = fm.check.graph.nodes;
-            const lanes = nodes.filter((n) => n.type === "lane").length, steps = nodes.filter((n) => n.type === "step").length;
-            return `${lanes} lane${lanes === 1 ? "" : "s"} · ${steps} step${steps === 1 ? "" : "s"} · ${fmOpen} open question${fmOpen === 1 ? "" : "s"}`;
-          })()}</Text></View>}
+        <View style={[s.savedRow, { borderBottomWidth: 0 }]}><Text style={s.detailLabel}>Protocol</Text><Text style={s.savedValue}>{[protocolId.trim(), details.phase].filter(Boolean).join(" · ")}</Text></View>
       </View>
     </FlowScreen>}
 
@@ -689,7 +485,7 @@ export default function AddTrial() {
           <Text style={s.dialogTitle}>{source === null && protocolId.trim() ? `${protocolId.trim()} is not on record` : "Upload the protocol"}</Text>
           <Text style={[f.hint, { fontSize: 15, lineHeight: 22, marginTop: 8 }]}>Upload the protocol PDF. We read it and build the visit schedule for you to check.</Text>
           {!!err && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
-          {fmReadiness.map((c) => <Text key={c.id} testID={`flowmap-readiness-${c.id}`}
+          {readiness.map((c) => <Text key={c.id} testID={`brief-readiness-${c.id}`}
             style={[c.blocking ? f.error : f.hint, { marginTop: 10 }]}>{c.detail}</Text>)}
           <Pressable testID="upload-protocol" accessibilityRole="button" onPress={pick} style={s.dropZone}>
             <UploadCloud size={24} color={G.accent} />

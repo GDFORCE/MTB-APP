@@ -3,8 +3,8 @@ the brief_extractor v7 pipeline), the reviewer answers its multiple-choice quest
 schedule TEMPLATE (schedule.py) from the brief, the trial is saved with both, and every patient's
 dates are worked out by the saved template from what the site has entered, on each read.
 
-``ADD_TRIAL_ENGINE=brief`` (the default) picks it for new uploads; ``program`` and ``flowmap`` remain selectable and
-trials saved with them keep working. A trial uses one engine only.
+This is the only protocol engine: the older kit, flow-map and schedule-program pipelines were removed. A trial saved
+with one of those before keeps its stored data but cannot also get a brief.
 
 Routes (all under ``/api``):
 - ``GET  /brief/readiness``                 whether this server can read a protocol
@@ -40,12 +40,59 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 import brief_service as bs
-from flowmap_trial_routes import _add_uploader, _job_path, _own_folder, _persist, _short, _uploaders, work_root
 
 MAX_BYTES = 25 * 1024 * 1024
 EDIT_ROLES = ("sponsor", "cro", "pi")
 READ_ROLES = ("sponsor", "cro", "pi", "crc")
 STAFF_READ = ("sponsor", "cro", "pi", "crc", "smo", "site")
+SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def work_root() -> Path:
+    """Where each uploaded protocol keeps its PDF and saved replies, one folder per SHA-256. The default folder name
+    is kept from the retired flow-map engine so briefs read before its removal are still found."""
+    configured = os.environ.get("BRIEF_WORK_DIR") or os.environ.get("FLOWMAP_WORK_DIR")
+    return Path(configured) if configured else Path(__file__).resolve().parents[1] / ".tmp" / "flowmap-uploads"
+
+
+def _job_path(job_id: str) -> Path:
+    return work_root() / "jobs" / f"{job_id}.json"
+
+
+def _persist(job: Dict[str, Any]) -> None:
+    """The job as the screen polls it, on disk: it outlives the server process."""
+    try:
+        path = _job_path(job["id"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        keep = {k: v for k, v in job.items() if k != "result"}
+        path.write_text(json.dumps(keep, ensure_ascii=False, default=str), encoding="utf-8")
+    except OSError:
+        pass  # the in-memory job still works; only a restart would lose it
+
+
+def _uploaders(folder: Path) -> List[str]:
+    path = folder / "uploaders.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+
+
+def _add_uploader(folder: Path, user_id: str) -> None:
+    ids = _uploaders(folder)
+    if user_id not in ids:
+        (folder / "uploaders.json").write_text(json.dumps(ids + [user_id]), encoding="utf-8")
+
+
+def _own_folder(sha: str, user: dict) -> Path:
+    if not SHA.match(sha or ""):
+        raise HTTPException(400, "Unknown protocol file")
+    folder = work_root() / sha
+    if not folder.is_dir() or user["id"] not in _uploaders(folder):
+        raise HTTPException(404, "This protocol file was not uploaded by you")
+    return folder
+
+
+def _short(text: str, n: int = 240) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= n else text[: n - 1] + "…"
 RECORD_ROLES = ("pi", "crc")
 ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The screen's stages <- the pipeline's progress.json stages
@@ -60,15 +107,11 @@ TEMPLATE_TIMEOUT_S = 2 * 3600
 
 
 def readiness_checks(env=os.environ) -> List[Dict[str, Any]]:
-    chosen = (env.get("BRIEF_LLM_PROVIDER") or "").strip().lower()
-    gemini = chosen == "gemini" or (chosen != "openai" and bool((env.get("GEMINI_API_KEY") or "").strip())
-                                    and not (env.get("OPENAI_API_KEY") or "").strip())
-    name = "GEMINI_API_KEY" if gemini else "OPENAI_API_KEY"
-    key = (env.get(name) or "").strip()
+    key = (env.get("OPENAI_API_KEY") or "").strip()
     llama = (env.get("LLAMA_CLOUD_API_KEY") or "").strip()
     out = [{"id": "ai_key", "ok": bool(key), "blocking": True,
-            "detail": f"{name} is set ({'Gemini' if gemini else 'OpenAI'})" if key
-            else f"{name} is not set: the brief and template are written by the model."},
+            "detail": "OPENAI_API_KEY is set" if key
+            else "OPENAI_API_KEY is not set: the brief and template are written by the model."},
            {"id": "llamaparse", "ok": bool(llama), "blocking": False,
             "detail": "LLAMA_CLOUD_API_KEY is set: schedule tables keep their layout" if llama else
             "LLAMA_CLOUD_API_KEY is not set: pages are read from the PDF's own text, so schedule tables lose their layout."}]
@@ -85,10 +128,6 @@ RESUME = " Everything already read is kept: upload the same file again to contin
 KNOWN_FAILURES = (
     ("insufficient_quota", "no_credits", "The OpenAI account has no credits left. Add credits at "
      "platform.openai.com (Settings > Billing), then upload the same file again."),
-    ("prepayment credits are depleted", "no_credits", "The Gemini account has no credits left. Add credits in AI Studio "
-     "(ai.studio/projects, Billing), then upload the same file again."),
-    ("API key not valid", "bad_key", "The Gemini API key is not valid. Fix GEMINI_API_KEY in backend/.env and restart the API."),
-    ("GEMINI_API_KEY is not set", "bad_key", "GEMINI_API_KEY is not set in backend/.env. Add it and restart the API."),
     ("invalid_api_key", "bad_key", "The OpenAI API key is not valid. Fix OPENAI_API_KEY in backend/.env and restart the API."),
     ("model_not_found", "bad_model", "The OpenAI model is not available to this account (MODEL_STRONG / MODEL_CHEAP)."),
     ("RateLimitError", "rate_limited", "OpenAI is limiting requests right now. Wait a few minutes, then upload the same file again."),
@@ -181,7 +220,7 @@ async def schedule_for(db: Any, patient: dict, as_of: str) -> tuple[Optional[dic
 
 
 async def summarize_patients(db: Any, patients: List[dict], as_of: Optional[str] = None) -> None:
-    """Fill ``status``, ``next_visit`` and ``program_schedule`` (the list screens' marker) on brief patients, in place."""
+    """Fill ``status``, ``next_visit`` and ``brief_schedule`` (the list screens' marker) on brief patients, in place."""
     day = as_of or date.today().isoformat()
     for p in patients:
         if not p.get("brief"):

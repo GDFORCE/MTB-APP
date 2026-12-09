@@ -3,13 +3,13 @@ import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useAuth } from "@/src/auth/AuthContext";
-import { FlowScreen, flowStyles as f } from "@/src/features/kit/FlowScreen";
-import { FOCUS as G } from "@/src/features/kit/focus";
-import { Banner, s } from "@/src/features/flowmap/FlowmapForms";
+import { FlowScreen, flowStyles as f } from "@/src/features/common/FlowScreen";
+import { FOCUS as G } from "@/src/features/common/focus";
+import { Banner, s } from "@/src/features/common/forms";
 import { anchorName, BriefSchedule, scheduleHeading } from "@/src/features/brief/BriefViews";
 import { untag } from "@/src/features/brief/timeline";
 import { getTrialBrief, rewriteTemplateForFile, saveTrialBrief, waitForBriefJob, type SavedBrief } from "@/src/features/brief/api";
-import { errorText } from "@/src/features/program/api";
+import { errorText } from "@/src/features/brief/recordApi";
 
 const EDIT_ROLES = ["sponsor", "cro", "pi"];
 

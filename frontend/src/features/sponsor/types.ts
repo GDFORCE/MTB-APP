@@ -54,14 +54,8 @@ export type SponsorTrialSubject = {
     window_end?: string;
   } | null;
   uctsm_patient_id?: string | null;
-  // On the trial's reviewed (kit) schedule; `kit` is the record, sent to site staff only.
-  kit_schedule?: boolean;
-  kit?: import("@/src/features/kit").KitParticipant | null;
-  kit_model_version?: number | null;
-  // On the trial's approved flow map: dates are worked out on the server (flowmap_patient_routes.py).
-  flowmap_schedule?: boolean;
-  // On the trial's approved schedule program: dates are worked out on the server (program_routes.py).
-  program_schedule?: boolean;
+  // On the trial's protocol brief: dates are worked out on the server by its schedule template (brief_routes.py).
+  brief_schedule?: boolean;
   deidentified: true;
 };
 

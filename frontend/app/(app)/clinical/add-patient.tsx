@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -6,28 +6,15 @@ import { Check, Copy, Pencil, RefreshCw, Users } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { fonts } from "@/src/theme/tokens";
-import { getKitModel, type SavedKitModel } from "@/src/features/kit/api";
-import { blockedPatternRules } from "@/src/features/kit/patterns";
-import type { KitQuestion } from "@/src/features/kit";
-import { FlowButton, FlowScreen, flowStyles as f } from "@/src/features/kit/FlowScreen";
-import { FOCUS as G } from "@/src/features/kit/focus";
-import { PatientTimeline, usePatientTimeline } from "@/src/features/kit/PatientTimeline";
-import {
-  anchorDateProblems, anchorRangeWarnings, countedFromText, dmyToIso, enrolmentAnchors, enterableAnchors, rangeText,
-} from "@/src/features/kit/participant";
+import { FlowButton, FlowScreen, flowStyles as f } from "@/src/features/common/FlowScreen";
+import { FOCUS as G } from "@/src/features/common/focus";
 import { sanitizeName } from "@/src/lib/validators";
-import { EntryForm, SiteSettingsForm } from "@/src/features/flowmap/FlowmapForms";
-import { FlowTimeline } from "@/src/features/flowmap/FlowTimeline";
-import { addEntry, EMPTY_RECORD } from "@/src/features/flowmap/model";
-import { errorText, getEnrolment, previewEnrolment, type FlowmapEnrolment } from "@/src/features/flowmap/patients";
-import { flowTimeline, namesOf, short } from "@/src/features/flowmap/timeline";
-import type { FlowRecord, FollowResult, SiteSettings } from "@/src/features/flowmap/types";
-import { ProgramEnrol } from "@/src/features/program/ProgramEnrol";
-import { getProgramEnrolment, previewProgram, errorText as programErrorText } from "@/src/features/program/api";
+import { ProgramEnrol } from "@/src/features/brief/RecordEnrol";
+import { errorText as programErrorText } from "@/src/features/brief/recordApi";
 import { getBriefEnrolment, previewBrief, type BriefEnrolment } from "@/src/features/brief/api";
 import { BriefTimeline } from "@/src/features/brief/BriefTimeline";
 import { patientSections, type BResult } from "@/src/features/brief/timeline";
-import { EMPTY_RECORD as PROGRAM_EMPTY, short as programShort, type ProgramEnrolment, type ProgramRecord, type ProgramResult } from "@/src/features/program/model";
+import { EMPTY_RECORD as PROGRAM_EMPTY, short as programShort, type ProgramRecord, type ProgramResult } from "@/src/features/brief/record";
 
 type Trial = { id: string; title?: string; protocol_id?: string; condition?: string; phase?: string };
 type PiOption = { id: string; full_name?: string; email?: string; role?: string };
@@ -103,32 +90,13 @@ export default function AddPatient() {
   const [piLoading, setPiLoading] = useState(needsPiSelection);
   const [piLoadError, setPiLoadError] = useState<string | null>(null);
   const [piPermissionDenied, setPiPermissionDenied] = useState(false);
-  // The trial's reviewed protocol schedule (from Add Trial). The patient's dates are computed from
-  // it, their start date, their other protocol dates and their answers.
-  const [kit, setKit] = useState<SavedKitModel | null>(null);
-  const [kitState, setKitState] = useState<"loading" | "ready" | "none" | "error">("loading");
-  const [kitAnswers, setKitAnswers] = useState<Record<string, string>>({});
-  const [startDate, setStartDate] = useState("");
-  // Other protocol dates (randomisation / Day 1, run-in, ...), DD/MM/YYYY by anchor id.
-  const [keyDates, setKeyDates] = useState<Record<string, string>>({});
-  // A trial added with the flow map (no kit model): its approved map, what is recorded at enrolment (optional:
-  // anything already known, such as the consent date) and the schedule the server works out from it.
-  const [fm, setFm] = useState<FlowmapEnrolment | null>(null);
-  const [fmState, setFmState] = useState<"idle" | "loading" | "ready" | "none" | "error">("idle");
-  const [fmRecord, setFmRecord] = useState<FlowRecord>(EMPTY_RECORD);
-  const [fmSite, setFmSite] = useState<SiteSettings>({});
-  const [fmPreview, setFmPreview] = useState<FollowResult | null>(null);
-  const [fmPreviewError, setFmPreviewError] = useState<string | null>(null);
-  const fmCounter = useRef(0);
-  // A trial added with the schedule program (no kit model, no flow map): what Add Patient asks and the schedule
-  // the server works out from it with the trial's approved program.
-  const [pg, setPg] = useState<ProgramEnrolment | null>(null);
+  // The trial's protocol brief (from Add Trial): what Add Patient asks, and the schedule the server works out
+  // from it with the brief's checked schedule template.
+  const [pg, setPg] = useState<BriefEnrolment | null>(null);
   const [pgState, setPgState] = useState<"idle" | "loading" | "ready" | "none" | "error">("idle");
   const [pgRecord, setPgRecord] = useState<ProgramRecord>(PROGRAM_EMPTY);
   const [pgPreview, setPgPreview] = useState<ProgramResult | null>(null);
   const [pgPreviewError, setPgPreviewError] = useState<string | null>(null);
-  // A trial added with a protocol brief uses the same enrolment shape.
-  const [pgEngine, setPgEngine] = useState<"program" | "brief">("program");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [subjectDuplicate, setSubjectDuplicate] = useState<string | null>(null);
@@ -184,92 +152,25 @@ export default function AddPatient() {
 
   useEffect(() => {
     let alive = true;
-    setKit(null);
-    setKitAnswers({});
-    setKeyDates({});
-    if (!trialId) { setKitState("none"); return () => { alive = false; }; }
-    setKitState("loading");
-    getKitModel(trialId)
-      .then((saved) => { if (alive) { setKit(saved); setKitState("ready"); } })
-      .catch((e: any) => { if (alive) setKitState(e?.response?.status === 404 ? "none" : "error"); });
+    setPg(null); setPgRecord(PROGRAM_EMPTY); setPgPreview(null); setPgPreviewError(null);
+    if (!trialId) { setPgState("idle"); return () => { alive = false; }; }
+    setPgState("loading");
+    getBriefEnrolment(trialId)
+      .then((saved) => { if (alive) { setPg(saved); setPgState("ready"); } })
+      .catch((e: any) => { if (alive) setPgState(e?.response?.status === 404 ? "none" : "error"); });
     return () => { alive = false; };
   }, [trialId]);
 
-  // No kit model: the trial may have been added with the flow map.
-  useEffect(() => {
-    let alive = true;
-    setFm(null); setFmRecord(EMPTY_RECORD); setFmSite({}); setFmPreview(null); setFmPreviewError(null);
-    if (!trialId || kitState !== "none") { setFmState("idle"); return () => { alive = false; }; }
-    setFmState("loading");
-    getEnrolment(trialId)
-      .then((saved) => { if (alive) { setFm(saved); setFmState("ready"); } })
-      .catch((e: any) => { if (alive) setFmState(e?.response?.status === 404 ? "none" : "error"); });
-    return () => { alive = false; };
-  }, [trialId, kitState]);
-
-  // The schedule the enrolment record would give, worked out by the server (nothing is stored).
-  useEffect(() => {
-    let alive = true;
-    if (!trialId || !fm || fm.problem) return () => { alive = false; };
-    previewEnrolment(trialId, fmRecord, fmSite)
-      .then((r) => { if (alive) { setFmPreview(r.schedule); setFmPreviewError(r.schedule.error || null); } })
-      .catch((e: any) => { if (alive) { setFmPreview(null); setFmPreviewError(errorText(e, "The schedule could not be worked out.")); } });
-    return () => { alive = false; };
-  }, [trialId, fm, fmRecord, fmSite]);
-  // Neither kit nor a flow map: the trial may have been added with the schedule program.
-  useEffect(() => {
-    let alive = true;
-    setPg(null); setPgRecord(PROGRAM_EMPTY); setPgPreview(null); setPgPreviewError(null);
-    if (!trialId || kitState !== "none" || fmState !== "none") { setPgState("idle"); return () => { alive = false; }; }
-    setPgState("loading");
-    getProgramEnrolment(trialId)
-      .then((saved) => { if (alive) { setPgEngine("program"); setPg(saved); setPgState("ready"); } })
-      .catch((e: any) => {
-        if (!alive) return;
-        if (e?.response?.status !== 404) { setPgState("error"); return; }
-        getBriefEnrolment(trialId)
-          .then((saved) => { if (alive) { setPgEngine("brief"); setPg(saved); setPgState("ready"); } })
-          .catch((e2: any) => { if (alive) setPgState(e2?.response?.status === 404 ? "none" : "error"); });
-      });
-    return () => { alive = false; };
-  }, [trialId, kitState, fmState]);
-
-  // The schedule the enrolment record would give, worked out by the trial's program on the server (nothing stored).
+  // The schedule the enrolment record would give, worked out by the trial's template on the server (nothing stored).
   useEffect(() => {
     let alive = true;
     if (!trialId || !pg || pg.problem) return () => { alive = false; };
-    (pgEngine === "brief" ? previewBrief : previewProgram)(trialId, pgRecord)
+    previewBrief(trialId, pgRecord)
       .then((r) => { if (alive) { setPgPreview(r.schedule); setPgPreviewError(r.schedule.error || null); } })
       .catch((e: any) => { if (alive) { setPgPreview(null); setPgPreviewError(programErrorText(e, "The schedule could not be worked out.")); } });
     return () => { alive = false; };
-  }, [trialId, pg, pgRecord, pgEngine]);
-  const fmTimeline = useMemo(() => (fmPreview && !fmPreview.error ? flowTimeline(fmPreview, fm?.graph) : null), [fmPreview, fm]);
-  const fmNames = useMemo(() => namesOf(fm?.graph), [fm]);
-  const fmCanRecord = user?.role === "pi" || user?.role === "crc";
-
-  const startAnchor = kit?.model.anchors.find((anchor) => anchor.kind === "start");
-  // A protocol rule nothing calculates yet: enrolling would give a wrong schedule (the server refuses too).
-  const kitBlocked = kit ? blockedPatternRules(kit.model) : [];
-  const kitQuestions: KitQuestion[] = kit?.model.questions.filter((q) => q.scope === "participant") || [];
-  const unanswered = kitQuestions.filter((q) => !kit?.workflow && !kitAnswers[q.id]);
-  const startIso = dmyToIso(startDate);
-  // Dates the protocol places at or before Day 1 (run-in, randomisation) are asked here. Dates that
-  // fall between later visits (surgery, ...) are added on the patient's schedule once they happen.
-  const otherDates = kit ? enrolmentAnchors(kit.model) : [];
-  const laterDates = kit ? enterableAnchors(kit.model).filter((a) => !otherDates.includes(a)) : [];
-  const badDates = otherDates.filter((a) => (keyDates[a.id] || "").trim() && !dmyToIso(keyDates[a.id]));
-  const answersWithDates = useMemo(() => {
-    const next = { ...kitAnswers };
-    for (const [id, value] of Object.entries(keyDates)) { const iso = dmyToIso(value); if (iso) next["@" + id] = iso; }
-    return next;
-  }, [kitAnswers, keyDates]);
-  const dateProblems: Record<string, string> = kit && startAnchor ? anchorDateProblems(kit.model, startAnchor.id, startIso, answersWithDates) : {};
-  const firstDateProblem = Object.values(dateProblems)[0];
-  // Outside the protocol's range is a deviation the site may need to record: warned, not refused.
-  const rangeWarnings: Record<string, string> = kit && startAnchor ? anchorRangeWarnings(kit.model, startAnchor.id, startIso, answersWithDates) : {};
-  const participant = useMemo(() => (kit && startAnchor && startIso
-    ? { startAnchor: startAnchor.id, startDate: startIso, answers: answersWithDates } : null), [kit, startAnchor, startIso, answersWithDates]);
-  const preview = usePatientTimeline(kit?.model, kit?.site_answers, participant);
+  }, [trialId, pg, pgRecord]);
+  const canRecord = user?.role === "pi" || user?.role === "crc";
 
   const selectedTrial = trials.find((t) => t.id === trialId);
   const selectedPi = pis.find((pi) => pi.id === piId);
@@ -281,16 +182,10 @@ export default function AddPatient() {
   // What each step still needs (null = ready to continue).
   const trialNeeds = !trialId ? "Choose a trial"
     : needsPiSelection && !piId ? "Choose the responsible PI"
-    : kitState === "loading" ? "Loading the visit schedule…"
-    : kitState === "none" && (fmState === "loading" || fmState === "idle") ? "Loading the visit schedule…"
-    : kitState === "none" && fmState === "ready" ? fm?.problem || null
-    : kitState === "none" && fmState === "error" ? "Couldn't load this trial's flow map"
-    : kitState === "none" && fmState === "none" && (pgState === "loading" || pgState === "idle") ? "Loading the visit schedule…"
-    : kitState === "none" && fmState === "none" && pgState === "ready" ? pg?.problem || null
-    : kitState === "none" && fmState === "none" && pgState === "error" ? "Couldn't load this trial's visit schedule"
-    : kitState === "none" ? "This trial has no visit schedule yet"
-    : kitState === "error" ? "Couldn't load this trial's visit schedule"
-    : kitBlocked.length ? "This trial's schedule has rules the app cannot calculate yet" : null;
+    : pgState === "loading" || pgState === "idle" ? "Loading the visit schedule…"
+    : pgState === "ready" ? pg?.problem || null
+    : pgState === "error" ? "Couldn't load this trial's visit schedule"
+    : "This trial has no visit schedule yet";
   const patientNeeds = !fullName.trim() ? "Enter the full name"
     : !subjectId.trim() ? "Enter the subject number"
     : !parseDate(dob) ? "Enter the date of birth as DD/MM/YYYY"
@@ -298,14 +193,8 @@ export default function AddPatient() {
   const contactNeeds = phoneDigits.length !== 10 ? "Enter a 10-digit phone number"
     : !optionalEmailValid ? "Enter a valid email or leave it blank"
     : emailDuplicate ? "Use a different email" : null;
-  const scheduleNeeds = fm ? (fmPreviewError ? fmPreviewError : !fmPreview ? "Working out the schedule…" : null)
-    : pg ? (pgPreviewError ? pgPreviewError : !pgPreview ? "Working out the schedule…" : null)
-    : !startIso ? `Enter the ${(startAnchor?.label || "start").toLowerCase()} date`
-    : badDates.length ? `Enter the ${badDates[0].label.toLowerCase()} date as DD/MM/YYYY`
-    : firstDateProblem ? firstDateProblem
-    : unanswered.length ? `Answer: ${unanswered.map((q) => q.label).join(", ")}`
-    : !preview ? "The schedule could not be calculated" : null;
-  const canSubmit = !trialNeeds && !patientNeeds && !contactNeeds && !scheduleNeeds && (fm ? !fm.problem : pg ? !pg.problem : !!participant) && !saving;
+  const scheduleNeeds = pgPreviewError ? pgPreviewError : !pgPreview ? "Working out the schedule…" : null;
+  const canSubmit = !trialNeeds && !patientNeeds && !contactNeeds && !scheduleNeeds && !!pg && !pg.problem && !saving;
 
   const updateFullName = (raw: string) => {
     const value = sanitizeName(raw);
@@ -338,7 +227,7 @@ export default function AddPatient() {
   };
 
   const submit = async () => {
-    if (!canSubmit || !trialId || (!participant && !fm && !pg)) return;
+    if (!canSubmit || !trialId || !pg) return;
     setError(null);
     setSaving(true);
     try {
@@ -349,10 +238,7 @@ export default function AddPatient() {
         phone: `+91${phoneDigits}`,
         trial_id: trialId,
         pi_id: needsPiSelection ? piId : undefined,
-        ...(fm ? { flowmap: { record: fmRecord, site: fmSite }, flowmap_version: fm.version }
-          : pg && pgEngine === "brief" ? { brief: { record: pgRecord }, brief_version: pg.version }
-          : pg ? { program: { record: pgRecord }, program_version: pg.version }
-          : { kit: participant, kit_model_version: kit?.version }),
+        brief: { record: pgRecord }, brief_version: pg.version,
         subject_id: subjectId ? `SUBJ-${subjectId}` : undefined,
         dob: parsedDob ? toISO(parsedDob) : (dob || undefined),
         gender: gender || undefined,
@@ -373,8 +259,7 @@ export default function AddPatient() {
   // Start the next patient on the same trial.
   const addAnother = () => {
     setSubjectId(""); setInitials(""); setInitialsEdited(false); setFullName(""); setDob(""); setGender("");
-    setPhone(""); setEmail(""); setLang("English"); setKitAnswers({}); setStartDate(""); setKeyDates({});
-    setFmRecord(EMPTY_RECORD);
+    setPhone(""); setEmail(""); setLang("English");
     setPgRecord(PROGRAM_EMPTY);
     setSubjectDuplicate(null); setEmailDuplicate(null); setSent(null);
     go("patient");
@@ -387,15 +272,9 @@ export default function AddPatient() {
     <FlowButton testID={testID} label={label} arrow disabled={!!needs} onPress={next} />
   </>;
   const common = { title: "Add patient", step: stepNumber, steps: STEPS.length, onBack: back, scrollRef };
-  const answerLabel = (q: KitQuestion) => {
-    const value = kitAnswers[q.id];
-    if (q.kind === "boolean") return value === "yes" ? "Yes" : value === "no" ? "No" : "";
-    return q.options.find((o) => o.value === value)?.label || value || "";
-  };
-
   return <>
     {step === "trial" && <FlowScreen {...common} eyebrow="Trial" heading="Which trial is the patient joining?"
-      sub="Their visit dates come from this trial's reviewed protocol schedule."
+      sub="Their visit dates come from this trial's protocol brief."
       footer={footer(trialNeeds, "Continue", () => go("patient"), "trial-continue")}>
       <View style={s.list}>
         {trialsLoading && <ActivityIndicator color={G.accent} style={{ marginTop: 12 }} />}
@@ -413,20 +292,14 @@ export default function AddPatient() {
           </Pressable>;
         })}
       </View>
-      {!!trialId && kitState === "loading" && <Text style={[f.hint, { marginTop: 14 }]}>Loading the visit schedule…</Text>}
-      {!!trialId && kitState === "none" && fmState === "none" && pgState === "none" && <View style={s.notice}>
+      {!!trialId && pgState === "loading" && <Text style={[f.hint, { marginTop: 14 }]}>Loading the visit schedule…</Text>}
+      {!!trialId && pgState === "none" && <View style={s.notice}>
         <Text style={s.noticeText}>This trial has no visit schedule yet. Add its protocol in Add Trial first.</Text>
       </View>}
-      {!!trialId && !!fm?.problem && <View testID="flowmap-blocked" style={s.notice}>
-        <Text style={s.noticeText}>{`Patients can't be enrolled on this trial yet. ${fm.problem}`}</Text>
-      </View>}
-      {!!trialId && !!pg?.problem && <View testID="program-blocked" style={s.notice}>
+      {!!trialId && !!pg?.problem && <View testID="brief-blocked" style={s.notice}>
         <Text style={s.noticeText}>{`Patients can't be enrolled on this trial yet. ${pg.problem}`}</Text>
       </View>}
-      {!!trialId && kitState === "error" && <Text style={[f.error, { marginTop: 14 }]}>Couldn&apos;t load this trial&apos;s visit schedule.</Text>}
-      {!!trialId && kitState === "ready" && !!kitBlocked.length && <View testID="kit-blocked" style={s.notice}>
-        <Text style={s.noticeText}>{`Patients can't be enrolled on this trial yet: its protocol has ${kitBlocked.length === 1 ? "a rule" : `${kitBlocked.length} rules`} the app cannot calculate (${kitBlocked.map((r) => r.label).join("; ")}). The admin has been shown ${kitBlocked.length === 1 ? "it" : "them"}.`}</Text>
-      </View>}
+      {!!trialId && pgState === "error" && <Text style={[f.error, { marginTop: 14 }]}>Couldn&apos;t load this trial&apos;s visit schedule.</Text>}
 
       {needsPiSelection && <View style={{ marginTop: 28, gap: 10 }}>
         <Text style={f.sectionTitle}>Responsible PI</Text>
@@ -513,87 +386,13 @@ export default function AddPatient() {
       </View>
     </FlowScreen>}
 
-    {step === "schedule" && fm && <FlowScreen {...common} eyebrow="Visit schedule" heading="What has happened so far?"
-      sub="Record only what has already happened (for example the consent date). Everything else is recorded on the patient's schedule when it happens; the server works every date out from the trial's approved flow map."
+    {step === "schedule" && pg && <FlowScreen {...common} eyebrow="Visit schedule" heading="What is known so far?"
+      sub={`Enter what has already happened or been decided. Add later entries on the patient's schedule as they happen. The server calculates dates using the trial's schedule template.`}
       footer={footer(scheduleNeeds, "Review", () => go("review"), "schedule-continue")}>
-      <View style={{ marginTop: 12 }}>
-        <SiteSettingsForm needed={fm.requiredInputs.siteSettings} value={fmSite} onChange={setFmSite} />
-        {fmCanRecord ? fm.requiredInputs.inputs.map((i) => <EntryForm key={i.id} spec={i}
-            nextId={() => `e${Date.now().toString(36)}${(fmCounter.current++).toString(36)}`}
-            onSave={(entry) => setFmRecord((r) => addEntry(r, entry))} />)
-          : <Text style={[f.hint, { marginTop: 12 }]}>The PI or CRC records what has happened on the patient&apos;s schedule.</Text>}
-        {!!fmRecord.entries.length && <View style={{ marginTop: 16, gap: 6 }}>
-          <Text style={f.sectionTitle}>Recorded now</Text>
-          {fmRecord.entries.map((e) => <View key={e.id} style={s.inline}>
-            <Text style={[f.hint, { flex: 1 }]}>{fmNames.label[e.input] ?? e.input}: {Object.values(e.dates).map((d) => short(d)).join(", ")}</Text>
-            <Pressable accessibilityRole="button" onPress={() => setFmRecord((r) => ({ ...r, entries: r.entries.filter((x) => x.id !== e.id) }))} hitSlop={8}>
-              <Text style={s.linkText}>Remove</Text>
-            </Pressable>
-          </View>)}
-        </View>}
-        {!!fmPreviewError && <Text style={[f.error, { marginTop: 12 }]}>{fmPreviewError}</Text>}
-        {fmTimeline && <View style={{ marginTop: 20, gap: 8 }}>
-          <Text style={f.sectionTitle}>Their schedule</Text>
-          <Text style={f.hint}>{fmTimeline.sub}</Text>
-          <FlowTimeline sections={fmTimeline.sections.map((sec) => ({ ...sec, rows: sec.rows.slice(0, 4) })).slice(0, 3)} />
-        </View>}
-      </View>
-    </FlowScreen>}
-
-    {step === "schedule" && !fm && pg && <FlowScreen {...common} eyebrow="Visit schedule" heading="What is known so far?"
-      sub={`Enter what has already happened or been decided. Add later entries on the patient's schedule as they happen. The server calculates dates using the trial's ${pgEngine === "brief" ? "schedule template" : "approved schedule program"}.`}
-      footer={footer(scheduleNeeds, "Review", () => go("review"), "schedule-continue")}>
-      <ProgramEnrol enrolment={pg} record={pgRecord} onRecord={setPgRecord} canRecord={fmCanRecord}
+      <ProgramEnrol enrolment={pg} record={pgRecord} onRecord={setPgRecord} canRecord={canRecord}
         preview={pgPreview} previewError={pgPreviewError}
-        renderPreview={pgEngine === "brief" && (pg as BriefEnrolment).brief ? (result) => <BriefTimeline
-          sections={patientSections((pg as BriefEnrolment).brief!, result as BResult).sections.slice(0, 3)} /> : undefined} />
-    </FlowScreen>}
-
-    {step === "schedule" && !fm && !pg && <FlowScreen {...common} eyebrow="Visit schedule" heading="When does their schedule start?"
-      sub="The patient's visit dates are worked out from these dates and answers."
-      footer={footer(scheduleNeeds, "Review", () => go("review"), "schedule-continue")}>
-      {!kit ? <ActivityIndicator color={G.accent} style={{ marginTop: 24 }} /> : <View style={s.fields}>
-        <Field label={`${startAnchor?.label || "Start"} date`}>
-          <TextInput testID="kit-start-date" value={startDate} onChangeText={(value) => setStartDate(formatDateInput(value))}
-            placeholder="DD/MM/YYYY" placeholderTextColor={G.muted} keyboardType="number-pad" maxLength={10} style={f.input} />
-        </Field>
-        {otherDates.map((a) => {
-          const typed = (keyDates[a.id] || "").trim();
-          const problem = dateProblems[a.id];
-          const warning = rangeWarnings[a.id];
-          const hint = problem || warning
-            || [rangeText(kit.model, a), typed ? null : countedFromText(kit.model, a)
-              || "Leave it empty if not known yet and add it on the patient's schedule later."].filter(Boolean).join(" ");
-          return <Field key={a.id} label={`${a.label} date${a.is_day1 ? " (Day 1)" : ""}`}>
-            <TextInput testID={`kit-date-${a.id}`} value={keyDates[a.id] || ""}
-              onChangeText={(value) => setKeyDates((current) => ({ ...current, [a.id]: formatDateInput(value) }))}
-              placeholder="DD/MM/YYYY" placeholderTextColor={G.muted} keyboardType="number-pad" maxLength={10}
-              style={[f.input, !!problem && s.inputError]} />
-            {!!hint && <Text style={problem ? f.error : warning ? [f.hint, { color: G.amberText }] : f.hint}>{hint}</Text>}
-          </Field>;
-        })}
-        {!!laterDates.length && <Text style={f.hint}>
-          Added on the patient&apos;s schedule when they happen: {laterDates.map((a) => a.label).join(", ")}.
-        </Text>}
-        {kitQuestions.map((q) => <Field key={q.id} label={q.text || q.label} hint={q.help || undefined}>
-          {q.kind === "number"
-            ? <TextInput value={kitAnswers[q.id] || ""} keyboardType="number-pad" placeholder="Number" placeholderTextColor={G.muted}
-                onChangeText={(value) => setKitAnswers((current) => ({ ...current, [q.id]: value.replace(/[^0-9.]/g, "") }))} style={f.input} />
-            : <View style={f.chips}>
-                {(q.kind === "boolean" ? [{ value: "yes", label: "Yes" }, { value: "no", label: "No" }] : q.options).map((o) => {
-                  const on = kitAnswers[q.id] === o.value;
-                  return <Pressable key={o.value} testID={`kit-q-${q.id}-${o.value}`} accessibilityRole="radio" accessibilityState={{ selected: on }}
-                    onPress={() => setKitAnswers((current) => ({ ...current, [q.id]: o.value }))} style={[f.chip, on && f.chipOn]}>
-                    <Text style={[f.chipText, on && f.chipTextOn]}>{o.label}</Text>
-                  </Pressable>;
-                })}
-              </View>}
-        </Field>)}
-        {preview && !unanswered.length ? <View style={{ gap: 8 }}>
-          <Text style={f.sectionTitle}>Their visit dates</Text>
-          <PatientTimeline data={preview} maxRows={5} />
-        </View> : <Text style={f.hint}>Enter the date{kitQuestions.length ? " and answers" : ""} to see the visit dates.</Text>}
-      </View>}
+        renderPreview={pg.brief ? (result) => <BriefTimeline
+          sections={patientSections(pg.brief!, result as BResult).sections.slice(0, 3)} /> : undefined} />
     </FlowScreen>}
 
     {step === "review" && <FlowScreen {...common} eyebrow="Review" heading="Send the invitation?"
@@ -613,26 +412,14 @@ export default function AddPatient() {
       <Summary title="Contact" onEdit={() => go("contact")} rows={[
         ["Phone", phoneDigits ? `+91 ${phoneDigits}` : ""], ["Email", normalizedEmail || "Not given"], ["Language", lang],
       ]} />
-      <Summary title="Visit schedule" onEdit={() => go("schedule")} rows={!fm && pg ? [
-        ["Schedule", `${pgEngine === "brief" ? "Protocol brief" : "Schedule program"} version ${pg.version}`],
+      <Summary title="Visit schedule" onEdit={() => go("schedule")} rows={pg ? [
+        ["Schedule", `Protocol brief version ${pg.version}`],
         ...Object.entries(pgRecord.visits).map(([v, occ]) => [pg.visits.find((x) => x.id === v)?.name || v,
           occ.map((o) => programShort(o.date)).join(", ")] as [string, string]),
         ...Object.entries(pgRecord.inputs).map(([i, entries]) => [pg.inputs.find((x) => x.id === i)?.name || i,
           entries.map((e) => `${String(e.value)} (${programShort(e.date)})`).join(", ")] as [string, string]),
         ...(Object.keys(pgRecord.visits).length || Object.keys(pgRecord.inputs).length ? [] : [["Entered", "Nothing yet"] as [string, string]]),
-      ] : fm ? [
-        ["Schedule", `Flow map version ${fm.version}`],
-        ...fmRecord.entries.map((e) => [fmNames.label[e.input] ?? e.input, Object.values(e.dates).map((d) => short(d)).join(", ")] as [string, string]),
-        ...(fmRecord.entries.length ? [] : [["Recorded", "Nothing yet"] as [string, string]]),
-      ] : [
-        [`${startAnchor?.label || "Start"} date`, startDate],
-        ...otherDates.map((a) => [`${a.label} date`, keyDates[a.id] || "Enter later"] as [string, string]),
-        ...kitQuestions.map((q) => [q.label, answerLabel(q)] as [string, string]),
-      ]} />
-      {preview && <View style={{ marginTop: 24, gap: 8 }}>
-        <Text style={f.sectionTitle}>First visits</Text>
-        <PatientTimeline data={preview} maxRows={3} />
-      </View>}
+      ] : []} />
     </FlowScreen>}
 
     {step === "sent" && sent && <FlowScreen title="Add patient" eyebrow="Invitation sent"

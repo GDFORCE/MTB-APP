@@ -7,7 +7,7 @@ Everyone who follows these steps uses the **same MongoDB Atlas database** (`mtb_
 ```
 git clone https://github.com/GDFORCE/MTB-APP.git
 cd MTB-APP
-git checkout kit/protocol-rules
+git checkout brief-only
 ```
 
 ## 2. Get the backend settings file (privately)

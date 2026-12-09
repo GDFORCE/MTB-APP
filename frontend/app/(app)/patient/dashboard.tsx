@@ -22,7 +22,7 @@ import {
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
-import { fetchMyVisits } from "@/src/features/kit/patientVisits";
+import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 

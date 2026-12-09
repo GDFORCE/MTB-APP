@@ -2,9 +2,8 @@
 // the schedule program's, so the program's forms, schedule list and patient-app rows are reused for brief trials.
 import { Platform } from "react-native";
 import { api } from "@/src/api/client";
-import type { KitStage } from "../kit/api";
-import { deviceToday, type MyProgram, type ProgramPatient } from "../program/api";
-import type { ProgramEnrolment, ProgramRecord, ProgramResult } from "../program/model";
+import { deviceToday, type MyProgram, type ProgramPatient } from "@/src/features/brief/recordApi";
+import type { ProgramEnrolment, ProgramRecord, ProgramResult } from "@/src/features/brief/record";
 import type { BOutline } from "./timeline";
 
 export type BriefQuestion = {
@@ -47,8 +46,10 @@ export type BriefView = {
   dropped: { id: string; reason: string }[];
   report: string; openErrors: number; template: TemplateMetadata | null; cost?: number | null;
 };
+/** One step of the analysis as the Add Trial screen shows it. */
+export type BriefStage = { id: string; label: string; status: "wait" | "run" | "done"; detail: string };
 export type BriefJob = {
-  job_id: string; status: "running" | "questions" | "done" | "failed"; stages: KitStage[]; file_name: string;
+  job_id: string; status: "running" | "questions" | "done" | "failed"; stages: BriefStage[]; file_name: string;
   fileSha256: string; questions?: BriefQuestion[]; result?: BriefView; error?: { code: string; message: string };
 };
 export type SavedBrief = {

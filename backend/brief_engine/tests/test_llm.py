@@ -62,30 +62,3 @@ def test_client_has_no_hidden_retries(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     c = llm.LLM(Path(".")).client
     assert c.max_retries == 0 and c.timeout == llm.TIMEOUT_S
-
-
-def test_provider_choice():
-    assert llm.provider({"BRIEF_LLM_PROVIDER": "gemini"}) == "gemini"
-    assert llm.provider({"GEMINI_API_KEY": "g"}) == "gemini"                       # only a Gemini key
-    assert llm.provider({"GEMINI_API_KEY": "g", "OPENAI_API_KEY": "o"}) == "openai"
-    assert llm.provider({"BRIEF_LLM_PROVIDER": "openai", "GEMINI_API_KEY": "g"}) == "openai"
-
-
-def test_schema_refused_falls_back_to_plain_json(tmp_path, monkeypatch):
-    """Gemini accepts only part of JSON Schema: a 400 on the schema retries the same call as plain JSON, validated
-    with the same pydantic model, and later calls of that type go straight to plain JSON."""
-    class BadRequestError(Exception): ...
-    monkeypatch.setattr(llm, "PROVIDER", "gemini")
-    x, seen = _llm(tmp_path, [BadRequestError("Invalid JSON payload: unknown field additionalProperties")])
-    created = []
-
-    async def create(**kw):
-        created.append(kw)
-        usage = SimpleNamespace(prompt_tokens=10, completion_tokens=5, prompt_tokens_details=None)
-        msg = SimpleNamespace(content='```json\n{"markdown": "plain"}\n```')
-        return SimpleNamespace(usage=usage, choices=[SimpleNamespace(message=msg)])
-
-    x.client.chat.completions.create = create
-    assert _call(x).markdown == "plain" and _call(x).markdown == "plain"
-    assert len(seen) == 1 and len(created) == 2                                       # schema tried once only
-    assert created[0]["response_format"] == {"type": "json_object"} and "JSON Schema" in created[0]["messages"][0]["content"]

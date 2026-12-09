@@ -46,7 +46,7 @@ def _build_query(lat: float, lon: float, radius_m: int) -> str:
 
 async def _query_overpass(lat: float, lon: float, radius_m: int) -> Dict[str, Any]:
     """Isolated so tests can monkeypatch the network call directly, the same
-    pattern as vision_extraction.py's `_call_claude_vision`/`_call_gemini_vision`."""
+    pattern as vision_extraction.py's `_call_claude_vision`/`_call_openai_vision`."""
     async with httpx.AsyncClient(timeout=20.0) as client:
         response = await client.post(
             _overpass_url(), data={"data": _build_query(lat, lon, radius_m)},
