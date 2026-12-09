@@ -3479,7 +3479,6 @@ async def trial_recruitment(trial_id: str, user=Depends(current_user)):
     return {
         'trial_id': trial_id,
         'recruitment': payload['recruitment'],
-        'workflow_calendar_counts': payload['workflow_calendar_counts'],
         'sites': [{
             'id': site.get('id'),
             'name': site.get('name'),
