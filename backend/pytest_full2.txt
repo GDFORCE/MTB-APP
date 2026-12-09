@@ -1,0 +1,78 @@
+........................................................................ [  6%]
+........................................................................ [ 13%]
+........................................................................ [ 20%]
+....................................s................................... [ 27%]
+.......................................xx............................... [ 33%]
+........................................................................ [ 40%]
+........................................................................ [ 47%]
+........................................................................ [ 54%]
+........................................................................ [ 61%]
+........................................................................ [ 67%]
+........................................................................ [ 74%]
+........................................................................ [ 81%]
+........................................................................ [ 88%]
+........................................................................ [ 95%]
+...................................................                      [100%]
+============================== warnings summary ===============================
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\starlette\formparsers.py:12
+  C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\starlette\formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+server.py:10785
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:10785: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\fastapi\applications.py:4495
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\fastapi\applications.py:4495
+  C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\fastapi\applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+server.py:10802
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:10802: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+tests/test_admin_api.py: 1 warning
+tests/test_audit_scoping.py: 2 warnings
+tests/test_authz_scoping.py: 4 warnings
+tests/test_foundation.py: 2 warnings
+tests/test_medications.py: 5 warnings
+tests/test_mtb_backend.py: 1 warning
+tests/test_org_api.py: 1 warning
+tests/test_patient_trial_content.py: 1 warning
+tests/test_visit_instances.py: 36 warnings
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:6404: PydanticDeprecatedSince20: The `dict` method is deprecated; use `model_dump` instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    values = body.dict()
+
+tests/test_clinical_operation_authz.py::test_legacy_visit_patch_is_trial_scoped
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:8310: PydanticDeprecatedSince20: The `dict` method is deprecated; use `model_dump` instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    upd = {k: v for k, v in body.dict().items() if v is not None}
+
+tests/test_patient_phone_only.py::test_patient_invite_accepts_no_email_but_rejects_no_phone
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:6571: PydanticDeprecatedSince20: The `dict` method is deprecated; use `model_dump` instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    patient_data = body.dict()
+
+tests/test_protocol_document_index.py::test_pypdfium2_boundary_extracts_real_pdf_pages
+  C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypdfium2\_helpers\textpage.py:80: UserWarning: get_text_range() call with default params will be implicitly redirected to get_text_bounded()
+    warnings.warn("get_text_range() call with default params will be implicitly redirected to get_text_bounded()")
+
+tests/test_team_management.py::test_team_capabilities_patch_remove_and_scope
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:7775: PydanticDeprecatedSince20: The `dict` method is deprecated; use `model_dump` instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    values = {key: value for key, value in body.dict().items() if value is not None}
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1056 passed, 1 skipped, 2 xfailed, 62 warnings in 611.83s (0:10:11)

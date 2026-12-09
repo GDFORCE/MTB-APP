@@ -83,3 +83,34 @@ def test_an_unfinished_condition_list_is_resumed_with_its_own_instructions(tmp_p
     assert seen[-1] == [str(step1), "--no-calls", "--instructions", "ci-1"]
     run_pipeline(tmp_path / "unused.pdf", out, instructions="ci-2", log=lambda m: None)
     assert seen[-1] == [str(step1), "--no-calls", "--instructions", "ci-2"]
+
+
+def test_the_visits_stage_follows_the_condition_list_and_never_stops_the_map(tmp_path, monkeypatch):
+    import app.protocol_v3.visits.__main__ as visits_cli
+    seen = []
+
+    def failing(argv, client=None):
+        seen.append(list(argv))
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(visits_cli, "main", failing)
+    out = tmp_path / "run"
+    step1 = out / "step1"
+    (step1 / "conditions").mkdir(parents=True)
+    (step1 / "protocol.md").write_text("\n\n".join(f"<!-- Page {n} -->\n{t}" for n, t in d.PAGES.items()), encoding="utf-8")
+    (step1 / "pages.json").write_text("{}", encoding="utf-8")
+    (step1 / "conditions" / "inventory.json").write_text(json.dumps(d.inventory()), encoding="utf-8")
+    result = run_pipeline(tmp_path / "unused.pdf", out, live=True, clients={"draw": d.full_client()}, log=lambda m: None)
+    by = {s["stage"]: s for s in result["stages"]}
+    assert [s["stage"] for s in result["stages"]] == ["pages", "conditions", "visits", "schedule", "flowmap", "review"]
+    assert by["schedule"]["status"] == "waiting"  # no visit map: the visits stage failed
+    assert seen == [[str(step1)]]  # live: paid calls allowed, no mode flag
+    assert by["visits"]["status"] == "failed" and "boom" in by["visits"]["detail"]
+    assert by["flowmap"]["status"] == "done" and result["readyForReview"]  # the map does not wait for it
+    # Without --live and no saved visit calls: only an estimate. --no-visits skips the stage.
+    monkeypatch.setattr(visits_cli, "main", lambda argv, client=None: seen.append(list(argv)) or 0)
+    run_pipeline(tmp_path / "unused.pdf", out, clients={"draw": d.Scripted({})}, log=lambda m: None)
+    assert seen[-1] == [str(step1), "--plan"]
+    seen.clear()
+    result = run_pipeline(tmp_path / "unused.pdf", out, clients={"draw": d.Scripted({})}, log=lambda m: None, visits=False)
+    assert seen == [] and "visits" not in {s["stage"] for s in result["stages"]}

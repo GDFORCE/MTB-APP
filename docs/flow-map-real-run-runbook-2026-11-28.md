@@ -9,10 +9,19 @@ real (paid) model calls.
 
 ## 0. What it costs, and what is already paid for
 
-| Protocol | Condition list | Flow map | Total |
-|---|---|---|---|
-| NCT01852942, the PDF already read on 27 November | about $0.25: 32 of 35 calls are saved and reused | about $3.96 (40 calls) | **about $4.20** |
-| Any other protocol | about $2.19 for a protocol this size (dry-run estimate) | about $4 | **about $6** |
+Since 30 November every call asks for OpenAI's **Flex** tier (`service_tier: "flex"`): the same model and the same
+request, so the same answers, at half the Standard price, only slower. `PROTOCOL_V3_SERVICE_TIER=standard` turns it
+off. If OpenAI rejects Flex the run carries on at Standard; if Flex stays busy for one call after the retries, only
+that call is sent at Standard. The usage reports price each call at the tier OpenAI says it billed.
+
+| Protocol | Condition list | Flow map | Total (Flex) | Total (Standard) |
+|---|---|---|---|---|
+| NCT01852942, the PDF already read on 27 November | about $0.12: 32 of 35 calls are saved and reused | about $2 (40 calls) | **about $2.10** | about $4.20 |
+| NCT02365467 (50 pages, dry run 30 November) | about $0.97 | about $2 (borrowed from NCT01852942 until its condition list exists) | **about $3** | about $6 |
+
+Prompt caching was already on before Flex: the protocol goes into every call, but after the first it is billed at a
+tenth of the input price (89% of input tokens were cached in the 27 November run). Most of the cost is the model's
+output.
 
 - **LlamaParse:** charged separately when `LLAMA_CLOUD_API_KEY` is set. NCT01852942's reply is already saved.
 - **Seeding:** NCT01852942's saved replies have been copied into the upload work folder

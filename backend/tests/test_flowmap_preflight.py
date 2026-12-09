@@ -20,7 +20,8 @@ def test_a_server_without_the_key_is_not_ready_and_says_why(tmp_path):
     assert not preflight.ready(list(checks.values()))
 
 
-def test_a_configured_server_is_ready_and_no_secret_is_echoed(tmp_path):
+def test_a_configured_server_is_ready_and_no_secret_is_echoed(tmp_path, monkeypatch):
+    monkeypatch.setattr(preflight, "llama_client_installed", lambda: True)
     env = {"OPENAI_API_KEY": "sk-secret-value", "LLAMA_CLOUD_API_KEY": "llx-secret",
            "KIT_EXTRACTION_MODEL": "'gpt-6-sol'", "FLOWMAP_WORK_DIR": str(tmp_path / "lasting")}
     checks = preflight.readiness(env)
@@ -37,6 +38,24 @@ def test_an_unpriced_model_and_a_temporary_work_folder_are_warnings(tmp_path, mo
     assert not checks["model_prices"]["ok"] and not checks["model_prices"]["blocking"]
     assert not checks["work_dir_lasting"]["ok"] and "may be cleared" in checks["work_dir_lasting"]["detail"]
     assert preflight.ready(list(checks.values()))
+
+
+def test_a_llamaparse_key_without_its_package_blocks_the_run_before_anything_is_kept(tmp_path, monkeypatch):
+    env = {"OPENAI_API_KEY": "k", "LLAMA_CLOUD_API_KEY": "llx", "FLOWMAP_WORK_DIR": str(tmp_path / "work")}
+    monkeypatch.setattr(preflight, "llama_client_installed", lambda: False)
+    checks = by_id(preflight.readiness(env))
+    assert checks["llamaparse"]["blocking"] and "not installed" in checks["llamaparse"]["detail"]
+    assert not preflight.ready(list(checks.values()))
+    monkeypatch.setattr(preflight, "llama_client_installed", lambda: True)
+    assert by_id(preflight.readiness(env))["llamaparse"]["ok"]
+
+
+def test_flex_is_the_default_tier_and_standard_is_only_a_warning(tmp_path):
+    env = {"OPENAI_API_KEY": "k", "FLOWMAP_WORK_DIR": str(tmp_path / "work")}
+    flex = by_id(preflight.readiness(env))["service_tier"]
+    assert flex["ok"] and "half the Standard price" in flex["detail"]
+    standard = by_id(preflight.readiness({**env, "PROTOCOL_V3_SERVICE_TIER": "standard"}))["service_tier"]
+    assert not standard["ok"] and not standard["blocking"] and "twice the Flex price" in standard["detail"]
 
 
 def test_seeding_copies_an_earlier_runs_replies_for_the_same_pdf_and_never_overwrites(tmp_path):

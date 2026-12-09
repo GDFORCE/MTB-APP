@@ -10,9 +10,12 @@ import { ScheduleView } from "./FlowmapSchedule";
 import { addAnswer, addEntry, correctEntry, setBooking, setStepStatus } from "./model";
 import { deviceToday, type FlowmapPatientRecord } from "./patients";
 import { namesOf, plain, short } from "./timeline";
-import type { Entry, FlowRecord, Occurrence, SiteSettings } from "./types";
+import type { Entry, FlowRecord, InputSpec, Occurrence, SiteSettings } from "./types";
 
 type Tab = "schedule" | "record" | "questions";
+
+/** Built into every flow map by the server (backend app/flowmap/participation.py). */
+const END_INPUT = "participation_ended";
 
 export function FlowmapPatientView({ data, loadError, canEdit, role, onBack, persist, confirmRule }: {
   data: FlowmapPatientRecord | null; loadError: string; canEdit: boolean; role: string; onBack: () => void;
@@ -38,6 +41,9 @@ export function FlowmapPatientView({ data, loadError, canEdit, role, onBack, per
 
   const title = data?.patient.subject_id || "Patient";
   const req = data?.requiredInputs;
+  const ended = data?.schedule.participation;
+  const endSpec = req?.inputs.find((i) => i.id === END_INPUT);
+  const events = (req?.inputs ?? []).filter((i) => i.id !== END_INPUT);
   const occurrences: Occurrence[] = data?.schedule.occurrences ?? [];
   const affecting = (data?.schedule.reviewerQuestions ?? []).filter((q) => q.affectsThisSchedule);
   const clarifications = data?.schedule.clarifications ?? [];
@@ -56,6 +62,10 @@ export function FlowmapPatientView({ data, loadError, canEdit, role, onBack, per
         <Banner tone="violet" title={`This patient follows version ${data.version}.`}
           text={`Version ${data.latest.version} of the flow map is ${data.latest.status}. Patients stay on the version they were enrolled on.`} />
       </View>}
+      {ended && <View style={s.banners}>
+        <Banner tone="violet" title={`Participation ended on ${short(ended.ended)}${ended.reason ? ` · ${ended.reason.replace(/_/g, " ")}` : ""}.`}
+          text="Visits from this date on are cancelled. Record any visit that took place before it." />
+      </View>}
       {!!error && <View style={s.banners}><Banner tone="red" title="Not saved." text={error} /></View>}
       <View style={[f.chips, { marginTop: 18 }]}>
         {tabs.map(([key, label]) => <Pressable key={key} testID={`flowmap-patient-tab-${key}`} accessibilityRole="tab"
@@ -71,8 +81,8 @@ export function FlowmapPatientView({ data, loadError, canEdit, role, onBack, per
 
       {tab === "record" && canEdit && req && <View>
         <SiteSettingsForm needed={req.siteSettings} value={data.site} onChange={(site) => void save((r) => r, site)} />
-        {req.inputs.length > 0 && <SectionHead title="What happened" right="events and values" />}
-        {req.inputs.map((i) => <EntryForm key={i.id} spec={i} nextId={nextId} onSave={(e) => void save((r) => addEntry(r, e))} />)}
+        {events.length > 0 && <SectionHead title="What happened" right="events and values" />}
+        {events.map((i) => <EntryForm key={i.id} spec={i} nextId={nextId} onSave={(e) => void save((r) => addEntry(r, e))} />)}
         {req.asks.length > 0 && <SectionHead title="Decisions" right="by the roles the protocol names" />}
         {req.asks.map((a) => <AskForm key={a.id} ask={a} role={role} today={deviceToday()}
           onSave={(answer) => void save((r) => addAnswer(r, answer))} />)}
@@ -81,6 +91,9 @@ export function FlowmapPatientView({ data, loadError, canEdit, role, onBack, per
           onSave={(key, status, date) => void save((r) => setStepStatus(r, key, status, date))} />)}
         <BookingForm occurrences={occurrences} onSave={(key, date) => void save((r) => setBooking(r, key, date))} />
         <Corrections data={data} nextId={nextId} names={names} onSave={(original, entry, reason) => void save((r) => correctEntry(r, original, entry, reason))} />
+        {endSpec && <EndOfParticipation spec={endSpec} data={data} nextId={nextId}
+          onEnd={(e) => void save((r) => addEntry(r, e))}
+          onUndo={(original, entry, reason) => void save((r) => correctEntry(r, original, entry, reason))} />}
       </View>}
 
       {tab === "questions" && <View>
@@ -101,6 +114,39 @@ export function FlowmapPatientView({ data, loadError, canEdit, role, onBack, per
       </View>}
     </>}
   </FlowScreen>;
+}
+
+/** Death, withdrawal of consent, loss to follow-up, or a decision to end participation: built into every flow map.
+ * From its date the server cancels every visit not yet recorded. Recorded by mistake, it is undone by a correction
+ * marked invalid, with the reason, so the original stays on the record. */
+function EndOfParticipation({ spec, data, nextId, onEnd, onUndo }: {
+  spec: InputSpec; data: FlowmapPatientRecord;
+  nextId: () => string; onEnd: (e: Entry) => void; onUndo: (original: string, entry: Entry, reason: string) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const ended = data.schedule.participation;
+  const original = ended && data.record.entries.find((e) => e.id === ended.entry);
+  return <View>
+    <SectionHead title="End of participation" right="death, consent withdrawn, lost to follow-up" />
+    {!ended && <>
+      <Text style={[s.meta, { marginTop: 6 }]}>From this date every visit not yet recorded is cancelled. Stopping study treatment while follow-up continues is not the end of participation.</Text>
+      <EntryForm spec={spec} nextId={nextId} onSave={onEnd} />
+    </>}
+    {ended && original && <View style={s.card}>
+      <Text style={s.title}>Ended on {short(ended.ended)}{ended.reason ? ` · ${ended.reason.replace(/_/g, " ")}` : ""}</Text>
+      {!!ended.details && <Text style={s.meta}>{ended.details}</Text>}
+      <Text style={s.label}>Recorded by mistake? Say why, then undo it</Text>
+      <TextInput style={s.input} value={reason} onChangeText={setReason} placeholder="e.g. recorded on the wrong patient"
+        testID="participation-undo-reason" />
+      {!!error && <Text style={s.error}>{error}</Text>}
+      <Pressable style={s.button} testID="participation-undo" onPress={() => {
+        if (!reason.trim()) { setError("Give the reason first."); return; }
+        setError(""); setReason("");
+        onUndo(original.id, { id: nextId(), input: original.input, dates: original.dates, fields: original.fields, state: "invalid" }, reason.trim());
+      }}><Text style={s.buttonText}>Undo the end of participation</Text></Pressable>
+    </View>}
+  </View>;
 }
 
 /** A correction keeps the original: pick the entry, give the reason, record the right values. */

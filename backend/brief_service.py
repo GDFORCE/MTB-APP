@@ -1,0 +1,317 @@
+"""The brief engine's pure helpers (no database, no HTTP): what Add Patient asks, how an entered record becomes the
+template's inputs, running the saved template safely, and turning its answer into the schedule shape every screen
+already reads (the program engine's: {asOf, visits: [{visit, n, name, status, date, earliest, latest, ...}], ended,
+notes, problems}). Records use the program engine's shape too ({inputs: {id: [{value, date}]}, visits: {V: [{n, date,
+status}]}}), so the same forms, schedule list and patient-app rows work for both engines.
+
+The pipeline itself (backend/brief_engine/) always runs as its own process through ``cli``.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from app.protocol_v3.schedule import service as program_service
+
+ENGINE = Path(__file__).resolve().parent / "brief_engine"
+RUN_TIMEOUT_S = int(os.getenv("BRIEF_TEMPLATE_RUN_TIMEOUT", "20"))
+# How far past today an open-ended series is shown; later occurrences appear as time passes (each read uses today).
+HORIZON_DAYS = int(os.getenv("BRIEF_HORIZON_DAYS", "182"))
+RecordError = program_service.RecordError
+STATUS = {"planned": "planned", "done": "done", "missed": "missed", "cancelled": "cancelled",
+          "on_hold": "waiting", "undated": "waiting", "waiting": "waiting",
+          # another arm's or path's visit: the screens leave it out. Before this it fell through to "waiting", so an
+          # MDMA participant still saw every Stage 2 (placebo-only) visit (NCT00090064, 2026-12-09).
+          "not_applicable": "not_applicable"}
+
+
+def cli(cmd: str, run: Path, stdin: dict | None = None, timeout: float | None = None) -> dict:
+    """Run one engine_cli command on a run folder; its JSON answer (raises RuntimeError with the tail of stderr)."""
+    done = subprocess.run([sys.executable, str(ENGINE / "engine_cli.py"), cmd, str(run)], cwd=str(ENGINE),
+                          input=json.dumps(stdin) if stdin is not None else None, capture_output=True, text=True,
+                          encoding="utf-8", timeout=timeout, env={**os.environ, "PYTHONUTF8": "1"})
+    lines = [x for x in (done.stdout or "").splitlines() if x.strip().startswith("{")]
+    if done.returncode not in (0, 1) or not lines:
+        tail = (done.stderr or done.stdout or "").strip().splitlines()[-6:]
+        raise RuntimeError(" ".join(tail)[-900:] or f"engine {cmd} failed")
+    return json.loads(lines[-1])
+
+
+# ------------------------------------------------------------------------------------------------
+# What is entered for a patient
+
+def _type(t: str | None) -> str:
+    t = (t or "text").lower()
+    return {"bool": "yes_no", "map": "text"}.get(t, t)
+
+
+def _label(identifier: str) -> str:
+    return re.sub(r"[_\s]+", " ", identifier).strip().capitalize()
+
+
+def specs(brief: dict) -> dict:
+    """{inputs: {id: spec}, visits: {id: {name}}}: the rule-book-like map program_service.clean_record checks against.
+    Inputs = the brief's inputs (not actual_visit_dates: visits are entered as visits) + one date per event."""
+    inputs = {}
+    for i in brief.get("inputs") or []:
+        if i["id"] == "actual_visit_dates":
+            continue
+        inputs[i["id"]] = {"id": i["id"], "name": _label(i["id"]), "type": _type(i.get("type")),
+                           "choices": i.get("choices") or None, "stage": i.get("stage"), "note": i.get("note")}
+    for e in brief.get("events") or []:
+        inputs.setdefault(e["id"], {"id": e["id"], "name": f"{e['name']} ({e['id']}): the day it happened",
+                                    "type": "date", "choices": None, "stage": "any", "event": True})
+    visits = {v["id"]: {"name": v.get("name") or v["id"]} for v in brief.get("visits") or []}
+    return {"inputs": inputs, "visits": visits}
+
+
+def clean_record(brief: dict, raw: Any) -> dict:
+    return program_service.clean_record(specs(brief), raw)
+
+
+def outline(brief: dict) -> dict:
+    """What the timeline screens draw from the brief: phases, each visit's phase, kind and nominal timing, the
+    decisions and events, and where each input is asked (its stage: a visit id, "initial", "any" or "ongoing")."""
+    known = {i["id"]: i.get("type") for i in brief.get("inputs") or [] if i.get("id") != "actual_visit_dates"}
+    return {
+        "periods": [{k: p.get(k) for k in ("id", "name", "from_visit", "to_visit")} for p in brief.get("periods") or []],
+        "visits": [{k: v.get(k) for k in ("id", "name", "period", "mode", "week", "day", "day_from", "day_to",
+                                          "window_before", "window_after", "note")} for v in brief.get("visits") or []],
+        "decisions": [{k: d.get(k) for k in ("id", "what", "at", "values", "changes_dates", "effect")}
+                      for d in brief.get("decisions") or []],
+        # Each event's own answers (the template reads them with the event: a withdrawal needs its exit reason),
+        # so "+ Event" can ask them in the same step. Visit-date maps are entered as visits, not here.
+        "events": [{"id": e["id"], "name": e.get("name"), "trigger": e.get("trigger"), "changes_dates": e.get("changes_dates"),
+                    "effects": e.get("effects") or [],
+                    "inputs": [k for k in e.get("inputs") or [] if k in known and known[k] != "map"]}
+                   for e in brief.get("events") or []],
+        "inputs": [{k: i.get(k) for k in ("id", "type", "stage", "choices", "triggers", "note")}
+                   for i in brief.get("inputs") or [] if i.get("id") != "actual_visit_dates"],
+        "activities": [{"activity": a.get("activity"), "variant": a.get("variant"), "visits": a.get("visits") or []}
+                       for a in brief.get("activities") or []],
+    }
+
+
+def enrolment(brief: dict) -> dict:
+    """What Add Patient asks (the program engine's ProgramEnrolment shape): the first visit's date if it took place and
+    the inputs known at the start; everything else is recorded on the patient's schedule when it happens."""
+    sp = specs(brief)
+    visits = [{"id": vid, "name": v["name"]} for vid, v in sp["visits"].items()]
+    drives = {i["id"] for i in brief.get("inputs") or [] if i.get("triggers")}
+    as_spec = [{k: s.get(k) for k in ("id", "name", "type", "choices")} | {"by": "PI / CRC"}
+               | ({"drives": True} if s["id"] in drives else {}) for s in sp["inputs"].values()]
+    start = [x for x, s in zip(as_spec, sp["inputs"].values()) if s.get("stage") == "initial"]
+    # entryVisits is only the fallback: the screen takes the patient's first visit from the template's answer once the
+    # start questions that decide the schedule are answered (2026-12-09: brief.json's first visit is one schedule's -
+    # ARENA's SSA-P2 Screening - and was offered to, and recorded for, every patient whatever their substudy).
+    return {"entryVisits": visits[:1], "entryFromSchedule": True, "startInputs": start, "inputs": as_spec, "visits": visits}
+
+
+def to_inputs(brief: dict, record: dict) -> dict:
+    """An entered record -> the template's ``inputs`` (the contract in brief_engine/prompts/template_writer.md)."""
+    sp = specs(brief)["inputs"]
+    events = {e["id"]: e for e in brief.get("events") or []}
+    out: dict[str, Any] = {"events": [], "actual_visit_dates": {}, "missed_visits": {}, "horizon_days": HORIZON_DAYS}
+    latest = {}
+    for iid, entries in (record.get("inputs") or {}).items():
+        ordered = sorted(entries, key=lambda e: e.get("date") or "")
+        if not ordered:
+            continue
+        if iid in events and sp.get(iid, {}).get("event"):
+            for e in ordered:
+                out["events"].append({"id": iid, "date": str(e["value"])[:10]})
+            continue
+        value = ordered[-1]["value"]
+        if sp.get(iid, {}).get("type") == "yes_no":
+            value = str(value).lower() == "yes"
+        latest[iid] = value
+    out.update(latest)
+    for ev in out["events"]:                       # the event's own inputs, as entered
+        ev.update({k: latest[k] for k in events[ev["id"]].get("inputs") or [] if k in latest})
+    out["events"].sort(key=lambda e: e["date"])
+    for vid, occ in (record.get("visits") or {}).items():
+        for o in occ:
+            key = vid if int(o.get("n") or 1) == 1 else f"{vid}#{o['n']}"
+            out["actual_visit_dates" if o.get("status") == "done" else "missed_visits"][key] = o["date"]
+    return out
+
+
+# ------------------------------------------------------------------------------------------------
+# Running the saved template
+
+def _code_file(code: str, root: Path) -> Path:
+    path = root / "brief_templates" / f"{hashlib.sha256(code.encode('utf-8')).hexdigest()}.py"
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code, encoding="utf-8")
+    return path
+
+
+def run_template(code: str, inputs: dict, today: str, root: Path) -> dict:
+    """generate_schedule(inputs, today) in its own isolated process, with a time limit."""
+    try:
+        done = subprocess.run([sys.executable, "-I", str(ENGINE / "template_runner.py"), "run", str(_code_file(code, root))],
+                              input=json.dumps({"inputs": inputs, "today": today}), capture_output=True, text=True,
+                              encoding="utf-8", timeout=RUN_TIMEOUT_S)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"the template did not finish within {RUN_TIMEOUT_S} s"}
+    except (ValueError, IndexError):
+        return {"ok": False, "error": "the template's runner failed"}
+
+
+def check_template(code_path: Path, handoff: Path, timeout: int = 180) -> dict:
+    """The template's check (every S-rule, every path runs, nominal dates) in its own process: {passed, report}."""
+    try:
+        pages = handoff / "protocol_pages.json"          # for the quotes in BRIEF_DISAGREEMENTS, when the run has them
+        done = subprocess.run([sys.executable, "-I", str(ENGINE / "template_runner.py"), "check", str(code_path),
+                               str(handoff / "brief.md"), str(handoff / "brief.json"),
+                               *([str(pages)] if pages.exists() else [])],
+                              capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+        return json.loads(done.stdout.strip().splitlines()[-1])
+    except subprocess.TimeoutExpired:
+        return {"passed": False, "report": [f"TIMEOUT: the checks did not finish within {timeout} s"]}
+    except (ValueError, IndexError):
+        return {"passed": False, "report": ["The check crashed"]}
+
+
+_RULES_MODULE = None
+
+
+def _rules_module():
+    """brief_engine/template_runner.py's pure rule helpers (stdlib only), loaded under its own name."""
+    global _RULES_MODULE
+    if _RULES_MODULE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("brief_template_rules", ENGINE / "template_runner.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _RULES_MODULE = module
+    return _RULES_MODULE
+
+
+def visit_rules(brief: dict, brief_md: str | None) -> tuple[dict[str, dict], dict[str, list[str]]]:
+    """({S-id: {ids, text}}, {visit id: [S-ids that concern it]}) from the saved brief.md."""
+    if not brief_md:
+        return {}, {}
+    tr = _rules_module()
+    rules = tr.parse_rules(brief_md)
+    at: dict[str, list[str]] = {}
+    for sid, visits in tr.rule_visits(rules, brief).items():
+        for v in visits:
+            at.setdefault(v, []).append(sid)
+    return rules, at
+
+
+def visit_conditions(entry: dict, visit: str, rules: dict[str, dict], at: dict[str, list[str]],
+                     event_ids: set[str] | frozenset[str] = frozenset()) -> list[dict]:
+    """Every rule that concerns this visit, with the state the template reported for this patient (met / not_met /
+    waiting / always), or "not_shown" when the template left it out, so no condition at a visit is ever hidden.
+    ``events``: the protocol events the rule names, which staff can log from this visit."""
+    reported: dict[str, dict] = {}
+    for c in entry.get("conditions") or []:
+        if isinstance(c, dict):
+            m = re.fullmatch(r"S?(\d+)", str(c.get("rule") or "").strip())
+            if m:
+                reported[f"S{m.group(1)}"] = c
+    applied = {f"S{m.group(1)}" for r in entry.get("rules") or [] if (m := re.fullmatch(r"S?(\d+)", str(r).strip()))}
+    out = []
+    for sid in list(dict.fromkeys(at.get(visit, []) + list(reported))):
+        c = reported.get(sid) or {}
+        state = str(c.get("state") or ("met" if sid in applied else "not_shown"))
+        out.append({"rule": sid, "text": (rules.get(sid) or {}).get("text") or "", "state": state,
+                    "note": str(c.get("note") or ""),
+                    "events": [t for t in (rules.get(sid) or {}).get("ids") or [] if t in event_ids]})
+    return out
+
+
+def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None) -> dict:
+    """The template's answer in the schedule shape the screens read. With the brief's text, every visit also carries
+    ``conditions``: all the protocol rules that concern it and their state for this patient."""
+    rules, at = visit_rules(brief, brief_md)
+    event_ids = {str(x.get("id")) for x in brief.get("events") or [] if x.get("id")}
+    names = {v["id"]: v.get("name") or v["id"] for v in brief.get("visits") or []}
+    acts: dict[str, list[str]] = {}
+    for a in brief.get("activities") or []:
+        label = a["activity"].replace("_", " ") + (f" ({a['variant'].replace('_', ' ')})" if a.get("variant") else "")
+        for vid in a.get("visits") or []:
+            acts.setdefault(vid, []).append(label)
+    visits = []
+    for e in value.get("visits") or []:
+        if not isinstance(e, dict):
+            continue
+        raw_id = str(e.get("id") or e.get("visit") or "?")
+        visit = str(e.get("visit") or raw_id.split("#")[0])
+        n = e.get("n") or (int(raw_id.split("#")[1]) if "#" in raw_id and raw_id.split("#")[1].isdigit() else 1)
+        status = STATUS.get(str(e.get("status") or "planned"), "waiting")
+        note = str(e.get("note") or "")
+        dose = e.get("dose_status")
+        visits.append({
+            "visit": visit, "n": n, "name": str(e.get("name") or names.get(visit) or raw_id), "status": status,
+            "date": e.get("actual") or e.get("target"), "earliest": e.get("window_start"), "latest": e.get("window_end"),
+            "waiting": (note or "an entry") if status == "waiting" and not (e.get("target") or e.get("actual")) else None,
+            "because": "; ".join(x for x in (note, f"dose: {dose}" if dose else "") if x), "rules": e.get("rules") or [],
+            # the template's own list for this patient when it gives one (another arm's tests left out), else the brief's
+            "activities": ([str(x) for x in e["activities"]] if isinstance(e.get("activities"), list)
+                           else acts.get(visit, [])),
+            "conditions": visit_conditions(e, visit, rules, at, event_ids),
+        })
+    notes = [f"{f.get('rule') or ''} {f.get('msg') or ''}".strip() for f in value.get("flags") or [] if isinstance(f, dict)]
+    notes += [f"Needed: {p.get('input')} for {', '.join(p.get('needed_for') or [])}" for p in value.get("pending_inputs") or []
+              if isinstance(p, dict) and p.get("input")]
+    ended = value.get("ended") if isinstance(value.get("ended"), dict) else None
+    end_day = str((ended or {}).get("date") or "")[:10]
+    if end_day:
+        # Once participation has ended nothing unrecorded can still be planned: a visit whose window closed before the
+        # end was missed; any other is cancelled by the end.
+        for v in visits:
+            if v["status"] in ("planned", "waiting"):
+                # its window's last day, else its own date: a visit due before the end and not recorded was missed,
+                # not cancelled (a withdrawal on 20 Jan does not cancel the unrecorded visit of 16 Jan, 2026-12-09)
+                closed = str(v.get("latest") or v.get("date") or "")[:10]
+                v["status"] = "missed" if closed and closed < end_day else "cancelled"
+                v["because"] = "; ".join(x for x in (v["because"], f"participation ended {end_day}") if x)
+                v["waiting"] = None
+    out = {"asOf": as_of, "visits": visits, "ended": ended, "notes": notes, "path": value.get("path"),
+           "schedule": value.get("schedule"),
+           # inputs this patient is not asked (another arm's or path's questions); optional in the template contract
+           "notAsked": [str(x) for x in value.get("inputs_not_needed") or [] if isinstance(x, str)],
+           # where this patient is asked an input staged at another schedule's visit (optional in the contract)
+           "askedAt": {str(k): str(v) for k, v in (value.get("inputs_at") or {}).items()}
+           if isinstance(value.get("inputs_at"), dict) else {}}
+    return out
+
+
+def dates(doc: dict, record: dict, as_of: str, root: Path) -> dict:
+    """One patient's schedule on ``as_of`` from the trial's saved brief + template."""
+    tpl = doc.get("template") or {}
+    if not tpl.get("code"):
+        return {"asOf": as_of, "error": "This trial's schedule template has not been generated yet", "visits": [],
+                "ended": None, "notes": []}
+    ran = run_template(tpl["code"], to_inputs(doc["brief"], record or {}), as_of, root)
+    if not ran.get("ok"):
+        return {"asOf": as_of, "error": f"The schedule could not be worked out: {ran.get('error')}", "visits": [],
+                "ended": None, "notes": []}
+    return normalize(doc["brief"], ran["value"], as_of, doc.get("brief_md"))
+
+
+def summary(result: dict) -> dict:
+    """The program engine's status + next visit; when nothing is plainly planned, the first dated visit that waits
+    for an entry (a template holds later visits until a gate such as randomization is entered)."""
+    out = program_service.summary(result)
+    if out.get("next_visit") or result.get("error"):
+        return out
+    waiting = sorted((e for e in result.get("visits") or [] if e.get("status") == "waiting" and e.get("date")
+                      and e["date"] >= (result.get("asOf") or "")), key=lambda e: e["date"])
+    if waiting:
+        e = waiting[0]
+        out["next_visit"] = {"id": f"{e['visit']}#{e.get('n') or 1}", "name": e.get("name") or e["visit"],
+                             "seq": (result.get("visits") or []).index(e) + 1, "scheduled_date": e["date"],
+                             "status": "scheduled", "window_start": e.get("earliest"), "window_end": e.get("latest")}
+    return out

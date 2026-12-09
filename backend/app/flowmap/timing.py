@@ -51,11 +51,39 @@ def merge_unknown(*values: object) -> Unknown:
 
 
 def convention(conventions: dict | None, name: str):
-    """A protocol convention's value: `{"value": ..., "source": ...}`; None when unstated or pending."""
+    """A protocol convention's value: `{"value": ..., "source": ...}`; None when unstated or pending (also a pending
+    marker written inside the value, `{"value": {"pending": "Q1"}}`, which the checker reports as a shape slip)."""
     item = (conventions or {}).get(name)
     if isinstance(item, dict):
-        return None if "pending" in item else item.get("value")
+        if "pending" in item:
+            return None
+        value = item.get("value")
+        return None if isinstance(value, dict) and "pending" in value else value
     return item
+
+
+def _zone(name: object) -> ZoneInfo | None:
+    if not isinstance(name, str) or not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (ValueError, KeyError, OSError):  # ZoneInfoNotFoundError is a KeyError
+        return None
+
+
+def _weekdays(value: object) -> frozenset[int] | None:
+    if isinstance(value, (list, tuple)) and value and all(isinstance(d, str) and d in WEEKDAYS for d in value):
+        return frozenset(WEEKDAYS.index(d) for d in value)
+    return None
+
+
+def _dates(value: object) -> frozenset[date] | None:
+    if not isinstance(value, (list, tuple)):
+        return None
+    try:
+        return frozenset(date.fromisoformat(h) for h in value)
+    except (TypeError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -70,6 +98,8 @@ class Calendar:
 
     @classmethod
     def build(cls, conventions: dict | None = None, site: dict | None = None) -> "Calendar":
+        """A value that cannot be read counts as not stated, so the dates that need it wait instead of the build
+        failing; the checker reports such a convention (bad_convention / convention_shape) for correction."""
         site = site or {}
         zone = site.get("timezone") or convention(conventions, "timezone")
         working = convention(conventions, "workingDays") or site.get("workingDays")
@@ -78,18 +108,22 @@ class Calendar:
             holidays: frozenset[date] | None = frozenset()
         elif holidays_rule == "site":
             listed = site.get("holidays")
-            holidays = frozenset(date.fromisoformat(h) for h in listed) if listed is not None else None
+            holidays = _dates(listed) if listed is not None else None
         else:
-            holidays = frozenset(date.fromisoformat(h) for h in holidays_rule)
+            holidays = _dates(holidays_rule)
         month = convention(conventions, "monthLength")
         month_days = month.get("days") if isinstance(month, dict) else month if isinstance(month, int) else None
+        if not isinstance(month_days, int) or isinstance(month_days, bool) or month_days <= 0:
+            month_days = None
+        month_end = convention(conventions, "monthEnd")
+        day_numbering = convention(conventions, "dayNumbering")
         return cls(
-            tz=ZoneInfo(zone) if zone else None,
-            working=frozenset(WEEKDAYS.index(d) for d in working) if working else None,
+            tz=_zone(zone),
+            working=_weekdays(working),
             holidays=holidays,
             month_days=month_days,
-            month_end=convention(conventions, "monthEnd"),
-            day_numbering=convention(conventions, "dayNumbering"),
+            month_end=month_end if isinstance(month_end, str) and month_end in MONTH_END else None,
+            day_numbering=day_numbering if isinstance(day_numbering, str) and day_numbering in DAY_NUMBERING else None,
         )
 
 

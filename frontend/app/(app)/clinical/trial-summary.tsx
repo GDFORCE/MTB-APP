@@ -47,6 +47,8 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { getCanonicalSchedules } from "@/src/features/uctsm/api";
 import type { CanonicalScheduleRow } from "@/src/features/uctsm/api";
 import { getKitModel, type SavedKitModel } from "@/src/features/kit/api";
+import { getTrialProgram, type SavedProgram } from "@/src/features/program/api";
+import { getTrialBrief, type SavedBrief } from "@/src/features/brief/api";
 import { computeKitSchedule, todayIso } from "@/src/features/kit";
 import { nextVisit } from "@/src/features/kit/participant";
 import type {
@@ -231,6 +233,9 @@ export default function TrialSummary() {
   const [versions, setVersions] = useState<Version[]>([]);
   const [canonicalSchedules, setCanonicalSchedules] = useState<CanonicalScheduleRow[]>([]);
   const [kitSaved, setKitSaved] = useState<SavedKitModel | null>(null);
+  // The schedule program saved by Add Trial (program_routes.py); 404 (or no access) just means none.
+  const [programSaved, setProgramSaved] = useState<SavedProgram | null>(null);
+  const [briefSaved, setBriefSaved] = useState<SavedBrief | null>(null);
   const [kitHistory, setKitHistory] = useState<Record<number, SavedKitModel>>({});
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -314,6 +319,16 @@ export default function TrialSummary() {
         setKitSaved(null);
         setKitHistory({});
       }
+      try {
+        setProgramSaved(await getTrialProgram(id));
+      } catch {
+        setProgramSaved(null);
+      }
+      try {
+        setBriefSaved(await getTrialBrief(id));
+      } catch {
+        setBriefSaved(null);
+      }
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Couldn't load this trial summary.");
     } finally {
@@ -346,6 +361,11 @@ export default function TrialSummary() {
     if (subject.flowmap_schedule) {
       // Worked out on the server from the trial's approved flow map; site staff only, like kit.
       router.push({ pathname: "/(app)/clinical/flowmap-patient", params: { id: subject.id } });
+      return;
+    }
+    if (subject.program_schedule) {
+      // Worked out on the server by the trial's approved schedule program; site staff only, like the flow map.
+      router.push({ pathname: "/(app)/clinical/program-patient", params: { id: subject.id } });
       return;
     }
     if (!subject.uctsm_patient_id) return;
@@ -701,7 +721,7 @@ export default function TrialSummary() {
                   testID={`subject-${subject.id}`}
                   onPress={() => openSubject(subject)}
                   disabled={!subject.uctsm_patient_id && !(subject.kit_schedule && subject.kit)
-                    && !(subject.flowmap_schedule && !sponsorLike)}
+                    && !(subject.flowmap_schedule && !sponsorLike) && !(subject.program_schedule && !sponsorLike)}
                   style={s.subjectCard}
                 >
                   <View style={s.between}>
@@ -746,7 +766,8 @@ export default function TrialSummary() {
                     <PatientField label="VISIT TYPE" value={visit?.visit_type || "—"} />
                     <PatientField label="VISIT DATE" value={scheduledDateLabel(visit?.scheduled_date)} />
                   </View>
-                  {(subject.uctsm_patient_id || subject.kit_schedule || (subject.flowmap_schedule && !sponsorLike)) && (
+                  {(subject.uctsm_patient_id || subject.kit_schedule || (subject.flowmap_schedule && !sponsorLike)
+                    || (subject.program_schedule && !sponsorLike)) && (
                     <View style={s.subjectVisits}>
                       <Text style={s.viewScheduleLink}>View protocol schedule ›</Text>
                     </View>
@@ -790,7 +811,47 @@ export default function TrialSummary() {
             {!!recruitment?.workflow_calendar_counts?.participants && <Text style={s.versionMeta}>
               {recruitment.workflow_calendar_counts.completed_visits} recorded visits · {recruitment.workflow_calendar_counts.open_bookings} open bookings
             </Text>}
-            {(kitSaved || ["sponsor", "cro", "pi"].includes(user?.role || "")) && (
+            {briefSaved && (
+              <Pressable
+                testID="brief-schedule-summary"
+                onPress={() => router.push({
+                  pathname: "/(app)/sponsor/brief-review",
+                  params: { id: trial.id, trialName: trial.protocol_id || trial.title || "" },
+                })}
+                style={s.versionRow}
+              >
+                <View style={s.versionBadge}><CalendarDays size={14} color={colors.primary} /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.versionTitle}>{`Visit schedule · version ${briefSaved.version}`}</Text>
+                  <Text style={s.versionMeta}>
+                    {`${briefSaved.view.visits.length} visits · ${briefSaved.view.inputs.length} inputs · `
+                      + (briefSaved.status === "ready" ? "schedule template ready" : "schedule template not ready")}
+                  </Text>
+                </View>
+                <ChevronRight size={15} color={colors.mutedFg} />
+              </Pressable>
+            )}
+            {programSaved && (
+              <Pressable
+                testID="program-schedule-summary"
+                onPress={() => router.push({
+                  pathname: "/(app)/sponsor/program-review",
+                  params: { id: trial.id, trialName: trial.protocol_id || trial.title || "" },
+                })}
+                style={s.versionRow}
+              >
+                <View style={s.versionBadge}><CalendarDays size={14} color={colors.primary} /></View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.versionTitle}>{`Schedule program version ${programSaved.version} · ${programSaved.status}`}</Text>
+                  <Text style={s.versionMeta}>
+                    {`${programSaved.ruleBook.visits.length} visits · ${programSaved.ruleBook.rules.length} rules · `
+                      + (programSaved.state.readyForUse ? "ready for use" : "not ready for use yet")}
+                  </Text>
+                </View>
+                <ChevronRight size={15} color={colors.mutedFg} />
+              </Pressable>
+            )}
+            {!programSaved && !briefSaved && (kitSaved || ["sponsor", "cro", "pi"].includes(user?.role || "")) && (
               <Pressable
                 testID="kit-schedule-summary"
                 onPress={() => router.push({

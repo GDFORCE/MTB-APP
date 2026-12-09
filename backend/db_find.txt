@@ -1,0 +1,2 @@
+./uctsm-dev.db
+UCTSM_DATABASE_URL=sqlite:///./uctsm-dev.db

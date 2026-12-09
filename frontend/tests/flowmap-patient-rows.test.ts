@@ -72,3 +72,15 @@ test("a participant's visit lists what will be done there, from the protocol's s
     { label: "Physical Examination", description: "only if not done within 30 days" },
   ]); // staff rules are not shown to the participant
 });
+
+test("after participation ends, the cancelled visits are not listed to the participant", () => {
+  const rows = flowmapVisitRows({
+    patient: { trial_id: "T1" }, graph: GRAPH,
+    schedule: { occurrences: [
+      occ({ key: "dose#c1", status: "done", actual: "2026-01-05" }),
+      occ({ key: "dose#c2", target: "2026-01-26", status: "cancelled", ended: true }),
+      occ({ key: "et#1", step: "et", name: "Early termination visit", kind: "VISIT", lane: null, target: "2026-02-10" }),
+    ] },
+  });
+  assert.deepEqual(rows.map((r) => [r.id, r.status]), [["dose#c1", "completed"], ["et#1", "scheduled"]]);
+});

@@ -1,0 +1,2362 @@
+--- a/backend/app/protocol_v3/visits/requests.py
++++ b/backend/app/protocol_v3/visits/requests.py
+@@ -6,6 +6,10 @@
+ No closed lists (owner's rule, 2026-12-01): labels, link names and what a link changes are the AI's own words when
+ the examples do not fit; details no field can hold go in "more"; what no item can hold goes in "unplaced". The
+ program keeps all of it and shows it for review.
++
++vi-2 (the default) is the schedule rule book: stage 2 and 2b merged into one step, so no condition list is needed.
++It adds inputs (what the site enters), rules (every if-then in full, with structured effects where they fit and the
++protocol's words where they do not), timing amounts as numbers, conventions, questions and excluded requirements.
+ """
+ 
+ from __future__ import annotations
+@@ -13,8 +17,11 @@
+ import json
+ from typing import Any
+ 
+-INSTRUCTIONS_VERSION = "vi-1"
+-VERSIONS = ("vi-1",)
++#: vi-2 (2026-12-01): the schedule rule book. One step finds every visit, how visits relate, who gets each one, every
++#: input the site enters and every if-then rule, with no separate condition list. vi-1 (the visit map that needed the
++#: finished condition list) is kept word for word; its hash is pinned in a test.
++INSTRUCTIONS_VERSION = "vi-2"
++VERSIONS = ("vi-1", "vi-2")
+ 
+ COMMON = """\
+ You map the VISITS of the clinical trial protocol given in the next message: every planned contact with a
+@@ -138,10 +145,205 @@
+ """
+ 
+ 
++VI2 = """\
++You write the SCHEDULE RULE BOOK of the clinical trial protocol given in the next message: everything a program needs
++to work out every participant's visits and their dates from what the site enters, at the start or at any time during
++the study. A later step writes that program from your rule book alone, so whatever you leave out is missing from every
++participant's schedule. You do not summarise the protocol, you do not write code, and you never invent: everything you
++report is supported by exact quotations from the protocol.
++
++READ THE WHOLE PROTOCOL
++- The schedule table is one source, not the only one. The synopsis, definitions, study design, procedures, treatment
++  and dosing, safety, follow-up, withdrawal, early termination, sub-studies, appendices and the table's footnotes often
++  state visits, time points, anchors, windows, repeats, conditions and routes the table does not show. Visits may be
++  named differently in different places; one visit is one item with all its names as aliases.
++- Find every requirement of the form "if or when X happens or holds, Y must / should / may happen, change or stop",
++  whatever its wording. Many are written without "if", "when" or "then": eligibility and population restrictions;
++  laboratory or clinical thresholds; treatment instructions, durations and dose levels; dose changes, holds,
++  resumption and discontinuation; withdrawal and loss to follow-up; pregnancy; adverse events; visit timing, windows,
++  recurrence and dependencies; procedure order; conditional assessments; schedule-table marks and footnotes; flowchart
++  branches; exceptions; investigator, sponsor or committee decisions; follow-up; study, site or cohort stopping.
++- A requirement belongs in the rule book when it decides who has which visit, when a visit happens, how often, whether
++  it still happens, what is done at it, or how. Everything else the section requires (objectives, statistics, pharmacy
++  storage, record keeping, reporting duties that add no visit and no action at a visit) goes in "excluded" with why,
++  so nothing is dropped silently. When unsure, keep it in the rule book.
++- Keep distinct requirements distinct: a different trigger, threshold, population, timing or outcome is a different
++  rule, even when one sentence states both. Each effect is its own item. The ways of one decision are the options of
++  one branch.
++
++WHAT THE ITEMS ARE
++- VISIT: any planned contact or time point at which something is done for, given to or recorded about a participant:
++  clinic visits, screening, procedure or dosing days, admissions and discharges, telephone or video calls, home
++  visits, sample time points (pre-dose, +2 h), diary or questionnaire time points, follow-up contacts, unscheduled
++  visits, early-termination and end-of-study visits. A visit that repeats (every cycle, annually) is one item with its
++  repeat.
++- EVENT: something that happens that visits, timing or routes depend on but that is not itself a visit:
++  randomisation, consent, first or last dose, the implant, a result, progression, pregnancy, an adverse event,
++  withdrawal, death, loss to follow-up, a committee decision, study closure.
++- BRANCH: a point where participants go different ways: arms, cohorts, eligibility outcomes, decisions, or events that
++  add, remove or end visits. Each way is an OPTION, with the visits it adds, removes or ends.
++- INPUT: something the site enters that the schedule depends on: a date (consent, Day 1, the implant, a dose change,
++  withdrawal), a decision or outcome (cohort, eligible or not, arm, dose level), an answer or a value (a side effect
++  present, a laboratory value). Every branch is decided by an input (or by an event an input records), and every event
++  the schedule depends on is recorded by an input. The actual date and time of each visit is always entered: do not
++  list it as an input.
++- RULE: one "if or when X, then Y" requirement, written in full: what triggers it, every effect, what happens
++  otherwise, and its exceptions. A rule that fits none of the fields is still a rule: write it in your own words in
++  "text" and in its effects, with its quotation. Never leave a rule out because it is unusual.
++- LINK: any other relationship between two items: a visit's date counted from another visit or an event, an order, a
++  minimum gap, a visit moving when another moves, visits held together.
++- CONVENTIONS: how the protocol counts time, only where it says so: day numbering (is the first day Day 0 or Day 1),
++  what a week or a month is, business days, holidays, time zone, and whether later visits are counted from the
++  planned or the actual date of the visit they follow.
++
++OPEN LABELS - NO CLOSED LISTS
++- "label" (visits, events, branches), "name" (links), an input's "type", an effect's "do", an amount's "means" and the
++  shape of a test are your own words. The examples are not a list to choose from: when none fits exactly, write your
++  own. Link names are UPPER_SNAKE_CASE (COUNTED_FROM, MIN_GAP, SHIFTS_WITH_PREVIOUS_VISIT, or a new one).
++- "changes" on a link says which part of its target it changes: "when" (date or time), "whether" (it happens at all),
++  "what" (what is done at it), "how_many" (how often or how many times), "how" (how it is done). If it changes
++  something none of these says, write your own word and explain it in "plain".
++- A detail the protocol states that no field of a shape holds goes in "more" on that item, as
++  {"name":{"v":"...","ev":["e2"]}}. Never leave out something the protocol states because no field fits.
++
++RULES FOR EVERY TASK
++- Use only the protocol. Never guess, round, convert or fill in a usual value. "6 months" stays "6 months"; give days
++  only where the protocol itself gives them.
++- Modality follows the protocol's wording: must = must, shall, will, is/are to be, is/are required, needs to;
++  should = should, is recommended; may = may, can, optional, at the discretion of, is permitted; must_not = must not,
++  will not, shall not, is not permitted; may_not = may not, need not; "unstated" only when there is no such wording.
++- Field values F: {"s":"stated","v":"...","ev":["e1"]} when the protocol states it; {"s":"na"} when it does not
++  apply; {"s":"not_specified"} when the protocol does not say; {"s":"unresolved","v":"what is unclear"} when it is
++  ambiguous, contradictory, or stated only in a document that is not in this protocol (a charter, a manual).
++- Ids: use the ids already given (V01, E02, B03, option B03.o1, input I04, rule R007, link L004). A new item gets an
++  id beginning with "new:" (new:V1, new:E1, new:B1, new:I1, new:R1, new:L1); refer to it by that id within the same
++  reply.
++- References between items are ids, never names: "from":"V02", not "the implant visit". An activity is referred to as
++  "V04/<activity name>". If something a rule or a timing depends on is not yet an item, add it as an item.
++- Evidence: every item has a primary quotation where it is stated, and supporting quotations for what other places
++  add. A quotation is copied character for character from ONE page: the shortest passage that supports the point, at
++  most 300 characters; join pieces of the same page with "..." only when needed (at most 3 pieces of at least 4
++  words). "page" is the physical page number from the '<!-- Page N -->' marker, never a printed page number. "part":
++  "pdf_text", "table" (a table as read by LlamaParse), "diagram", "picture_text" or "page_image_text". Every number
++  you give (an amount, a threshold, a count) appears in a quotation of that item.
++- When something the schedule needs is unclear, contradictory, or stated only in another document, add one question
++  a person can answer to "questions", with the quotations that make it unclear. Never ask about what the protocol
++  states.
++- Reply with one JSON object only, in the shape of the task, written compact on one line with no indentation. Leave
++  out empty lists and empty optional fields.
++
++TIMING (on a visit, and on a rule's effect that happens at a stated time)
++{"from":F (the id of the visit, event or input its date is counted from),
++ "basis":F ("planned" or "actual": counted from the planned or the actual date of "from"; not_specified when the
++  protocol does not say),
++ "offset":F (as written: "Month 3", "14 days after", "within 30 days of"),"window":F (as written),
++ "repeat":F (as written),"until":F (what ends a repeat, or how many times, as written),
++ "amounts":[{"value":3,"unit":"month","means":"offset"}],"more":{}}
++- "amounts" holds every number of the timing, each as a number with its unit and what it means: "offset" (after
++  "from"), "day_number" ("Day 14"), "week_number" ("Week 2"), "month_number" ("Month 3"), "window_before",
++  "window_after", "earliest", "latest", "every" (a repeat's interval), "times" (how many times), "until" (a repeat
++  stops at this amount), or your own word. A list of time points ("Months 3, 6, 9") is one amount per value. For
++  something before its anchor, keep the value positive and add "direction":"before".
++
++SHAPES
++Visit: {"id":"V01","name":"...","aliases":["other names used for it, as written"],
++ "label":"your words, e.g. clinic visit, telephone call, procedure day, sample time point, unscheduled visit",
++ "seq":1 (its place in time among all visits, earliest first; the same number for visits on the same day),
++ "forEveryone":true|false (false when only some participants get it; a branch option or a rule then adds it),
++ "entry":true (only the first visit of the study), "end":true (only a visit that ends participation),
++ "timing":TIMING,"mode":F,"table":[{"page":10,"column":"the column heading as printed"}],
++ "activities":[{"name":"...","if":"when only in some cases, as written","on":["B04.o1","I07"] (what decides it),
++  "table":{"page":10,"row":"the row heading as printed","group":"the group heading above the row, if any"},
++  "ev":["e3"]}],
++ "ev":{"primary":"e1","supporting":["e2"]},"unresolved":["..."],"note":"...","more":{}}
++Event: {"id":"E01","name":"...","label":"...","canHappen":{"at":"V02"} or {"from":"V02","to":"V09"} or F,
++ "ev":{...},"more":{}}
++Branch: {"id":"B01","name":"...","label":"...",
++ "decided":{"at":"V01"} (decided at that visit) or {"at":"start"} (decided before the first visit: a cohort, part or
++  arm a participant enters the study in) or {"from":"V02","to":"V09"} (can happen any time in that span)
++  or {"event":"E03"},
++ "exclusive":true (one option per participant; false when several can apply together),
++ "options":[{"id":"o1","label":"...","if":"as written","on":["I02"] (the inputs whose values pick it),
++  "requires":["B02.o1"] (all of them),"requiresAny":["B03.o1","B04.o1"] (at least one of them),
++  "then":{"adds":["V12"],"removes":["V07"],"ends":false,"keeps":["V13"],"more":{}},"ev":["e5"]}],
++ "otherwise":{an option for the case the protocol gives as the default, "then":{} when nothing changes} or null,
++ "ev":{...},"more":{}}
++ - "adds": visits only participants on this option get (every visit with forEveryone false is added by an option or
++   a rule); "removes": visits they no longer get; "ends": participation ends at the decision, except the visits in
++   "keeps".
++ - When groups of participants have different visits from their first visit on (cohorts with their own screening),
++   the branch is decided at "start" and each option adds its group's visits, the first one included.
++ - A decision taken at whichever of several visits comes first (dose increased at Day 14, else Month 1, else Month 3)
++   is one branch decided at the first of them, with one option per outcome.
++Input: {"id":"I01","name":"...","type":"date|date_time|choice|yes_no|number|text, or your own word",
++ "choices":["..."] (for a choice, as written),"unit":"..." (for a number),
++ "records":"E03" (the event it records) and/or "decides":"B02" (the branch it decides),
++ "when":{"at":"V05"} or {"at":"start"} or {"from":"V03","to":"V13"} (when it can be entered),
++ "by":"who enters or decides it, as written","repeats":true (when it can be entered more than once),
++ "ev":{...},"more":{}}
++Rule: {"id":"new:R1","name":"<= 12 words","text":"the whole rule in one plain sentence",
++ "when":{"text":"the trigger, as written","on":["E05","B03.o1","I04","V05"] (every item it depends on),
++  "test":[{"input":"I04","equals":"no"},{"input":"I09","op":">","value":3,"unit":"x ULN"},{"option":"B03.o1"},
++   {"event":"E05"},{"visit":"V05","status":"done"}] (as far as it can be written this way; your own shape if not)},
++ "for":{"text":"who it applies to, as written","on":["B01.o1"]},
++ "then":{"adds":["V14"],"removes":["V07"],"ends":false,"keeps":["V16"],
++  "effects":[{"do":"your word, e.g. add_visit, cancel_visits, end_participation, change_dose, hold_dose,
++   resume_dose, add_activity, remove_activity, move_visit, pause_schedule, change_repeat",
++   "target":"V14" or "V05/Physical exam" or "I06", or the protocol's words when it is not an item,
++   "timing":TIMING (when the effect happens, if stated),"modality":"must","text":"the effect as written",
++   "ev":["e4"]}]},
++ "else":{the same shape as "then", for what the protocol says happens otherwise} or null,
++ "exceptions":[{"text":"...","on":["I08"],"ev":["e6"]}],
++ "ev":{"primary":"e1","supporting":["e2"]},"more":{}}
++ - "adds", "removes", "ends", "keeps": the visits the rule adds, removes or ends, by id (the program builds paths from
++   them and from the branch options). "effects": every effect, each its own item, including those (doses,
++   activities, timing) these lists cannot hold.
++ - A rule triggered only by a branch option names the option in "when.on"; a rule triggered by an event, an input or
++   a value names that event or input (and any option it also needs).
++Link: {"id":"new:L1","name":"UPPER_SNAKE","from":"V02","to":"V04" or "V04/activity name","changes":["when"],
++ "rule":"the protocol's own words, shortened","plain":"one plain sentence",
++ "numbers":[{"value":"1","unit":"month","means":"offset"}],"if":{"text":"...","on":["B01.o2"]},"ev":{...},"more":{}}
++Conventions: {"day_numbering":F,"week":F,"month":F,"business_days":F,"holidays":F,"time_zone":F,
++ "visit_dates_from":F (later visits counted from planned or actual dates),"your_own_name":F}
++Question: {"question":"one question a person can answer","about":["V12"],"why":"what is unclear","ev":["e8"]}
++Excluded: {"text":"the requirement, shortened","why":"why it decides no visit, date or action at a visit","ev":["e9"]}
++Unplaced: {"text":"...","why":"why no item can hold it","ev":["e9"]} (a last resort: a rule can hold almost
++ anything)
++Evidence map: "evidence":{"e1":{"page":12,"part":"pdf_text","quote":"..."}}
++
++TASKS (the last message names one)
++FRAME: list every visit, event, branch and input of the whole protocol, from every section, with ids V01.., E01..,
++ B01.., I01.. in time order, and the conventions the protocol states. Give for each visit: name, aliases, label, seq,
++ forEveryone, entry, end, table; for each branch: decided, exclusive and options (id, label, if, on, then); for each
++ input: name, type, choices, records, decides, when. Leave timing, activities, rules and links to the later tasks.
++ Reply {"visits":[],"events":[],"branches":[],"inputs":[],"conventions":{},"evidence":{}}.
++DETAIL: the TARGET section, the current rule book and the program's reading of the tables are given. Report
++ everything the target section states, reading the whole protocol for what the target refers to: new items, and for
++ an existing item the fields the target states or corrects (the item's id with those fields only); every visit's
++ timing with its amounts; every rule and link the target states; the conventions it states; questions; and, in
++ "excluded", what it requires that decides no visit, date or action at a visit.
++ Reply {"visits":[],"events":[],"branches":[],"inputs":[],"rules":[],"links":[],"conventions":{},"questions":[],
++ "excluded":[],"unplaced":[],"evidence":{}}.
++REPAIR: the listed quotations were not found on their stated pages. For each, give the quotation copied exactly
++ from the protocol with its page and part, or {"drop":true} when no passage supports it.
++ Reply {"evidence":{"e3":{"page":..,"part":"..","quote":".."}}}.
++REVIEW: the TARGET section, the current rule book and the program's problems for the target are given. Find only
++ what is missing or wrong: visits, events, branches, options, inputs, rules, effects or links the target states that
++ the rule book lacks, and wrong fields; answer every problem (fix it in the rule book, or say why it is right in
++ "answers"). Reply as DETAIL, plus "remove":[{"id":"R007","why":"..."}] for items that are wrong and
++ "answers":[{"problem":"P012","answer":"..."}].
++"""
++
++
+ def instructions(version: str = INSTRUCTIONS_VERSION) -> str:
+     if version not in VERSIONS:
+         raise ValueError(f"unknown instructions version {version!r}; known: {', '.join(VERSIONS)}")
+-    return COMMON
++    return COMMON if version == "vi-1" else VI2
++
++
++def is_rule_book(version: str) -> bool:
++    """vi-2 and later: the rule book, made without a separate condition list."""
++    return version != "vi-1"
+ 
+ 
+ def prefix(markdown: str, version: str = INSTRUCTIONS_VERSION) -> list[dict[str, Any]]:
+@@ -194,3 +396,36 @@
+ 
+ def compact_json(value: Any) -> str:
+     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
++
++
++# ------------------------------------------------------------------------------------------------
++# vi-2 (the rule book): the same tasks without the condition list. The vi-1 functions above stay unchanged, so a
++# vi-1 run's saved requests keep their keys.
++
++def shared_block_v2(title: str, map_text: str, tables: str) -> dict[str, Any]:
++    """The second cached block of a rule-book run: identical for every call of one stage."""
++    return {"role": "user", "content": "\n\n".join([f"CURRENT RULE BOOK ({title}):\n{map_text or '(empty)'}", tables])}
++
++
++def task_frame_v2(tables: str) -> str:
++    return "\n\n".join(["TASK: FRAME", tables])
++
++
++def task_detail_v2(section: dict[str, Any], copy: str | None, problems: list[str] | None = None) -> str:
++    out = ["TASK: DETAIL", _section_header(section)]
++    if copy:
++        out.append("A copy of the target section follows, for reference; quote from the protocol pages above.\n"
++                   "<<<TARGET\n" + copy + "\nTARGET>>>")
++    if problems:
++        out.append("YOUR PREVIOUS REPLY FOR THIS TASK HAD THESE PROBLEMS; REPLY AGAIN IN FULL WITH THEM FIXED:\n"
++                   + "\n".join(f"- {p}" for p in problems))
++    return "\n".join(out)
++
++
++def task_review_v2(section: dict[str, Any], copy: str | None, own_items: list[str], problems: list[str]) -> str:
++    out = ["TASK: REVIEW", _section_header(section)]
++    if copy:
++        out.append("<<<TARGET\n" + copy + "\nTARGET>>>")
++    out.append("ITEMS STATED IN THE TARGET:\n" + ("\n".join(own_items) if own_items else "(none)"))
++    out.append("PROGRAM'S PROBLEMS FOR THE TARGET (answer each):\n" + ("\n".join(problems) if problems else "(none)"))
++    return "\n".join(out)
+--- a/backend/app/protocol_v3/visits/model.py
++++ b/backend/app/protocol_v3/visits/model.py
+@@ -6,8 +6,13 @@
+ recorded as a conflict for review. An item the review says is wrong is marked "removed" with its reason, never
+ deleted.
+ 
+-Ids: visits V01, events E01, branches B01 (options B01.o1), links L001, evidence Q0001. The AI writes "new:V1" for a new
+-item; the program gives it the next global id and rewrites every reference to it in the same reply.
++Ids: visits V01, events E01, branches B01 (options B01.o1), links L001, inputs I01, rules R001, evidence Q0001. The AI
++writes "new:V1" for a new item; the program gives it the next global id and rewrites every reference to it in the same
++reply.
++
++The rule book (vi-2) adds inputs (what the site enters), rules (if-then requirements in full), timing "amounts" (every
++number as a number), conventions (how the protocol counts time), questions and excluded requirements. A vi-1 map has
++none of them, and nothing about vi-1 changes.
+ """
+ 
+ from __future__ import annotations
+@@ -19,16 +24,23 @@
+ from ..checks import normalize as norm_text
+ from ..conditions.run import _clean_field, _evidence_ids
+ 
+-KINDS = {"visits": "V", "events": "E", "branches": "B", "links": "L"}
+-WIDTH = {"visits": 2, "events": 2, "branches": 2, "links": 3}
++KINDS = {"visits": "V", "events": "E", "branches": "B", "links": "L", "inputs": "I", "rules": "R"}
++WIDTH = {"visits": 2, "events": 2, "branches": 2, "links": 3, "inputs": 2, "rules": 3}
+ LISTS = ("aliases", "conditions", "unresolved")
+ #: The parts of a visit's timing the program reads; any other part the AI writes is kept as written.
+-TIMING_READ = ("from", "offset", "window", "repeat", "until")
++TIMING_READ = ("from", "basis", "offset", "window", "repeat", "until", "amounts")
++#: Timing parts kept as written, not as F values.
++TIMING_RAW = ("more", "amounts")
++#: Lists of a rule's "then"/"else" and a branch option's "then" that hold visit ids.
++VISIT_LISTS = ("adds", "removes", "keeps")
++#: Lists of notes the rule book keeps beside its items (each entry with its section).
++NOTES = ("questions", "excluded")
+ 
+ 
+ def new_store() -> dict[str, Any]:
+-    return {"visits": {}, "events": {}, "branches": {}, "links": {}, "unplaced": [], "accounts": {},
+-            "evidence": {}, "removed": [], "conflicts": [], "answers": [], "renamed": []}
++    return {"visits": {}, "events": {}, "branches": {}, "links": {}, "inputs": {}, "rules": {}, "unplaced": [],
++            "accounts": {}, "conventions": {}, "questions": [], "excluded": [], "evidence": {}, "removed": [],
++            "conflicts": [], "answers": [], "renamed": []}
+ 
+ 
+ def active(store: dict[str, Any], kind: str) -> dict[str, Any]:
+@@ -71,6 +83,86 @@
+     return [str(value)] if value not in (None, "") else []
+ 
+ 
++def clean_timing(raw: Any) -> dict[str, Any]:
++    """A timing: F values for the parts as written, "amounts" as numbers, "more" kept. A bare text is "asWritten"."""
++    if isinstance(raw, dict):
++        out: dict[str, Any] = {}
++        for k, v in raw.items():
++            if k == "amounts":
++                out[k] = _clean_amounts(v)
++            elif k in TIMING_RAW:
++                out[k] = v
++            else:
++                out[k] = as_field(v)
++        return out
++    return {"asWritten": as_field(raw)} if raw not in (None, "") else {}
++
++
++def _clean_amounts(value: Any) -> list[dict[str, Any]]:
++    """Every amount kept as written; one that is not an object is kept as text."""
++    items = value if isinstance(value, list) else [value] if value not in (None, "") else []
++    return [dict(a) if isinstance(a, dict) else {"asWritten": str(a)} for a in items]
++
++
++def _clean_on(value: Any) -> dict[str, Any]:
++    """A trigger or a scope ("when", "for", "if"): {"text", "on", "test"}; a bare text is the text."""
++    if isinstance(value, str):
++        return {"text": value} if value else {}
++    if not isinstance(value, dict):
++        return {}
++    out = dict(value)
++    if "on" in value:
++        out["on"] = _strings(value["on"])
++    if "test" in value:
++        tests = value["test"] if isinstance(value["test"], list) else [value["test"]]
++        out["test"] = [t if isinstance(t, dict) else {"asWritten": str(t)} for t in tests if t not in (None, "")]
++    return out
++
++
++def _clean_effect(raw: Any) -> dict[str, Any] | None:
++    if isinstance(raw, str):
++        return {"text": raw} if raw else None
++    if not isinstance(raw, dict):
++        return None
++    out = dict(raw)
++    if "timing" in raw:
++        out["timing"] = clean_timing(raw["timing"])
++    if "ev" in raw:
++        out["ev"] = _strings(raw["ev"])
++    return out
++
++
++def clean_then(raw: Any) -> dict[str, Any]:
++    """A rule's "then" or "else": the visit lists as ids, every effect kept (a bare text is one effect)."""
++    if isinstance(raw, str):
++        return {"effects": [{"text": raw}]} if raw else {}
++    if isinstance(raw, list):
++        return {"effects": [e for e in (_clean_effect(x) for x in raw) if e]}
++    if not isinstance(raw, dict):
++        return {}
++    out = dict(raw)
++    for key in VISIT_LISTS:
++        if key in raw:
++            out[key] = _strings(raw[key])
++    if "effects" in raw:
++        effects = raw["effects"] if isinstance(raw["effects"], list) else [raw["effects"]]
++        out["effects"] = [e for e in (_clean_effect(x) for x in effects) if e]
++    return out
++
++
++def _clean_note(raw: Any, text_key: str) -> dict[str, Any] | None:
++    """A question, an excluded requirement or an exception: kept as written; a bare text is its text."""
++    if isinstance(raw, str):
++        return {text_key: raw} if raw else None
++    if not isinstance(raw, dict):
++        return None
++    out = dict(raw)
++    for key in ("about", "on", "ev"):
++        if key in raw:
++            out[key] = _strings(raw[key])
++    return out
++
++
+ def clean_item(kind: str, raw: dict[str, Any]) -> dict[str, Any]:
+     """The item as the AI wrote it, with the fields the program reads put in one shape. Every other key is kept."""
+     item = dict(raw)
+@@ -79,10 +171,10 @@
+         if key in raw:
+             item[key] = _strings(raw[key])
+     if kind == "visits":
+-        if isinstance(raw.get("timing"), dict):
+-            item["timing"] = {k: (as_field(v) if k != "more" else v) for k, v in raw["timing"].items()}
+-        elif raw.get("timing") not in (None, ""):
+-            item["timing"] = {"asWritten": as_field(raw["timing"])}
++        if "timing" in raw:
++            item["timing"] = clean_timing(raw["timing"])
++            if not item["timing"]:
++                item.pop("timing")
+         if "mode" in raw:
+             item["mode"] = as_field(raw["mode"])
+         if "activities" in raw:
+@@ -98,6 +190,23 @@
+         item["changes"] = _strings(raw.get("changes"))
+         if isinstance(raw.get("if"), str):
+             item["if"] = {"text": raw["if"]}
++        elif isinstance(raw.get("if"), dict) and "on" in raw["if"]:
++            item["if"] = _clean_on(raw["if"])
++    if kind == "inputs":
++        if "choices" in raw:
++            item["choices"] = _strings(raw["choices"])
++        if isinstance(raw.get("when"), str):
++            item["when"] = {"text": raw["when"]}
++    if kind == "rules":
++        item["when"] = _clean_on(raw.get("when"))
++        if "for" in raw:
++            item["for"] = _clean_on(raw["for"])
++        item["then"] = clean_then(raw.get("then"))
++        if raw.get("else") not in (None, "", {}, []):
++            item["else"] = clean_then(raw["else"])
++        if "exceptions" in raw:
++            given = raw["exceptions"] if isinstance(raw["exceptions"], list) else [raw["exceptions"]]
++            item["exceptions"] = [e for e in (_clean_note(x, "text") for x in given) if e]
+     return item
+ 
+ 
+@@ -108,6 +217,8 @@
+         return None
+     out = dict(raw)
+     out["conditions"] = _strings(raw.get("conditions"))
++    if "on" in raw:
++        out["on"] = _strings(raw["on"])
+     if "ev" in raw:
+         out["ev"] = _strings(raw["ev"])
+     return out
+@@ -118,10 +229,12 @@
+     out["id"] = str(raw.get("id") or f"o{index + 1}")
+     given = raw.get("then")
+     then: dict[str, Any] = given if isinstance(given, dict) else {}
+-    out["then"] = {**then, **{k: _strings(then.get(k)) for k in ("adds", "removes", "keeps") if k in then}}
++    out["then"] = {**then, **{k: _strings(then.get(k)) for k in VISIT_LISTS if k in then}}
+     out["requires"] = _strings(raw.get("requires"))
+     if "requiresAny" in raw:
+         out["requiresAny"] = _strings(raw.get("requiresAny"))
++    if "on" in raw:
++        out["on"] = _strings(raw["on"])
+     out["conditions"] = _strings(raw.get("conditions"))
+     if "ev" in raw:
+         out["ev"] = _strings(raw["ev"])
+@@ -138,17 +251,26 @@
+     evidence = parsed.get("evidence") or {}
+     if not isinstance(evidence, dict):
+         return ['"evidence" must be an object keyed by evidence id.']
+-    for kind in (*KINDS, "unplaced"):
++    for kind in (*KINDS, "unplaced", *NOTES):
+         if kind in parsed and not isinstance(parsed[kind], list):
+             problems.append(f'"{kind}" must be a list.')
+             continue
+         for i, item in enumerate(parsed.get(kind) or []):
+             if not isinstance(item, dict):
++                if kind in NOTES and isinstance(item, str):
++                    continue  # a bare question or excluded text is kept as its text
+                 problems.append(f"{kind}[{i}] is not an object.")
+                 continue
+             for key in _evidence_ids(item):
+                 if key not in evidence:
+                     problems.append(f"{kind} {item.get('id', i)}: evidence id {key} is not in \"evidence\".")
++    if "conventions" in parsed:
++        if not isinstance(parsed["conventions"], dict):
++            problems.append('"conventions" must be an object keyed by the convention\'s name.')
++        else:
++            for key in _evidence_ids(parsed["conventions"]):
++                if key not in evidence:
++                    problems.append(f"conventions: evidence id {key} is not in \"evidence\".")
+     for key, ev in evidence.items():
+         if not isinstance(ev, dict) or not isinstance(ev.get("page"), int) or not isinstance(ev.get("quote"), str):
+             problems.append(f"evidence {key} needs an integer page and a quote.")
+@@ -178,7 +300,8 @@
+     return node
+ 
+ 
+-_FREE_TEXT = {"quote", "rule", "plain", "text", "why", "note", "name", "label", "aliases", "answer", "recorded"}
++_FREE_TEXT = {"quote", "rule", "plain", "text", "why", "note", "name", "label", "aliases", "answer", "recorded",
++              "question", "by", "unit", "choices", "do", "asWritten"}
+ 
+ 
+ def _remap_refs(node: Any, ids: dict[str, str], key: str | None = None) -> Any:
+@@ -230,6 +353,8 @@
+             have = out[keys[key]]
+             have["conditions"] = list(dict.fromkeys((have.get("conditions") or []) + (a.get("conditions") or [])))
+             have["ev"] = list(dict.fromkeys((have.get("ev") or []) + (a.get("ev") or [])))
++            if have.get("on") or a.get("on"):
++                have["on"] = list(dict.fromkeys((have.get("on") or []) + (a.get("on") or [])))
+             for k, v in a.items():
+                 have.setdefault(k, v)
+         else:
+@@ -243,7 +368,7 @@
+     out = dict(old)
+     then = dict(old.get("then") or {})
+     for k, v in (new.get("then") or {}).items():
+-        if k in ("adds", "removes", "keeps"):
++        if k in VISIT_LISTS:
+             then[k] = list(dict.fromkeys((then.get(k) or []) + v))
+         elif k not in then:
+             then[k] = v
+@@ -253,7 +378,7 @@
+     for k, v in new.items():
+         if k in ("then", "id"):
+             continue
+-        if k in ("requires", "conditions", "ev"):
++        if k in ("requires", "requiresAny", "on", "conditions", "ev"):
+             out[k] = list(dict.fromkeys((out.get(k) or []) + (v or [])))
+         elif k not in out or out[k] in (None, ""):
+             out[k] = v
+@@ -262,6 +387,51 @@
+     return out
+ 
+ 
++def _union_json(old: list[Any], new: list[Any]) -> list[Any]:
++    """Both lists, in order, each entry once (entries compared as JSON)."""
++    seen = {json.dumps(x, sort_keys=True, ensure_ascii=False) for x in old}
++    return list(old) + [x for x in new if json.dumps(x, sort_keys=True, ensure_ascii=False) not in seen]
++
++
++def _merge_on(old: Any, new: Any, where: str, section: str, conflicts: list[dict[str, Any]]) -> dict[str, Any]:
++    """A rule's "when" or "for": the items and tests of both; a different text is kept beside and reported."""
++    if not isinstance(old, dict) or not old:
++        return new
++    if not isinstance(new, dict) or not new:
++        return old
++    out = dict(old)
++    for k, v in new.items():
++        if k == "on":
++            out[k] = list(dict.fromkeys((out.get(k) or []) + (v or [])))
++        elif k == "test":
++            out[k] = _union_json(out.get(k) or [], v or [])
++        elif k not in out or out[k] in (None, ""):
++            out[k] = v
++        elif _norm(out[k]) != _norm(v):
++            out.setdefault("also", []).append({k: v, "section": section})
++            conflicts.append({"where": f"{where}.{k}", "kept": out[k], "also": v, "section": section})
++    return out
++
++
++def merge_then(old: Any, new: Any, where: str, section: str, conflicts: list[dict[str, Any]]) -> dict[str, Any]:
++    """A rule's "then" or "else": visit lists joined, every effect kept once, "ends" that differs reported."""
++    if not isinstance(old, dict) or not old:
++        return new
++    if not isinstance(new, dict) or not new:
++        return old
++    out = dict(old)
++    for k, v in new.items():
++        if k in VISIT_LISTS:
++            out[k] = list(dict.fromkeys((out.get(k) or []) + (v or [])))
++        elif k == "effects":
++            out[k] = _union_json(out.get(k) or [], v or [])
++        elif k not in out or out[k] in (None, "", [], {}):
++            out[k] = v
++        elif out[k] != v:
++            conflicts.append({"where": f"{where}.{k}", "kept": out[k], "also": v, "section": section})
++    return out
++
++
+ def merge_item(old: dict[str, Any], new: dict[str, Any], kind: str, section: str,
+                conflicts: list[dict[str, Any]]) -> dict[str, Any]:
+     out = dict(old)
+@@ -292,9 +462,17 @@
+             for part, field in value.items():
+                 if part == "more":
+                     timing["more"] = {**(timing.get("more") or {}), **(field or {})}
++                elif part == "amounts":
++                    timing["amounts"] = _union_json(timing.get("amounts") or [], field or [])
+                 else:
+                     timing[part] = merge_field(timing.get(part), field, f"{where}.{part}", section, conflicts)
+             out["timing"] = timing
++        elif kind == "rules" and key in ("when", "for"):
++            out[key] = _merge_on(out.get(key), value, where, section, conflicts)
++        elif kind == "rules" and key in ("then", "else"):
++            out[key] = merge_then(out.get(key), value, where, section, conflicts)
++        elif kind == "rules" and key == "exceptions" and isinstance(value, list):
++            out[key] = _union_json(out.get(key) or [], value)
+         elif isinstance(value, dict) and ("s" in value) and isinstance(out.get(key), dict) and "s" in out[key]:
+             out[key] = merge_field(out[key], value, where, section, conflicts)
+         elif key == "options":
+@@ -328,7 +506,8 @@
+ def merge_reply(store: dict[str, Any], parsed: dict[str, Any], evidence: dict[str, Any], section: str,
+                 provenance: str, frame: bool = False) -> dict[str, Any]:
+     """Merge one checked reply (its evidence already verified) into the store. Returns what changed."""
+-    report: dict[str, Any] = {"added": [], "extended": [], "renamed": [], "removed": [], "unplaced": 0}
++    report: dict[str, Any] = {"added": [], "extended": [], "renamed": [], "removed": [], "unplaced": 0, "questions": 0,
++                              "excluded": 0, "conventions": []}
+     ev_map: dict[str, str] = {}
+     for key, ev in evidence.items():
+         gid = f"Q{len(store['evidence']) + 1:04d}"
+@@ -381,6 +560,19 @@
+             store["unplaced"].append({**raw, "conditions": _strings(raw.get("conditions")),
+                                       "ev": _strings(raw.get("ev")), "section": section, "provenance": provenance})
+             report["unplaced"] += 1
++    conventions = parsed.get("conventions")
++    for name, value in (conventions.items() if isinstance(conventions, dict) else []):
++        new = as_field(value)
++        have = store["conventions"].get(str(name))
++        store["conventions"][str(name)] = {**new, "section": section} if have is None else \
++            merge_field(have, new, f"conventions.{name}", section, store["conflicts"])
++        report["conventions"].append(str(name))
++    for kind, text_key in (("questions", "question"), ("excluded", "text")):
++        for raw in parsed.get(kind) or []:
++            note = _clean_note(raw, text_key)
++            if note:
++                store[kind].append({**note, "section": section, "provenance": provenance})
++                report[kind] += 1
+     for cid, account in (parsed.get("account") or {}).items():
+         if not isinstance(account, dict):
+             account = {"none": str(account)}
+@@ -427,8 +619,7 @@
+         row = {"id": vid, "name": v.get("name"), "aliases": v.get("aliases"), "label": v.get("label"),
+                "seq": v.get("seq"), "forEveryone": v.get("forEveryone"), "entry": v.get("entry"), "end": v.get("end"),
+                "timing": {k: _v(f) for k, f in (v.get("timing") or {}).items() if k != "more"} or None,
+-               "table": v.get("table"), "activities": [a.get("name") + (f" (if {a['if']})" if a.get("if") else "")
+-                                                       for a in v.get("activities") or []] or None,
++               "table": v.get("table"), "activities": [activity_short(a) for a in v.get("activities") or []] or None,
+                "conditions": v.get("conditions")}
+         lines.append("V " + json.dumps({k: x for k, x in row.items() if x not in (None, [], {})}, ensure_ascii=False,
+                                        separators=(",", ":")))
+@@ -453,9 +644,46 @@
+                    "changes": link.get("changes"), "plain": link.get("plain"), "if": link.get("if")}
+             lines.append("L " + json.dumps({k: x for k, x in row.items() if x not in (None, [], {})},
+                                            ensure_ascii=False, separators=(",", ":")))
++    # The rule book's own parts (vi-2); a vi-1 map has none, so its lines are unchanged.
++    for iid, i in sorted(active(store, "inputs").items()):
++        if keep(iid):
++            row = {"id": iid, "name": i.get("name"), "type": i.get("type"), "choices": i.get("choices"),
++                   "records": i.get("records"), "decides": i.get("decides"), "when": i.get("when")}
++            lines.append("I " + json.dumps({k: x for k, x in row.items() if x not in (None, [], {}, "")},
++                                           ensure_ascii=False, separators=(",", ":")))
++    for rid, r in sorted(active(store, "rules").items()):
++        if keep(rid):
++            when = r.get("when") or {}
++            row = {"id": rid, "name": r.get("name"), "text": r.get("text"),
++                   "when": {k: when[k] for k in ("text", "on") if when.get(k)} or None,
++                   "for": (r.get("for") or {}).get("on") or None, "then": then_short(r.get("then")),
++                   "else": then_short(r.get("else"))}
++            lines.append("R " + json.dumps({k: x for k, x in row.items() if x not in (None, [], {}, "")},
++                                           ensure_ascii=False, separators=(",", ":")))
++    if only is None and store.get("conventions"):
++        lines.append("C " + json.dumps({k: _v(f) for k, f in store["conventions"].items()}, ensure_ascii=False,
++                                       separators=(",", ":")))
+     return lines
+ 
+ 
++def then_short(then: Any) -> dict[str, Any] | None:
++    """A rule's "then"/"else" in short: its visit lists and each effect as "do target"."""
++    if not isinstance(then, dict) or not then:
++        return None
++    out: dict[str, Any] = {k: then[k] for k in (*VISIT_LISTS, "ends") if then.get(k)}
++    effects = [" ".join(str(x) for x in (e.get("do"), e.get("target")) if x) or str(e.get("text") or "")[:60]
++               for e in then.get("effects") or [] if isinstance(e, dict)]
++    if effects:
++        out["effects"] = effects
++    return out or None
++
++
++def activity_short(a: dict[str, Any]) -> str:
++    """An activity in short: its name, its condition as written and, in the rule book, what decides it."""
++    text = str(a.get("name") or "") + (f" (if {a['if']})" if a.get("if") else "")
++    return text + (f" [on {', '.join(a['on'])}]" if a.get("on") else "")
++
++
+ def _seq(visit: dict[str, Any]) -> float:
+     try:
+         return float(visit.get("seq"))  # type: ignore[arg-type]
+--- a/backend/app/protocol_v3/visits/paths.py
++++ b/backend/app/protocol_v3/visits/paths.py
+@@ -15,16 +15,26 @@
+   word the program does not read, a branch with one way, a table group not carried);
+ - ``info``: for the record (a renamed id, no second table reader).
+ Nothing is fixed by guessing: what the protocol does not state stays an open item.
++
++**The rule book (vi-2)** adds inputs and rules. Its checks: every reference in an input or a rule resolves; every
++branch is decided by something the site enters, and every event the schedule depends on is recorded by an input
++(otherwise no program can know it happened); a choice lists its choices; every rule has an effect; every number in a
++timing's "amounts" or a rule's test is in a quotation. A rule that adds, removes or ends visits and is triggered only
++by branch options is part of those options on the paths; any other such rule can happen at any time and is an overlay.
++**Questions** for a person are the rule book's own plus the program's: day or week numbering a timing needs but the
++protocol does not state, a fraction of a month, a timing part the protocol leaves unclear, and whether visits count
++from the planned or the actual date of a visit that can itself be late.
+ """
+ 
+ from __future__ import annotations
+ 
+ from collections import defaultdict
+ import re
+-from typing import Any
++from typing import Any, Iterator
+ 
+ from ..checks import normalize as norm_text
+-from .model import TIMING_READ, active, home_section, stated
++from ..conditions.run import _evidence_ids
++from .model import TIMING_READ, VISIT_LISTS, active, home_section, stated
+ 
+ #: What a link can change that the program reads. Other words are kept and shown for review, never dropped.
+ CHANGES = {"when", "whether", "what", "how_many", "how"}
+@@ -33,6 +43,25 @@
+ #: "decided": {"at": "start"}: decided before the first visit (a cohort or an arm assigned at entry).
+ START = "start"
+ BLOCKING, REVIEW, INFO = "blocking", "review", "info"
++#: What a reference in an input or a rule may name.
++ANY_ITEM = ("visit", "activity", "event", "option", "branch", "input", "rule")
++#: A rule's test names an item under one of these keys.
++TEST_REFS = {"input": ("input",), "option": ("option",), "event": ("event",), "visit": ("visit", "activity")}
++#: An effect's target is checked only when it looks like an id; otherwise it is the protocol's words.
++ID_LIKE = re.compile(r"^[VEBILR]\d+(?:[./].+)?$")
++#: Input types that need their choices listed.
++CHOICE_TYPES = {"choice", "choices", "select", "option", "options", "category", "categorical"}
++
++_UNITS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
++          "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
++_TENS = {20: "twenty", 30: "thirty", 40: "forty", 50: "fifty", 60: "sixty", 70: "seventy", 80: "eighty", 90: "ninety"}
++#: Other ways a protocol writes a number. Generous on purpose: the check is there to catch invented numbers, not to
++#: refuse "within two weeks" or "a fortnight".
++_ALSO = {0.5: ["half"], 1: ["once", "a", "an", "single", "annual", "annually", "yearly", "weekly", "monthly", "daily",
++                            "every"],
++         2: ["twice", "biweekly", "fortnight", "fortnightly", "bimonthly", "couple"], 3: ["thrice", "quarterly"],
++         6: ["semiannual", "semiannually", "semi annual", "biannual"], 12: ["dozen"], 14: ["fortnight"],
++         100: ["hundred"]}
+ 
+ 
+ def _norm(text: Any) -> str:
+@@ -50,33 +79,106 @@
+         return float("inf")
+ 
+ 
++def _text(field: Any) -> str:
++    """A field's value as text: an F value when stated, a plain value as it is, else empty."""
++    if isinstance(field, dict):
++        return str(field.get("v") or "") if field.get("s") == "stated" else ""
++    return str(field or "")
++
++
++def _number(value: Any) -> float | None:
++    try:
++        return float(str(value).strip())
++    except (TypeError, ValueError):
++        return None
++
++
++def number_words(value: float) -> list[str]:
++    """The ways a protocol may write a number in words ("two", "twenty four", "twice", "half")."""
++    words = list(_ALSO.get(value, []))
++    if value != int(value):
++        return words
++    n = int(value)
++    if 0 <= n < 20:
++        words.append(_UNITS[n])
++    elif 20 <= n < 100:
++        tens, unit = n - n % 10, n % 10
++        words.append(_TENS[tens] if not unit else f"{_TENS[tens]} {_UNITS[unit]}")
++    return words
++
++
++def number_in(quotes: str, value: Any) -> bool:
++    """Is the number in the quotations, as digits or in words? ``quotes`` is normalised (lower case)."""
++    n = _number(value)
++    if n is None:
++        return True  # not a number: nothing to check
++    digits = str(int(n)) if n == int(n) else str(n)
++    if re.search(rf"(?<![\d.]){re.escape(digits)}(?![\d])", quotes):
++        return True
++    spaced = quotes.replace("-", " ")
++    return any(re.search(rf"\b{re.escape(w)}\b", spaced) for w in number_words(abs(n)))
++
++
+ class Checker:
+     def __init__(self, store: dict[str, Any], inventory: dict[str, Any] | None, tables: dict[str, Any] | None,
+-                 document: dict[str, Any] | None, page_sections: dict[int, str] | None = None):
++                 document: dict[str, Any] | None, page_sections: dict[int, str] | None = None,
++                 rule_book: bool = False):
++        """``rule_book``: a vi-2 map, whose branches and events must be entered through inputs and whose questions
++        include the program's own. A vi-1 map is checked exactly as before."""
+         self.store, self.inventory, self.tables, self.document = store, inventory or {}, tables or {}, document or {}
+         self.page_sections = page_sections or {}
++        self.rule_book = rule_book
+         self.visits = active(store, "visits")
+         self.events = active(store, "events")
+         self.branches = active(store, "branches")
+         self.links = active(store, "links")
++        self.inputs = {k: v for k, v in (store.get("inputs") or {}).items() if not v.get("removed")}
++        self.rules = {k: v for k, v in (store.get("rules") or {}).items() if not v.get("removed")}
+         self.options: dict[str, tuple[str, dict[str, Any]]] = {}
+         for bid, b in self.branches.items():
+             for o in b.get("options") or []:
+                 self.options[f"{bid}.{o['id']}"] = (bid, o)
+             if isinstance(b.get("otherwise"), dict):
+                 self.options[f"{bid}.otherwise"] = (bid, b["otherwise"])
++        # A rule that adds, removes or ends visits and is triggered only by branch options is part of those options'
++        # effect on the paths. Any other such rule (triggered by an event, an input or a value) can happen at any
++        # time: it is an overlay. A rule that changes no visit (a dose, an activity) is not on the paths at all.
++        self.folded: dict[str, list[str]] = defaultdict(list)
++        self.rule_overlays: list[str] = []
++        for rid, r in self.rules.items():
++            then = r.get("then") or {}
++            if not (any(then.get(k) for k in VISIT_LISTS) or then.get("ends")):
++                continue
++            on = (r.get("when") or {}).get("on") or []
++            if on and all(ref in self.options for ref in on):
++                for oid in dict.fromkeys(on):
++                    self.folded[oid].append(rid)
++            else:
++                self.rule_overlays.append(rid)
+         self.problems: list[dict[str, Any]] = []
+ 
+     # ---------------------------------------------------------------------------------------------
+     def add(self, code: str, level: str, where: str | None, message: str, section: str | None = None) -> None:
+         if section is None and where:
+             head = where.split(".")[0].split("/")[0]
+-            for kind in ("visits", "events", "branches", "links"):
+-                if head in self.store[kind]:
++            for kind in ("visits", "events", "branches", "links", "inputs", "rules"):
++                if head in (self.store.get(kind) or {}):
+                     section = home_section(self.store[kind][head], self.store["evidence"], self.page_sections)
+                     break
+         self.problems.append({"code": code, "level": level, "where": where, "section": section, "message": message})
+ 
++    def option_then(self, oid: str) -> dict[str, Any]:
++        """What an option does to the visits: its own "then" and that of every rule triggered only by options."""
++        then = dict(self.options[oid][1].get("then") or {})
++        for rid in self.folded.get(oid, []):
++            extra = self.rules[rid].get("then") or {}
++            for key in VISIT_LISTS:
++                if extra.get(key):
++                    then[key] = list(dict.fromkeys((then.get(key) or []) + extra[key]))
++            if extra.get("ends"):
++                then["ends"] = True
++        return then
++
+     def kind_of(self, ref: Any) -> str | None:
+         if not isinstance(ref, str) or not ref:
+             return None
+@@ -91,8 +193,62 @@
+             return "branch"
+         if head in self.links:
+             return "link"
++        if head in self.inputs:
++            return "input"
++        if head in self.rules:
++            return "rule"
+         return None
+ 
++    def iter_refs(self) -> Iterator[tuple[str, str, str, tuple[str, ...]]]:
++        """Every reference the rule book's own fields hold: (owner, field, reference, what it may name). A vi-1 map
++        has none of these fields."""
++        for vid, v in self.visits.items():
++            for a in v.get("activities") or []:
++                for ref in a.get("on") or []:
++                    yield f"{vid}/{a.get('name')}", "on", ref, ANY_ITEM
++        for oid, (_, o) in self.options.items():
++            for ref in o.get("on") or []:
++                yield oid, "on", ref, ANY_ITEM
++        for lid, link in self.links.items():
++            if isinstance(link.get("if"), dict):
++                for ref in link["if"].get("on") or []:
++                    yield lid, "if.on", ref, ANY_ITEM
++        for iid, i in self.inputs.items():
++            if i.get("records"):
++                yield iid, "records", str(i["records"]), ("event",)
++            if i.get("decides"):
++                yield iid, "decides", str(i["decides"]), ("branch",)
++            when = i.get("when") if isinstance(i.get("when"), dict) else {}
++            for key in ("at", "from", "to"):
++                if isinstance(when.get(key), str) and when[key] != START:
++                    yield iid, f"when.{key}", when[key], ("visit", "event")
++        for rid, r in self.rules.items():
++            when = r.get("when") or {}
++            for ref in when.get("on") or []:
++                yield rid, "when.on", ref, ANY_ITEM
++            for test in when.get("test") or []:
++                for key, kinds in TEST_REFS.items():
++                    if isinstance(test.get(key), str):
++                        yield rid, f"when.test.{key}", test[key], kinds
++            for ref in (r.get("for") or {}).get("on") or []:
++                yield rid, "for.on", ref, ANY_ITEM
++            for exception in r.get("exceptions") or []:
++                for ref in exception.get("on") or []:
++                    yield rid, "exceptions.on", ref, ANY_ITEM
++            for part in ("then", "else"):
++                then = r.get(part) or {}
++                for key in VISIT_LISTS:
++                    for ref in then.get(key) or []:
++                        yield rid, f"{part}.{key}", ref, ("visit",)
++                for effect in then.get("effects") or []:
++                    target = effect.get("target")
++                    for t in target if isinstance(target, list) else [target]:
++                        if isinstance(t, str) and ID_LIKE.match(t):
++                            yield rid, f"{part}.effects.target", t, ANY_ITEM
++                    source = (effect.get("timing") or {}).get("from")
++                    if stated(source):
++                        yield rid, f"{part}.effects.timing.from", str(source["v"]), ("visit", "event", "input")
++
+     # ---------------------------------------------------------------------------------------------
+     def run(self) -> dict[str, Any]:
+         self.check_document()
+@@ -100,6 +256,8 @@
+         self.check_timing()
+         self.check_evidence()
+         self.check_branches_and_links()
++        self.check_inputs()
++        self.check_rules()
+         table = self.check_tables()
+         coverage = self.check_conditions()
+         paths = self.build_paths()
+@@ -116,7 +274,7 @@
+         for n, p in enumerate(self.problems, 1):
+             p["id"] = f"P{n:03d}"
+         return {"problems": self.problems, "paths": paths, "tableCheck": table, "conditionCoverage": coverage,
+-                "labels": self.labels()}
++                "labels": self.labels(), "questions": self.questions()}
+ 
+     # ---------------------------------------------------------------------------------------------
+     def check_document(self) -> None:
+@@ -174,6 +332,11 @@
+                 if ref not in self.options:
+                     self.add("reference_unknown", BLOCKING, lid, f"{lid}.if.options names {ref!r}, which is not a "
+                              "branch option of the map.")
++        for owner, field, ref, kinds in self.iter_refs():
++            if self.kind_of(ref) not in kinds:
++                what = " or ".join(dict.fromkeys(k for k in kinds))
++                self.add("reference_unknown", BLOCKING, owner, f"{owner}.{field} names {ref!r}, which is no {what} "
++                         "of the rule book (refer to items by id; add the item if it is missing).")
+ 
+     def check_timing(self) -> None:
+         anchors: dict[str, str] = {}
+@@ -183,9 +346,9 @@
+             dated = any(stated(timing.get(k)) for k in ("offset", "window", "repeat"))
+             if stated(source):
+                 ref = str(source["v"])
+-                if self.kind_of(ref) not in ("visit", "event"):
++                if self.kind_of(ref) not in ("visit", "event", "input"):
+                     self.add("anchor_not_an_item", BLOCKING, vid, f"{vid} is counted from {ref!r}; that must be the id "
+-                             "of a visit or event of the map.")
++                             "of a visit, event or input of the map.")
+                 else:
+                     anchors[vid] = ref.split("/")[0]
+             elif dated and not v.get("entry"):
+@@ -214,7 +377,42 @@
+         ids = [ev.get("primary"), *(ev.get("supporting") or [])] if isinstance(ev, dict) else list(ev)
+         return [e for e in ids if e]
+ 
++    def _check_amounts(self, owner: str, amounts: Any, ids: list[str], where: str) -> None:
++        """Every amount's number must be in a quotation of its item (as digits or in words)."""
++        for a in amounts if isinstance(amounts, list) else []:
++            if not isinstance(a, dict) or a.get("value") in (None, ""):
++                continue
++            quotes = self._quotes(ids + [e for e in (a.get("ev") or []) if isinstance(e, str)])
++            if not number_in(quotes, a["value"]):
++                self.add("number_not_in_quote", BLOCKING, owner, f"{where} gives {a.get('value')} {a.get('unit') or ''} "
++                         f"({a.get('means') or 'no meaning given'}), which is in none of its quotations.")
++
+     def check_evidence(self) -> None:
++        for kind, items in (("inputs", self.inputs), ("rules", self.rules)):
++            for iid, item in items.items():
++                ev = item.get("ev") or {}
++                primary = ev.get("primary") if isinstance(ev, dict) else None
++                if not primary or primary not in self.store["evidence"]:
++                    self.add("no_evidence", BLOCKING, iid, f"{iid} has no primary quotation.")
++                elif (self.store["evidence"][primary].get("check") or {}).get("state") not in VERIFIED:
++                    self.add("quote_not_verified", BLOCKING, iid, f"{iid}'s primary quotation was not found on its page "
++                             f"({(self.store['evidence'][primary].get('check') or {}).get('state')}).")
++        for vid, v in self.visits.items():
++            timing = v.get("timing") or {}
++            ids = self._item_ev(v) + [e for f in timing.values() if isinstance(f, dict) for e in f.get("ev") or []]
++            self._check_amounts(vid, timing.get("amounts"), ids, f"{vid}.timing.amounts")
++        for rid, r in self.rules.items():
++            ids = [e for e in _evidence_ids(r) if isinstance(e, str)]
++            for part in ("then", "else"):
++                for n, effect in enumerate((r.get(part) or {}).get("effects") or []):
++                    self._check_amounts(rid, (effect.get("timing") or {}).get("amounts"), ids,
++                                        f"{rid}.{part}.effects[{n}].timing.amounts")
++            quotes = self._quotes(ids)
++            for test in (r.get("when") or {}).get("test") or []:
++                value = test.get("value") if isinstance(test, dict) else None
++                if value not in (None, "") and not isinstance(value, bool) and not number_in(quotes, value):
++                    self.add("number_not_in_quote", BLOCKING, rid, f"{rid}.when.test gives the value {value!r}, which "
++                             "is in none of its quotations.")
+         for kind in ("visits", "events", "branches", "links"):
+             for iid, item in active(self.store, kind).items():
+                 ev = item.get("ev") or {}
+@@ -269,8 +467,8 @@
+                 self.add("branch_timing_not_placed", REVIEW, bid, f"{bid}: when it is decided is not a visit, span or "
+                          "event of the map; it is shown as an overlay on every path.")
+         placed = {lid for o in (x for _, x in self.options.values()) for lid in o.get("links") or []}
+-        moved = {ref for _, o in self.options.values() for k in ("adds", "removes", "keeps")
+-                 for ref in (o.get("then") or {}).get(k) or []}
++        moved = {ref for oid in self.options for k in VISIT_LISTS for ref in self.option_then(oid).get(k) or []}
++        moved |= {ref for r in self.rules.values() for k in VISIT_LISTS for ref in (r.get("then") or {}).get(k) or []}
+         for lid, link in self.links.items():
+             changes = link.get("changes") or []
+             if not changes:
+@@ -281,7 +479,7 @@
+                              "the program reads when/whether/what/how_many/how, so this is kept for a person to read.")
+             if "whether" in changes:
+                 target = str(link.get("to") or "").split("/")[0]
+-                gated = isinstance(link.get("if"), dict) and (link["if"].get("options"))
++                gated = isinstance(link.get("if"), dict) and (link["if"].get("options") or link["if"].get("on"))
+                 if lid not in placed and target not in moved and not gated:
+                     self.add("whether_link_not_on_a_branch", BLOCKING, lid, f"{lid} decides whether {link.get('to')} "
+                              "happens, but no branch option adds, removes or keeps it, so no path shows it.")
+@@ -295,10 +493,76 @@
+         for e in self.events.values():
+             if isinstance(e.get("canHappen"), dict):
+                 used.update(str(x) for x in e["canHappen"].values() if isinstance(x, str))
++        for owner, _, ref, _ in self.iter_refs():  # the rule book's inputs and rules
++            if owner.split("/")[0] in self.rules or owner in self.inputs:
++                used.add(ref.split("/")[0])
+         for eid, e in self.events.items():
+             if eid not in used:
+-                self.add("event_not_used", REVIEW, eid, f"{eid} ({e.get('name')}) is not used by any timing, branch or "
+-                         "link.")
++                self.add("event_not_used", REVIEW, eid, f"{eid} ({e.get('name')}) is not used by any timing, branch, "
++                         "link, input or rule.")
++
++    # ---------------------------------------------------------------------------------------------
++    # The rule book (vi-2): inputs and rules
++
++    def check_inputs(self) -> None:
++        """What the site enters must be enough to decide every route and know every event the schedule uses."""
++        if not self.rule_book:
++            return
++        decides: dict[str, list[str]] = defaultdict(list)
++        records: dict[str, list[str]] = defaultdict(list)
++        for iid, i in self.inputs.items():
++            if str(i.get("type") or "").strip().lower() in CHOICE_TYPES and not i.get("choices"):
++                self.add("choice_without_choices", BLOCKING, iid, f"{iid} ({i.get('name')}) is a choice but lists no "
++                         "choices, so no program can test its value.")
++            if i.get("decides"):
++                decides[str(i["decides"])].append(iid)
++            if i.get("records"):
++                records[str(i["records"])].append(iid)
++        for bid, b in self.branches.items():
++            decided = b.get("decided") if isinstance(b.get("decided"), dict) else {}
++            options = (b.get("options") or []) + ([b["otherwise"]] if isinstance(b.get("otherwise"), dict) else [])
++            picked = (bid in decides or decided.get("event") in records
++                      or any(self.kind_of(ref) == "input" for o in options for ref in o.get("on") or []))
++            if not picked:
++                self.add("decision_not_entered", BLOCKING, bid, f"{bid} ({b.get('name')}) is decided by nothing the site "
++                         f"enters: add the input that records the decision (\"decides\": \"{bid}\") or name it in the "
++                         "options' \"on\".")
++        needed: dict[str, str] = {}
++        for vid, v in self.visits.items():
++            source = (v.get("timing") or {}).get("from")
++            ref = str(source["v"]).split("/")[0] if stated(source) else ""
++            if ref in self.events:
++                needed.setdefault(ref, f"{vid}'s timing")
++        for bid, b in self.branches.items():
++            event = (b.get("decided") or {}).get("event") if isinstance(b.get("decided"), dict) else None
++            if event in self.events:
++                needed.setdefault(event, f"{bid}'s decision")
++        for owner, field, ref, _ in self.iter_refs():
++            if owner in self.rules and field in ("when.on", "when.test.event") and ref in self.events:
++                needed.setdefault(ref, f"{owner}'s trigger")
++        for eid, where in needed.items():
++            if eid not in records:
++                self.add("event_not_entered", BLOCKING, eid, f"{eid} ({self.events[eid].get('name')}) is used by {where}, "
++                         "but no input records it, so no program can know when it happened.")
++        referenced = {ref.split("/")[0] for owner, _, ref, _ in self.iter_refs() if owner not in self.inputs}
++        referenced |= {str(v["timing"]["from"]["v"]) for v in self.visits.values()
++                       if stated((v.get("timing") or {}).get("from"))}
++        for iid, i in self.inputs.items():
++            if not i.get("records") and not i.get("decides") and iid not in referenced:
++                self.add("input_not_used", REVIEW, iid, f"{iid} ({i.get('name')}) records no event, decides no branch, "
++                         "and no timing, option, activity or rule reads it.")
++
++    def check_rules(self) -> None:
++        for rid, r in self.rules.items():
++            then = r.get("then") or {}
++            effects = [e for e in then.get("effects") or [] if e.get("do") or e.get("text")]
++            if not (any(then.get(k) for k in VISIT_LISTS) or then.get("ends") or effects):
++                self.add("rule_without_effect", BLOCKING, rid, f"{rid} ({r.get('name')}) says what triggers it but "
++                         "not what it changes: give its effects.")
++            when = r.get("when") or {}
++            if not when.get("on") and not when.get("test"):
++                self.add("rule_trigger_not_linked", REVIEW, rid, f"{rid} ({r.get('name')}): its trigger "
++                         f"({when.get('text') or 'not given'}) names no item, so a program cannot tell when it applies.")
+ 
+     # ---------------------------------------------------------------------------------------------
+     def check_tables(self) -> dict[str, Any]:
+@@ -411,12 +675,30 @@
+ 
+     # ---------------------------------------------------------------------------------------------
+     def added_by(self) -> dict[str, list[str]]:
++        """For each visit, the options (and any-time rules) that add it."""
+         out: dict[str, list[str]] = defaultdict(list)
+-        for oid, (_, o) in self.options.items():
+-            for vid in (o.get("then") or {}).get("adds") or []:
++        for oid in self.options:
++            for vid in self.option_then(oid).get("adds") or []:
+                 out[vid].append(oid)
++        for rid in self.rule_overlays:
++            for vid in (self.rules[rid].get("then") or {}).get("adds") or []:
++                out[vid].append(rid)
+         return out
+ 
++    def rule_span(self, refs: list[str]) -> dict[str, Any]:
++        """When an any-time rule can happen: the span of the first event, input or visit its trigger names."""
++        for ref in refs:
++            head = ref.split("/")[0]
++            happen = (self.events.get(head) or {}).get("canHappen")
++            if isinstance(happen, dict) and "s" not in happen:
++                return {k: v for k, v in happen.items() if k in ("at", "from", "to")}
++            when = (self.inputs.get(head) or {}).get("when")
++            if isinstance(when, dict) and any(k in when for k in ("at", "from", "to")):
++                return {k: v for k, v in when.items() if k in ("at", "from", "to")}
++            if head in self.visits:
++                return {"at": head}
++        return {}
++
+     def decision_visit(self, branch: dict[str, Any]) -> str | None:
+         """The visit a branch is decided at, or START for a decision made before the first visit (a cohort or an arm
+         assigned at entry)."""
+@@ -468,7 +750,7 @@
+             return out + ([f"{bid}.otherwise"] if isinstance(b.get("otherwise"), dict) else [])
+ 
+         def apply(current: set[str], oid: str, at: str) -> set[str]:
+-            then = self.options[oid][1].get("then") or {}
++            then = self.option_then(oid)
+             result = (current | set(then.get("adds") or [])) - set(then.get("removes") or [])
+             if then.get("ends"):
+                 cut = float("-inf") if at == START else _seq(visits[at])
+@@ -477,7 +759,7 @@
+             return {v for v in result if v in visits}
+ 
+         def ending(oid: str) -> bool:
+-            return bool((self.options[oid][1].get("then") or {}).get("ends"))
++            return bool(self.option_then(oid).get("ends"))
+ 
+         def walk(i: int, chosen: list[str], current: set[str]) -> None:
+             nonlocal truncated
+@@ -514,7 +796,17 @@
+             for oid in ways(bid):
+                 o = self.options[oid][1]
+                 overlays.append({"option": oid, "branch": bid, "name": b.get("name"), "label": o.get("label"),
+-                                 "if": o.get("if"), "then": o.get("then"), "span": span})
++                                 "if": o.get("if"), "then": self.option_then(oid), "span": span})
++        # Any-time rules that add, remove or end visits (the rule book). "needs": the decided-at-a-point options the
++        # rule also names, so it reaches only the paths that chose one of them.
++        point_options = {oid for oid, (bid, _) in self.options.items() if bid in point}
++        for rid in self.rule_overlays:
++            r = self.rules[rid]
++            then, on = r.get("then") or {}, (r.get("when") or {}).get("on") or []
++            overlays.append({"option": rid, "rule": rid, "branch": None, "name": r.get("name"),
++                             "label": r.get("text") or r.get("name"), "if": (r.get("when") or {}).get("text"),
++                             "then": {k: then[k] for k in (*VISIT_LISTS, "ends") if then.get(k)},
++                             "span": self.rule_span(on), "needs": [o for o in on if o in point_options]})
+         out_paths = []
+         chosen_anywhere: set[str] = set()
+         on_a_path: set[str] = set()
+@@ -530,6 +822,9 @@
+             on_a_path.update(ordered)
+             reach = []
+             for ov in overlays:
++                needs = ov.get("needs") or []
++                if needs and not any(o in way for way in all_ways for o in needs):
++                    continue
+                 span = ov["span"] or {}
+                 ends = [span.get(k) for k in ("from", "to", "at") if isinstance(span.get(k), str) and span.get(k) in visits]
+                 if not ends or any(v in ordered for v in ends):
+@@ -569,7 +864,7 @@
+ 
+     def path_end(self, choices: list[str], ordered: list[str]) -> dict[str, Any]:
+         for oid in choices:
+-            if (self.options[oid][1].get("then") or {}).get("ends"):
++            if self.option_then(oid).get("ends"):
+                 return {"how": "ended_by_option", "option": oid}
+         if not ordered:
+             return {"how": "no_end"}
+@@ -599,9 +894,35 @@
+                 "branches": {"id", "name", "label", "decided", "exclusive", "options", "otherwise", "conditions", "ev",
+                              "more", "note", "section", "sections", "provenance", "removed", "unresolved"},
+                 "links": {"id", "name", "from", "to", "changes", "rule", "plain", "numbers", "if", "conditions", "ev",
+-                          "more", "note", "section", "sections", "provenance", "removed", "unresolved"}}
+-        for kind, label_key in (("visits", "label"), ("events", "label"), ("branches", "label"), ("links", "name")):
+-            for item in active(self.store, kind).values():
++                          "more", "note", "section", "sections", "provenance", "removed", "unresolved"},
++                "inputs": {"id", "name", "label", "type", "choices", "unit", "records", "decides", "when", "by",
++                           "repeats", "ev", "more", "note", "section", "sections", "provenance", "removed",
++                           "unresolved", "aliases"},
++                "rules": {"id", "name", "label", "text", "when", "for", "then", "else", "exceptions", "ev", "more",
++                          "note", "section", "sections", "provenance", "removed", "unresolved"}}
++        # The rule book's own words: input types, what effects do, what amounts mean.
++        for item in self.inputs.values():
++            counts["inputs.type"][str(item.get("type"))] += 1
++        for item in self.rules.values():
++            for part in ("then", "else"):
++                for effect in (item.get(part) or {}).get("effects") or []:
++                    counts["rules.effects.do"][str(effect.get("do"))] += 1
++        for v in self.visits.values():
++            for a in (v.get("timing") or {}).get("amounts") or []:
++                if isinstance(a, dict):
++                    counts["timing.amounts.means"][str(a.get("means"))] += 1
++        for kind, label_key in (("visits", "label"), ("events", "label"), ("branches", "label"), ("links", "name"),
++                                ("inputs", "name"), ("rules", "name")):
++            items = self.inputs if kind == "inputs" else self.rules if kind == "rules" else active(self.store, kind)
++            if kind in ("inputs", "rules"):
++                for item in items.values():
++                    for key in item:
++                        if key not in read[kind]:
++                            counts[f"{kind}.ownFields"][key] += 1
++                    for key in item.get("more") or {}:
++                        counts[f"{kind}.more"][key] += 1
++                continue
++            for item in items.values():
+                 counts[f"{kind}.{label_key}"][str(item.get(label_key))] += 1
+                 for key in item:
+                     if key not in read[kind]:
+@@ -616,3 +937,78 @@
+             for word in link.get("changes") or []:
+                 counts["links.changes"][word] += 1
+         return {k: dict(sorted(v.items(), key=lambda kv: -kv[1])) for k, v in sorted(counts.items())}
++
++    # ---------------------------------------------------------------------------------------------
++    # Questions for a person (the short list): the rule book's own, then the program's
++
++    def names_day(self, ref: str) -> bool:
++        """Is the item a timing counts from named "Day 0" or "Day 1"? Its day numbering is then stated by its name."""
++        item = self.visits.get(ref) or self.events.get(ref) or self.inputs.get(ref) or {}
++        names = " ".join([str(item.get("name") or "")] + [str(a) for a in item.get("aliases") or []])
++        return bool(re.search(r"\bday\s*[01]\b", _norm(names)))
++
++    def questions(self) -> list[dict[str, Any]]:
++        out: list[dict[str, Any]] = []
++        for q in self.store.get("questions") or []:
++            out.append({"question": q.get("question") or q.get("text"), "about": q.get("about") or [],
++                        "why": q.get("why"), "from": "rule book", "section": q.get("section"), "ev": q.get("ev") or []})
++        if self.rule_book:
++            out += self.program_questions()
++        for n, q in enumerate(out, 1):
++            q["id"] = f"ASK{n:02d}"
++        return out
++
++    def program_questions(self) -> list[dict[str, Any]]:
++        """What a program needs to date the visits that the protocol does not state. Never answered by guessing."""
++        conv = self.store.get("conventions") or {}
++        day, week, fraction, unclear = [], [], [], []
++        basis: dict[str, list[str]] = defaultdict(list)
++        for vid, v in sorted(self.visits.items(), key=lambda kv: (_seq(kv[1]), kv[0])):
++            timing = v.get("timing") or {}
++            amounts = [a for a in timing.get("amounts") or [] if isinstance(a, dict)]
++            means = {_norm(a.get("means")) for a in amounts}
++            words = _norm(" ".join(_text(timing.get(k)) for k in ("offset", "asWritten")))
++            source = timing.get("from")
++            anchor = str(source["v"]).split("/")[0] if stated(source) else ""
++            if ("day_number" in means or re.search(r"\bday\s*-?\d", words)) \
++                    and not stated(conv.get("day_numbering")) and not self.names_day(anchor):
++                day.append(vid)
++            if ("week_number" in means or re.search(r"\bweeks?\s*\d", words)) and not stated(conv.get("week")):
++                week.append(vid)
++            if any(_norm(a.get("unit")).startswith("month") and (n := _number(a.get("value"))) is not None and n != int(n)
++                   for a in amounts) and not stated(conv.get("month")):
++                fraction.append(vid)
++            for part, field in timing.items():
++                if isinstance(field, dict) and field.get("s") == "unresolved":
++                    unclear.append((vid, part, field.get("v")))
++            scheduled_anchor = stated(((self.visits.get(anchor) or {}).get("timing") or {}).get("from"))
++            if scheduled_anchor and not stated(timing.get("basis")) and not stated(conv.get("visit_dates_from")):
++                basis[anchor].append(vid)
++
++        def name(vid: str) -> str:
++            return f"{vid} ({(self.visits.get(vid) or {}).get('name')})"
++
++        out: list[dict[str, Any]] = []
++        if day:
++            out.append({"question": "Is the first day of the study counted as Day 0 or Day 1?",
++                        "about": day, "why": f"The dates of {', '.join(name(v) for v in day)} depend on it and the "
++                        "protocol does not state it.", "from": "program", "code": "day_numbering"})
++        if week:
++            out.append({"question": "Which day does a numbered week mean (for example, is Week 2 Day 8 or Day 15)?",
++                        "about": week, "why": f"The dates of {', '.join(name(v) for v in week)} depend on it and the "
++                        "protocol does not state it.", "from": "program", "code": "week_numbering"})
++        if fraction:
++            out.append({"question": "How many days is a fraction of a month (for example, Month 29.5)?",
++                        "about": fraction, "why": f"{', '.join(name(v) for v in fraction)} fall on part of a month, "
++                        "and the protocol does not define a month in days.", "from": "program", "code": "month_fraction"})
++        for vid, part, value in unclear:
++            out.append({"question": f"{name(vid)}: what is its {part}?", "about": [vid],
++                        "why": f"The protocol leaves it unclear: {value or 'no detail given'}.", "from": "program",
++                        "code": "timing_unclear"})
++        for anchor, vids in basis.items():
++            out.append({"question": f"If {name(anchor)} happens late, are {', '.join(name(v) for v in vids)} counted "
++                                    "from its actual date or from its planned date?",
++                        "about": [anchor, *vids], "why": f"{name(anchor)} is itself scheduled, so its actual date can "
++                        "differ from its planned date, and the protocol does not say which one counts.",
++                        "from": "program", "code": "planned_or_actual"})
++        return out
+--- a/backend/app/protocol_v3/visits/run.py
++++ b/backend/app/protocol_v3/visits/run.py
+@@ -11,6 +11,12 @@
+ saved: a later run reuses a saved reply with the same key and never pays twice (``--no-calls`` rebuilds for free).
+ The machinery (client, cache keys, quotation check and repair, splitting a section whose reply was cut short, usage
+ and cost) is the condition list's, reused unchanged.
++
++**The rule book (vi-2, the default)** merges the condition list into this step: no condition list is read or needed.
++The program cuts the protocol into sections itself (the condition list's own section code, from the protocol's
++headings), the shared block holds the current rule book and the table reading only, and the output adds inputs,
++rules, conventions, questions (the rule book's and the program's) and excluded requirements. A vi-1 run
++(``--instructions vi-1``) still needs the finished condition list and works exactly as before.
+ """
+ 
+ from __future__ import annotations
+@@ -43,13 +49,19 @@
+     #: Not measured yet (no live run): the first run's reports/usage.json gives the real sizes.
+     est_output: dict[str, int] = field(default_factory=lambda: {
+         "frame": 8000, "detail": 5000, "review": 3000, "repair": 1500})
++    #: The rule book also writes every rule in full (the condition list measured 8.5k tokens per section for that
++    #: alone, 21% less as compact JSON). Not measured yet.
++    est_output_rule_book: dict[str, int] = field(default_factory=lambda: {
++        "frame": 10000, "detail": 10000, "review": 4000, "repair": 1500})
+ 
+ 
+ class VisitRun(Run):
+     def __init__(self, step1: Path, out: Path, client: Any, settings: VisitSettings,
+                  conditions_path: Path | None = None, log: Callable[[str], None] = print, plan_only: bool = False):
+-        """``plan_only``: an estimate may be made before the condition list exists (a dry run); a run may not."""
++        """``plan_only``: an estimate only. A vi-1 estimate may be made before the condition list exists; a vi-1 run
++        may not. A rule-book run (vi-2) never reads a condition list."""
+         self.step1, self.out, self.client, self.s, self.log = Path(step1), Path(out), client, settings, log
++        self.legacy = not vrq.is_rule_book(settings.instructions)
+         self.pages_doc = json.loads((self.step1 / "pages.json").read_text(encoding="utf-8"))
+         self.markdown = (self.step1 / "protocol.md").read_text(encoding="utf-8")
+         pdf = self.step1 / "source.pdf"
+@@ -59,13 +71,17 @@
+         self.records = {r["page"]: r for r in self.pages_doc["pages"]}
+         self.index = verify.PageIndex(self.pages_doc)
+         self.conditions_path = Path(conditions_path) if conditions_path else self.step1 / "conditions" / "inventory.json"
+-        self.inventory = json.loads(self.conditions_path.read_text(encoding="utf-8")) if self.conditions_path.is_file() else None
+-        problem = (f"No condition list at {self.conditions_path}: build it first (python -m app.protocol_v3.conditions)."
+-                   if self.inventory is None else
+-                   "The condition list is unfinished (run.complete is false); finish it first, so every condition can be "
+-                   "accounted for." if (self.inventory.get("run") or {}).get("complete") is False else None)
+-        if problem and not plan_only:
+-            raise StopRun(problem)
++        if self.legacy:
++            self.inventory = json.loads(self.conditions_path.read_text(encoding="utf-8")) \
++                if self.conditions_path.is_file() else None
++            problem = (f"No condition list at {self.conditions_path}: build it first (python -m app.protocol_v3.conditions)."
++                       if self.inventory is None else
++                       "The condition list is unfinished (run.complete is false); finish it first, so every condition can "
++                       "be accounted for." if (self.inventory.get("run") or {}).get("complete") is False else None)
++            if problem and not plan_only:
++                raise StopRun(problem)
++        else:
++            self.inventory, problem = None, None  # the rule book finds the conditions itself
+         self.plan_note = problem
+         self.inventory = self.inventory or {"conditions": {}, "sections": []}
+         self.prefix = vrq.prefix(self.markdown, settings.instructions)
+@@ -80,11 +96,13 @@
+                          for s in self.inventory.get("sections") or [] if s.get("spans")]
+         self.section_report = {"source": "the condition list's own sections", "count": len(self.sections)}
+         if not self.sections and plan_only:
+-            # The same sections the condition list will build (program outline only; no AI outline in a dry run).
++            # The same sections a run will build (program outline only; no AI outline in a dry run).
+             self.build_sections(allow_ai_outline=False)
+             self.section_report = {**self.section_report, "source": "built by the program for the estimate"}
+-        if not self.sections:
++        if not self.sections and self.legacy:
+             raise StopRun("The condition list has no sections with their page spans; rebuild it with the current code.")
++        # A rule-book run builds its sections when it starts (execute), after --no-calls is known: an AI outline is
++        # then reused from its saved reply, never called without leave.
+         self.results: dict[str, dict[str, Any]] = {}
+         self.halted: CallError | None = None
+         self.failures: list[dict[str, Any]] = []
+@@ -94,16 +112,40 @@
+         self.document: dict[str, Any] = {}
+         self.stage_reports: dict[str, Any] = {}
+         self.coverage_missing: list[str] = []
+-        self.global_section = self.sections[0].id
+         (self.out / "calls").mkdir(parents=True, exist_ok=True)
+         (self.out / "reports").mkdir(parents=True, exist_ok=True)
+ 
++    @property
++    def global_section(self) -> str:
++        """The section that gets the problems with no section of their own (no entry visit, a partial document)."""
++        return self.sections[0].id
++
++    def ensure_sections(self) -> None:
++        """A rule-book run cuts the protocol into sections itself, with the condition list's own section code (the
++        protocol's headings; an AI outline only when they cannot be used, reused from its saved reply)."""
++        if self.sections:
++            return
++        try:
++            self.build_sections(allow_ai_outline=True)
++            source = "built by the program from the protocol's headings"
++        except CallError:  # --no-calls with no saved outline, or no credit: the program's outline alone
++            self.failures = [f for f in self.failures if not str(f.get("key")).startswith("outline.")]
++            self.build_sections(allow_ai_outline=False)
++            source = "built by the program from the protocol's headings (no AI outline: the call was not possible)"
++        self.section_report = {**self.section_report, "source": source, "count": len(self.sections)}
++        if not self.sections:
++            raise StopRun("No sections could be built from the protocol.")
++
+     # ------------------------------------------------------------------------------------------------
+     def condition_lines(self) -> list[str]:
++        if not self.legacy:
++            return []
+         return [f"{cid} ({c.get('section')}): {c.get('title')}" for cid, c in (self.inventory.get("conditions") or {}).items()
+                 if not c.get("mergedInto")]
+ 
+     def own_conditions(self, sec: sec_mod.Section) -> list[str]:
++        if not self.legacy:
++            return []
+         base = sec.id.rstrip("ab") if sec.source == "split_after_cut_short" else sec.id
+         out = []
+         for cid, c in (self.inventory.get("conditions") or {}).items():
+@@ -127,6 +169,27 @@
+                 out.setdefault(e["page"], sec.id)
+         return out
+ 
++    # The tasks of this run's instructions: vi-1 carries the condition list, the rule book (vi-2) does not.
++    def _task_frame(self, tables: str) -> str:
++        return vrq.task_frame(tables, self.condition_lines()) if self.legacy else vrq.task_frame_v2(tables)
++
++    def _task_detail(self, sec: sec_mod.Section, copy: str | None, problems: list[str] | None = None) -> str:
++        if self.legacy:
++            return vrq.task_detail(sec.as_dict(), copy, self.own_conditions(sec), problems)
++        return vrq.task_detail_v2(sec.as_dict(), copy, problems)
++
++    def _task_review(self, sec: sec_mod.Section, own_items: list[str], problems: list[str],
++                     unaccounted: list[str]) -> str:
++        if self.legacy:
++            return vrq.task_review(sec.as_dict(), self._copy(sec), own_items, problems, unaccounted)
++        return vrq.task_review_v2(sec.as_dict(), self._copy(sec), own_items, problems)
++
++    def _shared(self, title: str, tables: str) -> dict[str, Any]:
++        map_text = "\n".join(mdl.map_lines(self.store))
++        if self.legacy:
++            return vrq.shared_block(title, map_text, tables, self.condition_lines())
++        return vrq.shared_block_v2(title, map_text, tables)
++
+     def read_inputs(self) -> None:
+         self.document = printed_pages(self.pages_doc)
+         self.tables = read_tables(self.pdf_bytes) if self.pdf_bytes else {
+@@ -140,22 +203,24 @@
+         tables = self.count(tables_text(self.tables))
+         conds = self.count("\n".join(self.condition_lines()))
+         n = len(self.sections)
+-        est_map = 120 * max(10, 3 * n)  # the map's compact lines; measured on the first run
++        est = self.s.est_output if self.legacy else self.s.est_output_rule_book
++        # The map's compact lines; the rule book also carries inputs and rules. Measured on the first run.
++        est_map = (120 if self.legacy else 220) * max(10, 3 * n)
+         shared = est_map + tables + conds
+         calls: list[dict[str, Any]] = [{"stage": "prewarm", "section": "all", "input": prefix_tokens, "task": 0, "output": 0}]
+         calls.append({"stage": "frame", "section": "all", "task": tables + conds,
+-                      "input": prefix_tokens + tables + conds, "output": self.s.est_output["frame"]})
++                      "input": prefix_tokens + tables + conds, "output": est["frame"]})
+         for sec in self.sections:
+             copy = self._copy(sec) or ""
+-            task = self.count(vrq.task_detail(sec.as_dict(), copy, self.own_conditions(sec)))
++            task = self.count(self._task_detail(sec, copy))
+             calls.append({"stage": "detail", "section": sec.id, "task": task, "shared": shared,
+-                          "input": prefix_tokens + shared + task, "output": self.s.est_output["detail"]})
++                          "input": prefix_tokens + shared + task, "output": est["detail"]})
+             review = task + 1500
+             calls.append({"stage": "review", "section": sec.id, "task": review, "shared": shared,
+-                          "input": prefix_tokens + shared + review, "output": self.s.est_output["review"]})
++                          "input": prefix_tokens + shared + review, "output": est["review"]})
+         for i in range(math.ceil(0.25 * (n + 1))):
+             calls.append({"stage": "repair", "section": f"~{i + 1}", "task": 1500, "input": prefix_tokens + 1500,
+-                          "output": self.s.est_output["repair"]})
++                          "output": est["repair"]})
+         table = us.prices()["models"].get(self.s.model)
+         made = calls[1:]
+         explicit = self.s.cache_mode == "explicit"
+@@ -182,7 +247,7 @@
+         return {"tokenCounter": self.counter_name, "prefixTokens": prefix_tokens, "sections": n, "totals": total,
+                 "cost": cost, "calls": calls,
+                 "beforeConditionList": self.plan_note,
+-                "assumptions": {"outputPerCall": self.s.est_output, "mapTokens": est_map,
++                "assumptions": {"outputPerCall": est, "mapTokens": est_map,
+                                 "note": "output sizes are not measured yet; the first run's usage report gives them",
+                                 "repairs": "one for every fourth call", "instructions": self.instructions_id}}
+ 
+@@ -207,17 +272,18 @@
+         evidence = {str(k): {kk: v[kk] for kk in ("page", "part", "quote", "interpreted") if kk in v}
+                     for k, v in (parsed.get("evidence") or {}).items() if isinstance(v, dict)}
+         holder: dict[str, Any] = {}
+-        for kind in (*mdl.KINDS, "unplaced"):
++        for kind in (*mdl.KINDS, "unplaced", *mdl.NOTES):
+             for i, item in enumerate(parsed.get(kind) or []):
+                 if isinstance(item, dict):
+                     holder[f"{kind}:{i}"] = {"ev": {"primary": None, "supporting": mdl._evidence_ids(item)}}
++        if isinstance(parsed.get("conventions"), dict):
++            holder["conventions"] = {"ev": {"primary": None, "supporting": mdl._evidence_ids(parsed["conventions"])}}
+         quotes = self.verify_and_repair(sec, holder, evidence, f"{stage}_repair")
+         return {"parsed": parsed, "evidence": evidence, "quotes": quotes}
+ 
+     def _detail(self, sec: sec_mod.Section, shared: dict[str, Any]) -> list[tuple[sec_mod.Section, dict[str, Any]]]:
+-        own = self.own_conditions(sec)
+         try:
+-            result = self._ask("detail", sec, lambda p: vrq.task_detail(sec.as_dict(), self._copy(sec), own, p), shared)
++            result = self._ask("detail", sec, lambda p: self._task_detail(sec, self._copy(sec), p), shared)
+         except CallError as error:
+             return [(sec, {"failed": f"{error.code}: {error}"})]
+         if result.get("cutShort"):
+@@ -240,15 +306,15 @@
+         unaccounted = [line for line in self.own_conditions(sec)
+                        if line.split(":")[0] in set(self.coverage_missing)]
+         try:
+-            return self._ask("review", sec, lambda p: vrq.task_review(sec.as_dict(), self._copy(sec), own_items,
+-                                                                       own_problems + [f"(reply) {x}" for x in p or []],
+-                                                                       unaccounted), shared)
++            return self._ask("review", sec, lambda p: self._task_review(
++                sec, own_items, own_problems + [f"(reply) {x}" for x in p or []], unaccounted), shared)
+         except CallError as error:
+             return {"failed": f"{error.code}: {error}"}
+ 
+     # ------------------------------------------------------------------------------------------------
+     def check(self) -> dict[str, Any]:
+-        result = Checker(self.store, self.inventory, self.tables, self.document, self.page_sections()).run()
++        result = Checker(self.store, self.inventory, self.tables, self.document, self.page_sections(),
++                         rule_book=not self.legacy).run()
+         self.coverage_missing = result["conditionCoverage"]["notAccounted"]
+         return result
+ 
+@@ -285,6 +351,7 @@
+     def execute(self) -> dict[str, Any]:
+         started = time.strftime("%Y-%m-%dT%H:%M:%S")
+         text_tokens = self.check_size()
++        self.ensure_sections()
+         self.read_inputs()
+         plan = self.plan()
+         (self.out / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+@@ -292,11 +359,10 @@
+                  f"{(plan['cost'] or {}).get('total', 'unknown')} USD (excluding reasoning tokens)")
+         prewarmed = self._prewarm()
+         tables = tables_text(self.tables)
+-        conditions = self.condition_lines()
+ 
+-        # 1. Frame: every visit, event and branch, numbered once for the whole run.
++        # 1. Frame: every visit, event and branch (and, in the rule book, input), numbered once for the whole run.
+         try:
+-            frame = self._ask("frame", self.whole(), lambda p: vrq.task_frame(tables, conditions)
++            frame = self._ask("frame", self.whole(), lambda p: self._task_frame(tables)
+                               + ("\nYOUR PREVIOUS REPLY HAD THESE PROBLEMS; REPLY AGAIN IN FULL WITH THEM FIXED:\n"
+                                  + "\n".join(f"- {x}" for x in p) if p else ""), None)
+         except CallError as error:
+@@ -310,7 +376,7 @@
+                 self.failures.append({"key": "frame.all", "code": "frame", "error": self.stage_reports["frame"]["failed"]})
+ 
+         # 2. Detail per section, merged in section order (ids are the same on every rebuild).
+-        shared = vrq.shared_block("after the frame", "\n".join(mdl.map_lines(self.store)), tables, conditions)
++        shared = self._shared("after the frame", tables)
+         details = self._parallel(lambda sec: self._detail(sec, shared), self.sections, first_alone=True)
+         final_sections: list[sec_mod.Section] = []
+         detail_report: dict[str, Any] = {}
+@@ -328,8 +394,7 @@
+ 
+         # 3. Checks, then the review per section answers them.
+         first = self.check()
+-        shared_review = vrq.shared_block("after every section's details", "\n".join(mdl.map_lines(self.store)), tables,
+-                                         conditions)
++        shared_review = self._shared("after every section's details", tables)
+         reviews = self._parallel(lambda sec: self._review(sec, shared_review, first["problems"]), final_sections,
+                                  first_alone=True)
+         review_report: dict[str, Any] = {}
+@@ -376,16 +441,27 @@
+             state = (ev.get("check") or {}).get("state", "unchecked")
+             quote_states[state] = quote_states.get(state, 0) + 1
+         complete = run_info["callsComplete"] and not blocking
++        counts = {"visits": len(mdl.active(self.store, "visits")), "events": len(mdl.active(self.store, "events")),
++                  "branches": len(mdl.active(self.store, "branches")), "links": len(mdl.active(self.store, "links")),
++                  "paths": len(final["paths"]["paths"]), "overlays": len(final["paths"]["overlays"]),
++                  "unplaced": len(self.store["unplaced"]), "blocking": len(blocking),
++                  "review": sum(p["level"] == REVIEW for p in problems),
++                  "blockingBeforeReview": sum(p["level"] == BLOCKING for p in first["problems"])}
++        if not self.legacy:
++            counts.update({"inputs": len(mdl.active(self.store, "inputs")), "rules": len(mdl.active(self.store, "rules")),
++                           "questions": len(final["questions"]), "excluded": len(self.store["excluded"]),
++                           "conventions": len(self.store["conventions"])})
+         inventory = {
+-            "visitInventoryVersion": "1.0",
++            "visitInventoryVersion": "1.0" if self.legacy else "2.0",
+             "source": {"sha256": self.pages_doc.get("sourceSha256"), "pages": len(self.records)},
+             "document": self.document,
+             "run": {"model": self.s.model, "reasoningEffort": self.s.reasoning_effort, "cacheTtl": self.s.cache_ttl,
+                     "cacheMode": self.s.cache_mode, "instructions": self.instructions_id, "prefixSha256": self.prefix_sha,
+                     **run_info, "complete": complete},
+             "conditionList": {"path": str(self.conditions_path), "conditions": len(self.condition_lines()),
+-                              "instructions": (self.inventory.get("run") or {}).get("instructions")},
+-            "sections": [s.as_dict() for s in final_sections],
++                              "instructions": (self.inventory.get("run") or {}).get("instructions")}
++            if self.legacy else None,
++            "sections": [s.as_dict() for s in final_sections], "sectionSource": self.section_report.get("source"),
+             "visits": self.store["visits"], "events": self.store["events"], "branches": self.store["branches"],
+             "links": self.store["links"], "unplaced": self.store["unplaced"], "accounts": self.store["accounts"],
+             "paths": final["paths"]["paths"], "overlays": final["paths"]["overlays"],
+@@ -394,17 +470,17 @@
+             "labels": final["labels"], "conflicts": self.store["conflicts"], "removed": self.store["removed"],
+             "answers": self.store["answers"], "renamed": self.store["renamed"],
+             "problems": problems, "evidence": self.store["evidence"],
+-            "counts": {"visits": len(mdl.active(self.store, "visits")), "events": len(mdl.active(self.store, "events")),
+-                       "branches": len(mdl.active(self.store, "branches")), "links": len(mdl.active(self.store, "links")),
+-                       "paths": len(final["paths"]["paths"]), "overlays": len(final["paths"]["overlays"]),
+-                       "unplaced": len(self.store["unplaced"]), "blocking": len(blocking),
+-                       "review": sum(p["level"] == REVIEW for p in problems),
+-                       "blockingBeforeReview": sum(p["level"] == BLOCKING for p in first["problems"])},
++            "counts": counts,
+         }
++        if not self.legacy:  # the rule book's own parts
++            inventory.update({"inputs": self.store["inputs"], "rules": self.store["rules"],
++                              "conventions": self.store["conventions"], "questions": final["questions"],
++                              "excluded": self.store["excluded"]})
+         files = {
+             "visits.json": inventory,
+             "reports/problems.json": problems,
+             "reports/open-items.json": open_items,
++            **({} if self.legacy else {"reports/questions.json": final["questions"]}),
+             "reports/tables.json": self.tables,
+             "reports/coverage.json": {"conditions": final["conditionCoverage"], "tables": final["tableCheck"],
+                                       "document": self.document,
+--- a/backend/app/protocol_v3/visits/report.py
++++ b/backend/app/protocol_v3/visits/report.py
+@@ -93,17 +93,98 @@
+     return lines
+ 
+ 
++def _amounts(timing: dict[str, Any]) -> str:
++    """A timing's numbers in short: "3 month (offset); 7 day (window_before)"."""
++    parts = []
++    for a in timing.get("amounts") or []:
++        if isinstance(a, dict):
++            before = " before" if str(a.get("direction") or "").lower() == "before" else ""
++            parts.append(f"{a.get('value', a.get('asWritten'))} {a.get('unit') or ''}{before} ({a.get('means') or '?'})")
++    return "; ".join(parts)
++
++
++def _then(then: Any) -> str:
++    if not isinstance(then, dict) or not then:
++        return ""
++    bits = [f"adds {', '.join(then['adds'])}" if then.get("adds") else "",
++            f"removes {', '.join(then['removes'])}" if then.get("removes") else "",
++            ("ends participation" + (f" (keeps {', '.join(then.get('keeps') or [])})" if then.get("keeps") else ""))
++            if then.get("ends") else ""]
++    for e in then.get("effects") or []:
++        if isinstance(e, dict):
++            modality = e.get("modality") if e.get("modality") not in (None, "", "unstated") else None
++            what = " ".join(str(x) for x in (modality, e.get("do"), e.get("target")) if x)
++            bits.append(f"{what}: {e.get('text')}" if e.get("text") else what)
++    return "; ".join(b for b in bits if b)
++
++
++def _when(when: Any) -> str:
++    """When an input can be entered: "at V01", "at the start", "V02 to V05", or the words as written."""
++    if not isinstance(when, dict):
++        return _cell(when)
++    if when.get("at"):
++        return "at the start" if when["at"] == "start" else f"at {when['at']}"
++    if when.get("from") or when.get("to"):
++        return f"{when.get('from') or '…'} to {when.get('to') or '…'}"
++    return _cell(when.get("text") or "")
++
++
++def rule_book_markdown(inv: dict[str, Any]) -> list[str]:
++    """The rule book's own parts: inputs, rules, conventions, questions, excluded."""
++    out: list[str] = []
++    inputs, rules = _active(inv, "inputs"), _active(inv, "rules")
++    out += ["", "## What the site enters (inputs)", "", "| Id | Input | Type | Choices | Records / decides | When | By |",
++            "|---|---|---|---|---|---|---|"]
++    for iid, i in sorted(inputs.items()):
++        out.append(f"| {iid} | {_cell(i.get('name'))} | {_cell(i.get('type'))} {_cell(i.get('unit'))} | "
++                   f"{_cell(', '.join(i.get('choices') or []))} | {_cell(i.get('records'))} {_cell(i.get('decides'))} | "
++                   f"{_when(i.get('when'))} | {_cell(i.get('by'))} |")
++    if not inputs:
++        out.append("| — | none yet | | | | | |")
++    out += ["", "## Rules (if this happens, the schedule changes)", ""]
++    for rid, r in sorted(rules.items()):
++        when = r.get("when") or {}
++        on = f" [on {', '.join(when['on'])}]" if when.get("on") else ""
++        scope = (r.get("for") or {}).get("text")
++        out.append(f"- **{rid} {_cell(r.get('name'))}**: {_cell(r.get('text'))}")
++        out.append(f"  - when: {_cell(when.get('text'))}{on}" + (f"; for: {_cell(scope)}" if scope else ""))
++        out.append(f"  - then: {_cell(_then(r.get('then'))) or '(no effect given)'}")
++        if r.get("else"):
++            out.append(f"  - otherwise: {_cell(_then(r.get('else')))}")
++        for e in r.get("exceptions") or []:
++            out.append(f"  - except: {_cell(e.get('text') if isinstance(e, dict) else e)}")
++    if not rules:
++        out.append("None yet.")
++    conventions = inv.get("conventions") or {}
++    out += ["", "## How the protocol counts time (conventions)", ""]
++    out += [f"- {name}: {_f(field)}" for name, field in sorted(conventions.items())] or ["None stated."]
++    out += ["", "## Questions for a person", ""]
++    for q in inv.get("questions") or []:
++        out.append(f"- **{q.get('id')}** ({q.get('from')}) {_cell(q.get('question'))} — {_cell(q.get('why'))}")
++    if not inv.get("questions"):
++        out.append("None.")
++    if inv.get("excluded"):
++        out += ["", "## Requirements left out of the rule book (they decide no visit, date or action)", ""]
++        for x in inv["excluded"]:
++            out.append(f"- {_cell(x.get('text'))} — {_cell(x.get('why'))} ({x.get('section')})")
++    return out
++
++
+ def inventory_markdown(inv: dict[str, Any]) -> str:
+     counts, run, doc = inv.get("counts") or {}, inv.get("run") or {}, inv.get("document") or {}
+     visits, events, branches, links = (_active(inv, k) for k in ("visits", "events", "branches", "links"))
+-    out = ["# Visit and path map", "",
++    rule_book = inv.get("conditionList") is None
++    source = ("Rule book: one step, no separate condition list." if rule_book else
++              f"Condition list: {(inv.get('conditionList') or {}).get('conditions')} conditions.")
++    out = ["# Schedule rule book" if rule_book else "# Visit and path map", "",
+            f"Model {run.get('model')} (reasoning {run.get('reasoningEffort')}), instructions {run.get('instructions')}, "
+-           f"{(inv.get('source') or {}).get('pages')} pages. Condition list: {(inv.get('conditionList') or {}).get('conditions')} "
+-           "conditions.", ""]
++           f"{(inv.get('source') or {}).get('pages')} pages. {source}", ""]
+     if doc.get("partial"):
+         out += [f"> **The PDF is only part of the protocol.** {doc.get('note')}", ""]
++    extra = (f", {counts.get('inputs')} inputs, {counts.get('rules')} rules, {counts.get('questions')} questions"
++             if rule_book else "")
+     out += [f"**{'Complete' if run.get('complete') else 'Not complete'}:** {counts.get('visits')} visits, "
+-            f"{counts.get('events')} events, {counts.get('branches')} branches, {counts.get('links')} links, "
++            f"{counts.get('events')} events, {counts.get('branches')} branches, {counts.get('links')} links{extra}, "
+             f"{counts.get('paths')} paths, {counts.get('overlays')} overlays; {counts.get('blocking')} blocking and "
+             f"{counts.get('review')} review items open (blocking before the review: {counts.get('blockingBeforeReview')}).",
+             ""]
+@@ -129,9 +210,12 @@
+         name = v.get("name") + (f" (also: {', '.join(v.get('aliases') or [])})" if v.get("aliases") else "")
+         who = "everyone" if v.get("forEveryone") is not False else "some (see branches)"
+         flags = " ".join(x for x in ("entry" if v.get("entry") else "", "end" if v.get("end") else "") if x)
+-        acts = "; ".join(a.get("name") + (f" (if {a['if']})" if a.get("if") else "") for a in v.get("activities") or [])
+-        out.append(f"| {vid} | {_cell(name)} | {_cell(v.get('label'))} {flags} | {who} | {_f(t.get('from'))} | "
+-                   f"{_f(t.get('offset'))} | {_f(t.get('window'))} | {_f(t.get('repeat'))} / {_f(t.get('until'))} | "
++        acts = "; ".join(a.get("name") + (f" (if {a['if']})" if a.get("if") else "")
++                         + (f" [on {', '.join(a['on'])}]" if a.get("on") else "") for a in v.get("activities") or [])
++        basis = f" ({_f(t.get('basis'))} date)" if isinstance(t.get("basis"), dict) and t["basis"].get("s") == "stated" else ""
++        numbers = f" [{_cell(_amounts(t))}]" if t.get("amounts") else ""
++        out.append(f"| {vid} | {_cell(name)} | {_cell(v.get('label'))} {flags} | {who} | {_f(t.get('from'))}{basis} | "
++                   f"{_f(t.get('offset'))}{numbers} | {_f(t.get('window'))} | {_f(t.get('repeat'))} / {_f(t.get('until'))} | "
+                    f"{_cell(acts)} | {_cell(', '.join(v.get('conditions') or []))} |")
+     if events:
+         out += ["", "## Events", "", "| Id | Event | Kind | Can happen | Recorded |", "|---|---|---|---|---|"]
+@@ -160,20 +244,25 @@
+             out.append(f"| {lid} | {_cell(link.get('name'))} | {_cell(link.get('from'))} → {_cell(link.get('to'))} | "
+                        f"{_cell(', '.join(link.get('changes') or []))} | {_cell(link.get('plain') or link.get('rule'))} | "
+                        f"{_cell(only)} |")
++    if rule_book:
++        out += rule_book_markdown(inv)
+     table = inv.get("tableCheck") or {}
+     out += ["", "## Table check (the program's second reading)", "", _cell(table.get("note"))]
+     for t in table.get("tables") or []:
+         unmatched = [c for c, owners in (t.get("columns") or {}).items() if not owners]
+         out.append(f"- {t['id']} (pages {', '.join(map(str, t['pages']))}): {t.get('marksCarried')} of {t.get('marks')} "
+                    f"marks carried{'; columns with no visit: ' + ', '.join(unmatched) if unmatched else ''}.")
+-    cov = inv.get("conditionCoverage") or {}
+-    out += ["", "## Conditions", "",
+-            f"{cov.get('onTheMap')} of {cov.get('conditions')} conditions are on the map; {cov.get('notAboutVisits')} are "
+-            f"said not to be about visits, timing or routes; not accounted for: {', '.join(cov.get('notAccounted') or []) or 'none'}."]
++    if not rule_book:
++        cov = inv.get("conditionCoverage") or {}
++        out += ["", "## Conditions", "",
++                f"{cov.get('onTheMap')} of {cov.get('conditions')} conditions are on the map; {cov.get('notAboutVisits')} "
++                "are said not to be about visits, timing or routes; not accounted for: "
++                f"{', '.join(cov.get('notAccounted') or []) or 'none'}."]
+     labels = inv.get("labels") or {}
+     out += ["", "## Labels the AI used (none is a closed list)", ""]
+     for key in ("links.name", "links.changes", "visits.label", "events.label", "branches.label", "visits.ownFields",
+-                "links.ownFields", "visits.timingOwnParts"):
++                "links.ownFields", "visits.timingOwnParts", "inputs.type", "rules.effects.do", "timing.amounts.means",
++                "inputs.ownFields", "rules.ownFields"):
+         if labels.get(key):
+             out.append(f"- {key}: " + ", ".join(f"{k} ({n})" for k, n in labels[key].items()))
+     problems = [p for p in inv.get("problems") or [] if p["level"] != "info"]
+--- a/backend/app/protocol_v3/visits/__main__.py
++++ b/backend/app/protocol_v3/visits/__main__.py
+@@ -1,13 +1,16 @@
+-"""python -m app.protocol_v3.visits <step-1 folder> [--out <folder>] [--conditions <inventory.json>] [--plan | --no-calls]
++"""python -m app.protocol_v3.visits <step-1 folder> [--out <folder>] [--plan | --no-calls] [--instructions vi-1|vi-2]
+ 
+-Builds the visit and path map from a step-1 folder (pages.json, protocol.md, source.pdf) and its finished condition
+-list (default <step-1>/conditions/inventory.json): every visit, event, branch and link, with quotations; then every
+-complete path, computed by the program. Writes to <out> (default <step-1 folder>/visits):
++Builds the schedule rule book (vi-2, the default) from a step-1 folder (pages.json, protocol.md, source.pdf): every
++visit, event, branch, input, rule and link, with quotations; the conventions the protocol states; questions for a
++person; the requirements left out and why; then every complete path, computed by the program. No condition list is
++needed. With --instructions vi-1 it builds the older visit map, which needs the finished condition list (default
++<step-1>/conditions/inventory.json, or --conditions). Writes to <out> (default <step-1 folder>/visits):
+   plan.json                 every planned call, locally counted input tokens, estimated cost
+   calls/                    every request's task and reply (reused by later runs)
+-  visits.json, visits.md    the map: visits, events, branches, links, paths, overlays, checks, open items
+-  reports/                  problems, open-items, tables (the program's own table reading), coverage, labels,
+-                            quotes, usage (estimated and actual)
++  visits.json, visits.md    the rule book: visits, events, branches, inputs, rules, links, paths, overlays,
++                            conventions, questions, excluded, checks, open items
++  reports/                  problems, open-items, questions, tables (the program's own table reading), coverage,
++                            labels, quotes, usage (estimated and actual)
+ 
+ --plan reads the tables and prints the estimate without calling the model; --no-calls rebuilds from saved replies.
+ """
+@@ -31,7 +34,8 @@
+                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+     parser.add_argument("step1", type=Path, help="folder written by python -m app.protocol_v3 <pdf> --pages-only")
+     parser.add_argument("--out", type=Path)
+-    parser.add_argument("--conditions", type=Path, help="the condition list (default <step-1>/conditions/inventory.json)")
++    parser.add_argument("--conditions", type=Path, help="vi-1 only: the condition list (default "
++                                                        "<step-1>/conditions/inventory.json)")
+     parser.add_argument("--plan", action="store_true", help="read the tables and print the estimate; no model calls")
+     parser.add_argument("--no-calls", action="store_true", help="rebuild from saved replies only; never call the model")
+     parser.add_argument("--model")
+@@ -99,6 +103,9 @@
+             print(f"  {failure['key']}: {str(failure.get('error'))[:300]}")
+     print(f"Visits {counts['visits']}, events {counts['events']}, branches {counts['branches']}, links {counts['links']}; "
+           f"paths {counts['paths']}, overlays {counts['overlays']}; unplaced {counts['unplaced']}")
++    if "rules" in counts:
++        print(f"Inputs {counts['inputs']}, rules {counts['rules']}, conventions {counts['conventions']}; "
++              f"questions for a person {counts['questions']}; requirements left out {counts['excluded']}")
+     print(f"Open items: {counts['blocking']} blocking (before the review {counts['blockingBeforeReview']}), "
+           f"{counts['review']} for review. {'COMPLETE' if result['complete'] else 'NOT COMPLETE'}")
+     print(f"Quotations: {result['quoteStates']}")
+--- a/backend/app/flowmap/pipeline.py
++++ b/backend/app/flowmap/pipeline.py
+@@ -8,8 +8,10 @@
+    (`app.protocol_v3`, `--pages-only`).
+ 2. **conditions** (`<out>/step1/conditions`): every "if X happens, Y changes" requirement, with page quotes
+    (`app.protocol_v3.conditions`).
+-2b. **visits** (`<out>/step1/visits`): every visit, event, branch and link with page quotes, and every complete path,
+-   computed by the program (`app.protocol_v3.visits`; `--no-visits` skips it). The flow map does not read it yet.
++2b. **visits** (`<out>/step1/visits`): the schedule rule book (vi-2): every visit, event, branch, input, if-then rule
++   and link with page quotes, questions for a person, and every complete path, computed by the program
++   (`app.protocol_v3.visits`; `--no-visits` skips it). It finds the conditions itself and does not wait for stage 2,
++   which only the flow map (3) still reads. The flow map does not read the rule book.
+ 2c. **schedule** (`<out>/step1/schedule`): the protocol's schedule program, written by the AI from the visit map and
+    accepted when it passes every case made from that map (`app.protocol_v3.schedule`; `--no-schedule` skips it).
+ 3. **flow map** (`<out>/step1/flowmap`): the map drawn from the conditions, checked, corrected, with traceability and
+@@ -65,18 +67,15 @@
+     return "\n".join(line for line in text.strip().splitlines()[-n:])
+ 
+ 
+-def _visits_stage(step1: Path, logs: Path, live: bool, clients: dict[str, Any], inventory: Any,
++def _visits_stage(step1: Path, logs: Path, live: bool, clients: dict[str, Any],
+                   stage: Callable[..., dict[str, Any]], begin: Callable[[str], None]) -> None:
+     from ..protocol_v3.visits.__main__ import main as visits_main
+ 
+     begin("visits")
+     visit_dir = step1 / "visits"
+-    finished = bool(inventory) and (inventory.get("run") or {}).get("complete") is not False
+-    if live and not finished:
+-        stage("visits", "waiting", "needs a finished condition list first")
+-        return
+-    # Without --live: rebuilt from saved replies, or only estimated (an estimate needs no condition list).
+-    mode = [] if live else (["--no-calls"] if finished and _has_saved_calls(visit_dir) else ["--plan"])
++    # The rule book (vi-2, the stage's default) finds the conditions itself: it does not wait for the condition list,
++    # which only the older flow map below still reads. Without --live: rebuilt from saved replies, or only estimated.
++    mode = [] if live else (["--no-calls"] if _has_saved_calls(visit_dir) else ["--plan"])
+     try:
+         code, text = _call(visits_main, [str(step1), *mode], logs / "2b-visits.log", client=clients.get("visits"))
+     except Exception as error:  # noqa: BLE001 - recorded on the stage; the later stages still run
+@@ -93,7 +92,9 @@
+     elif code == 0 and found:
+         counts = found.get("counts") or {}
+         partial = (found.get("document") or {}).get("partial")
+-        detail = (f"{counts.get('visits')} visits, {counts.get('links')} links, {counts.get('paths')} paths, "
++        rules = (f"{counts.get('inputs')} inputs, {counts.get('rules')} rules, {counts.get('questions')} questions; "
++                 if "rules" in counts else "")
++        detail = (f"{counts.get('visits')} visits, {counts.get('links')} links, {rules}{counts.get('paths')} paths, "
+                   f"{counts.get('overlays')} overlays; {counts.get('blocking')} blocking and {counts.get('review')} "
+                   "review items open" + ("; THE PDF IS ONLY PART OF THE PROTOCOL" if partial else ""))
+         calls_ok = (found.get("run") or {}).get("callsComplete", True)
+@@ -211,7 +212,7 @@
+     # 2b. visits and paths (step 2, after the condition list). The flow map does not read it yet, so a failure here
+     # is reported and the later stages still run.
+     if visits:
+-        _visits_stage(step1, logs, live, clients, inventory, stage, begin)
++        _visits_stage(step1, logs, live, clients, stage, begin)
+     # 2c. the schedule program from the visit map (the new step 3; the flow map below still runs beside it).
+     if visits and schedule:
+         _schedule_stage(step1, logs, live, clients, stage, begin)
+--- a/backend/app/protocol_v3/schedule/cases.py
++++ b/backend/app/protocol_v3/schedule/cases.py
+@@ -174,7 +174,8 @@
+             "expect": {"present": present, "absent": sorted(set(visits) - set(route))},
+         })
+     for overlay in vmap.get("overlays") or []:
+-        if overlay["option"].endswith(".otherwise"):
++        # An any-time rule of the rule book (vi-2) is not a branch option; step 3's new tests will cover rules.
++        if overlay.get("rule") or overlay["option"].endswith(".otherwise"):
+             continue
+         reach = [p for p in paths if overlay["option"] in (p.get("overlays") or [])]
+         if not reach:
+--- a/backend/app/protocol_v3/schedule/requests.py
++++ b/backend/app/protocol_v3/schedule/requests.py
+@@ -119,10 +119,18 @@
+     paths = [keep({"id": p["id"], "visits": p["visits"], "decisions": [c.get("label") or c["option"] for c in p.get("choices") or []],
+                    "end": p.get("end"), "canAlsoHappen": p.get("overlays")}) for p in vmap.get("paths") or []]
+     open_items = [p["message"] for p in vmap.get("problems") or [] if p.get("level") in ("blocking", "review")]
+-    return {"visits": sorted(visits, key=lambda v: (v.get("seq") if isinstance(v.get("seq"), (int, float)) else 1e9, v["id"])),
+-            "events": events, "branches": branches, "links": links, "paths": paths,
+-            "overlays": vmap.get("overlays") or [], "unplaced": [u.get("text") for u in vmap.get("unplaced") or []],
+-            "openItems": open_items[:80]}
++    out = {"visits": sorted(visits, key=lambda v: (v.get("seq") if isinstance(v.get("seq"), (int, float)) else 1e9, v["id"])),
++           "events": events, "branches": branches, "links": links, "paths": paths,
++           "overlays": vmap.get("overlays") or [], "unplaced": [u.get("text") for u in vmap.get("unplaced") or []],
++           "openItems": open_items[:80]}
++    if "rules" in vmap:  # the rule book (vi-2): what the site enters, the if-then rules, counting rules, questions
++        drop = {"ev", "section", "sections", "provenance", "removed"}
++        out["inputs"] = [keep({k: v for k, v in i.items() if k not in drop}) for i in active("inputs").values()]
++        out["rules"] = [keep({**{k: v for k, v in r.items() if k not in drop}, "page": _page(r, evidence)})
++                        for r in active("rules").values()]
++        out["conventions"] = {k: _v(f) for k, f in (vmap.get("conventions") or {}).items()}
++        out["questions"] = [q.get("question") for q in vmap.get("questions") or []]
++    return out
+ 
+ 
+ def _j(value: Any) -> str:
+--- /dev/null
++++ b/backend/tests/test_protocol_v3_rulebook.py
+@@ -0,0 +1,431 @@
++"""The schedule rule book (vi-2): the condition list and the visit map in one step, on the test protocol PDF of
++test_protocol_v3_visits, with a scripted model.
++
++No network and no cost. These tests prove the plumbing and the program's own checks:
++- no condition list is read or needed;
++- inputs, rules, conventions, questions and excluded requirements are kept and merged;
++- every reference in an input or a rule resolves;
++- branches and the events the schedule uses must be entered through inputs;
++- every number in "amounts" or a rule's test must be quoted (in digits or in words);
++- rules join the paths;
++- the program asks a person only where the protocol is silent;
++- a rebuild from saved replies is identical.
++They do not prove the model's judgement: only a live run scored against the answer keys can.
++"""
++
++import copy
++import hashlib
++import json
++
++import pytest
++
++from app.protocol_v3.visits import model as mdl
++from app.protocol_v3.visits import requests as vrq
++from app.protocol_v3.visits.paths import Checker, number_in
++from app.protocol_v3.visits.run import VisitRun, VisitSettings
++
++from test_protocol_v3_visits import (ANNUAL, FAIL, FOLLOW, IMPLANT, NEURO, RECORDS, SCREEN, WITHDRAW, Scripted,
++                                     build_step1, ev, headings_of, protocol_pdf)
++
++
++@pytest.fixture
++def step1(tmp_path):
++    """A step-1 folder and nothing else: no condition list."""
++    return build_step1(tmp_path / "step1", protocol_pdf())
++
++
++FRAME = {
++    "visits": [
++        {"id": "V01", "name": "Screening", "label": "clinic visit", "seq": 1, "forEveryone": True, "entry": True,
++         "table": [{"page": 2, "column": "Screening"}], "ev": {"primary": "f1"}},
++        {"id": "V02", "name": "Implant procedure", "aliases": ["Procedure"], "label": "procedure day", "seq": 2,
++         "forEveryone": True, "table": [{"page": 2, "column": "Procedure"}], "ev": {"primary": "f2"}},
++        {"id": "V03", "name": "Month 1", "label": "follow-up visit", "seq": 3, "forEveryone": True,
++         "table": [{"page": 2, "column": "Month 1"}], "ev": {"primary": "f3"}},
++        {"id": "V04", "name": "Month 6", "label": "follow-up visit", "seq": 4, "forEveryone": True,
++         "table": [{"page": 2, "column": "Month 6"}], "ev": {"primary": "f3"}},
++        {"id": "V05", "name": "Annual follow-up", "label": "follow-up visit", "seq": 5, "forEveryone": True,
++         "table": [{"page": 2, "column": "Annual"}], "ev": {"primary": "f4"}},
++        {"id": "V06", "name": "Early termination", "label": "early-termination visit", "seq": 6, "forEveryone": False,
++         "ev": {"primary": "f5"}},
++    ],
++    "events": [
++        {"id": "E01", "name": "Neurological change", "label": "clinical finding", "canHappen": {"from": "V02", "to": "V05"},
++         "ev": {"primary": "f6"}},
++        {"id": "E02", "name": "Withdrawal", "label": "participant decision", "canHappen": {"from": "V01", "to": "V05"},
++         "ev": {"primary": "f5"}},
++    ],
++    "branches": [
++        {"id": "B01", "name": "Eligibility", "label": "screening outcome", "decided": {"at": "V01"}, "exclusive": True,
++         "options": [{"id": "o1", "label": "eligible", "on": ["I01"], "then": {}},
++                     {"id": "o2", "label": "screen failure", "if": "fails screening", "on": ["I01"],
++                      "then": {"ends": True}}],
++         "ev": {"primary": "f7"}},
++    ],
++    "inputs": [
++        {"id": "I01", "name": "Eligible", "type": "yes_no", "decides": "B01", "when": {"at": "V01"},
++         "ev": {"primary": "f7"}},
++        {"id": "I02", "name": "Date of the neurological change", "type": "date", "records": "E01",
++         "when": {"from": "V02", "to": "V05"}, "repeats": True, "ev": {"primary": "f6"}},
++        {"id": "I03", "name": "Date of withdrawal", "type": "date", "records": "E02", "when": {"from": "V01", "to": "V05"},
++         "ev": {"primary": "f5"}},
++    ],
++    "evidence": {"f1": ev(1, SCREEN), "f2": ev(1, IMPLANT), "f3": ev(1, FOLLOW), "f4": ev(1, ANNUAL),
++                 "f5": ev(3, WITHDRAW), "f6": ev(2, NEURO), "f7": ev(1, FAIL)},
++}
++
++
++def act(name, cond=False):
++    out = {"name": name, "table": {"page": 2, "row": name}, "ev": ["s1"]}
++    if cond:
++        out.update({"if": "after a neurological change", "on": ["E01"],
++                    "table": {"page": 2, "row": name, "group": "IF A NEUROLOGICAL CHANGE OCCURS"}})
++    return out
++
++
++def detail_parts():
++    design = {
++        "visits": [
++            {"id": "V01", "timing": {"from": "V02", "offset": "up to 28 days before",
++                                     "amounts": [{"value": 28, "unit": "day", "means": "earliest", "direction": "before"}]},
++             "ev": {"primary": "d1"}},
++            {"id": "V03", "timing": {"from": "V02", "offset": "1 month", "window": "±7 days",
++                                     "amounts": [{"value": 1, "unit": "month", "means": "offset"},
++                                                 {"value": 7, "unit": "day", "means": "window_before"},
++                                                 {"value": 7, "unit": "day", "means": "window_after"}]},
++             "ev": {"primary": "d2"}},
++            {"id": "V04", "timing": {"from": "V02", "offset": "6 months", "window": "±14 days",
++                                     "amounts": [{"value": 6, "unit": "month", "means": "offset"},
++                                                 {"value": 14, "unit": "day", "means": "window_before"},
++                                                 {"value": 14, "unit": "day", "means": "window_after"}]},
++             "ev": {"primary": "d2"}},
++            {"id": "V05", "timing": {"from": "V02", "repeat": "annual", "until": "3 years after the implant",
++                                     "amounts": [{"value": 1, "unit": "year", "means": "every"},  # "annual"
++                                                 {"value": 3, "unit": "year", "means": "until"}]},
++             "ev": {"primary": "d3"}},
++        ],
++        "rules": [{"id": "new:R1", "name": "Screen failure leaves the study", "text": FAIL,
++                   "when": {"text": "fails screening", "on": ["B01.o2"]},
++                   "then": {"ends": True, "effects": [{"do": "end_participation", "modality": "unstated",
++                                                       "text": "leaves the study"}]},
++                   "ev": {"primary": "d4"}}],
++        "links": [{"id": "new:L1", "name": "COUNTED_FROM", "from": "V02", "to": "V03", "changes": ["when"],
++                   "plain": "Month 1 is counted from the implant.",
++                   "numbers": [{"value": "1", "unit": "month", "means": "offset"}], "ev": {"primary": "d2"}}],
++        "evidence": {"d1": ev(1, SCREEN), "d2": ev(1, FOLLOW), "d3": ev(1, ANNUAL), "d4": ev(1, FAIL)},
++    }
++    schedule = {
++        "visits": [
++            {"id": "V01", "activities": [act("Informed consent"), act("Physical exam"), act("CT scan")]},
++            {"id": "V02", "activities": [act("Physical exam")]},
++            {"id": "V03", "activities": [act("Physical exam"), act("CT scan"), act("Neurological exam", cond=True)]},
++            {"id": "V04", "activities": [act("Physical exam"), act("Neurological exam", cond=True)]},  # CT missed
++            {"id": "V05", "activities": [act("Physical exam"), act("CT scan"), act("Neurological exam", cond=True)]},
++        ],
++        "rules": [{"id": "new:R1", "name": "Neurological exam after a neurological change", "text": NEURO,
++                   "when": {"text": "A neurological change at any time after the implant", "on": ["E01"],
++                            "test": [{"event": "E01"}]},
++                   "then": {"effects": [{"do": "add_activity", "target": "V03/Neurological exam",
++                                         "text": "adds a neurological exam at each later visit"}]},
++                   "ev": {"primary": "s2"}}],
++        "evidence": {"s1": ev(2, "2 SCHEDULE OF ASSESSMENTS"), "s2": ev(2, NEURO)},
++    }
++    withdrawal = {
++        "visits": [{"id": "V06", "timing": {"from": "E02", "offset": "within 30 days",
++                                            "amounts": [{"value": 30, "unit": "day", "means": "latest"}]},
++                    "ev": {"primary": "w1"}}],
++        "rules": [{"id": "new:R1", "name": "Early termination visit after withdrawal", "text": WITHDRAW,
++                   "when": {"text": "A participant who withdraws", "on": ["E02"]},
++                   "then": {"ends": True, "adds": ["V06"], "effects": [
++                       {"do": "add_visit", "target": "V06", "modality": "unstated",
++                        "timing": {"from": "E02", "offset": "within 30 days",
++                                   "amounts": [{"value": 30, "unit": "day", "means": "latest"}]},
++                        "text": "has an early termination visit within 30 days of withdrawal"}]},
++                   "ev": {"primary": "w1"}}],
++        "questions": [{"question": "Does a participant who withdraws before the implant also have the early "
++                                   "termination visit?", "about": ["V06"], "why": "The protocol does not say.",
++                       "ev": ["w1"]}],
++        "evidence": {"w1": ev(3, WITHDRAW)},
++    }
++    records = {"excluded": [{"text": "Keep all study records for 15 years",
++                             "why": "record keeping decides no visit, date or action at a visit", "ev": ["x1"]}],
++               "evidence": {"x1": ev(3, RECORDS)}}
++    return {"STUDY DESIGN": design, "SCHEDULE": schedule, "WITHDRAWAL": withdrawal, "RECORDS": records}
++
++
++def combine(parts, task):
++    out = {"visits": [], "events": [], "branches": [], "inputs": [], "rules": [], "links": [], "questions": [],
++           "excluded": [], "evidence": {}}
++    for word, part in parts.items():
++        if word in headings_of(task):
++            for key in ("visits", "events", "branches", "inputs", "rules", "links", "questions", "excluded"):
++                out[key] += part.get(key, [])
++            out["evidence"].update(part.get("evidence", {}))
++    return out
++
++
++def responder(review_fix=True):
++    parts = detail_parts()
++
++    def respond(task):
++        if task.startswith("TASK: FRAME"):
++            return copy.deepcopy(FRAME)
++        if task.startswith("TASK: DETAIL"):
++            return combine(copy.deepcopy(parts), task)
++        if task.startswith("TASK: REVIEW"):
++            if review_fix and "SCHEDULE" in headings_of(task) and "CT scan" in task and "Month 6" in task:
++                return {"visits": [{"id": "V04", "activities": [act("CT scan")]}],
++                        "answers": [{"problem": "table mark", "answer": "added the CT scan at Month 6"}],
++                        "evidence": {"s1": ev(2, "2 SCHEDULE OF ASSESSMENTS")}}
++            return {"visits": [], "evidence": {}}
++        if task.startswith("TASK: REPAIR"):
++            return {"evidence": {}}
++        raise AssertionError(task[:80])
++    return respond
++
++
++def make_run(step1, tmp_path, respond=None, name="visits"):
++    client = Scripted(respond or responder())
++    run = VisitRun(step1, tmp_path / name, client, VisitSettings(parallel=2, per_minute=6000), log=lambda m: None)
++    return run, client
++
++
++def load(tmp_path, name="visits"):
++    return json.loads((tmp_path / name / "visits.json").read_text(encoding="utf-8"))
++
++
++# ------------------------------------------------------------------------------------------------
++# A whole run
++
++def test_the_rule_book_needs_no_condition_list_and_keeps_inputs_rules_questions_and_exclusions(step1, tmp_path):
++    assert not (step1 / "conditions").exists()
++    run, client = make_run(step1, tmp_path)
++    result = run.execute()
++    inv = load(tmp_path)
++    assert inv["visitInventoryVersion"] == "2.0" and inv["conditionList"] is None and inv["run"]["instructions"] == "vi-2"
++    counts = inv["counts"]
++    assert (counts["visits"], counts["inputs"], counts["rules"], counts["excluded"]) == (6, 3, 3, 1)
++    assert counts["blockingBeforeReview"] >= 1 and counts["blocking"] == 0, [p for p in inv["problems"]
++                                                                             if p["level"] == "blocking"]
++    assert result["complete"] and inv["run"]["complete"]
++    # The numbers of a timing are kept as numbers beside the protocol's words.
++    v03 = inv["visits"]["V03"]["timing"]
++    assert v03["offset"]["v"] == "1 month" and v03["amounts"][0] == {"value": 1, "unit": "month", "means": "offset"}
++    # Rules are kept in full: trigger, visit changes and every effect with its own timing.
++    rules = {r["name"]: r for r in inv["rules"].values()}
++    withdraw = rules["Early termination visit after withdrawal"]
++    assert withdraw["when"]["on"] == ["E02"] and withdraw["then"]["adds"] == ["V06"] and withdraw["then"]["ends"]
++    assert withdraw["then"]["effects"][0]["timing"]["amounts"] == [{"value": 30, "unit": "day", "means": "latest"}]
++    neuro = rules["Neurological exam after a neurological change"]
++    assert neuro["then"]["effects"][0]["target"] == "V03/Neurological exam"
++    assert "new:" not in json.dumps({k: inv[k] for k in ("visits", "branches", "inputs", "rules", "links", "paths")})
++    # Paths: everyone eligible runs to the annual repeat's stated end; a screen failure ends at V01. The withdrawal
++    # rule can happen at any time, so it is an overlay that adds V06 and ends participation.
++    paths = {tuple(c["option"] for c in p["choices"]): p for p in inv["paths"]}
++    assert paths[("B01.o1",)]["visits"] == ["V01", "V02", "V03", "V04", "V05"]
++    assert paths[("B01.o2",)]["visits"] == ["V01"] and paths[("B01.o2",)]["end"]["how"] == "ended_by_option"
++    [overlay] = [o for o in inv["overlays"] if o.get("rule")]
++    assert overlay["name"] == withdraw["name"] and overlay["then"] == {"adds": ["V06"], "ends": True}
++    assert overlay["option"] in paths[("B01.o1",)]["overlays"]
++    # The neurological-exam rule changes what is done, not which visits: it is on no path and no overlay.
++    assert all(o.get("name") != neuro["name"] for o in inv["overlays"])
++    # Questions for a person: the rule book's own one (the program found nothing it needs that is unstated).
++    assert [(q["id"], q["from"]) for q in inv["questions"]] == [("ASK01", "rule book")]
++    assert json.loads((tmp_path / "visits" / "reports" / "questions.json").read_text(encoding="utf-8")) == inv["questions"]
++    assert inv["excluded"][0]["text"] == "Keep all study records for 15 years"
++    # No request carries a condition list; the shared block is the rule book and the table reading.
++    shared = {m[2]["content"] for m in client.requests if len(m) == 4}
++    assert shared and all(s.startswith("CURRENT RULE BOOK") and "CONDITION LIST" not in s for s in shared)
++    assert all("CONDITION" not in m[-1]["content"] for m in client.requests)
++    md = (tmp_path / "visits" / "visits.md").read_text(encoding="utf-8")
++    assert md.startswith("# Schedule rule book") and "## Rules" in md and "ASK01" in md and "1 month (offset)" in md
++
++
++def test_a_rule_book_rebuilds_from_saved_replies_without_any_call(step1, tmp_path):
++    run, _ = make_run(step1, tmp_path)
++    run.execute()
++    first = load(tmp_path)
++
++    def refuse(task):
++        raise AssertionError("no call may be made")
++
++    again, quiet = make_run(step1, tmp_path, respond=refuse)
++    again.no_calls = True
++    again.execute()
++    second = load(tmp_path)
++    assert quiet.requests == []
++    for key in ("visits", "inputs", "rules", "links", "paths", "overlays", "questions", "excluded", "problems", "counts"):
++        assert second[key] == first[key], key
++
++
++def test_without_the_review_fix_the_table_mark_stays_blocking_in_the_rule_book_too(step1, tmp_path):
++    run, _ = make_run(step1, tmp_path, respond=responder(review_fix=False))
++    result = run.execute()
++    blocking = [p["code"] for p in load(tmp_path)["problems"] if p["level"] == "blocking"]
++    assert blocking == ["table_mark_not_carried"] and not result["complete"]
++
++
++def test_a_rule_book_estimate_reads_no_condition_list(step1, tmp_path):
++    run = VisitRun(step1, tmp_path / "v", None, VisitSettings(per_minute=6000), log=lambda m: None, plan_only=True)
++    run.read_inputs()
++    plan = run.plan()
++    assert plan["beforeConditionList"] is None and plan["sections"] == len(run.sections) >= 1
++    assert plan["assumptions"]["outputPerCall"] == VisitSettings().est_output_rule_book
++
++
++# ------------------------------------------------------------------------------------------------
++# The instructions
++
++def test_vi1_is_kept_word_for_word_and_vi2_is_the_default():
++    # No paid reply exists for either yet; vi-1 is pinned so a later edit cannot quietly change it.
++    assert hashlib.sha256(vrq.instructions("vi-1").encode()).hexdigest() == \
++        "e37eaeef19edc553d0f5009da0c6e90761ff32b54f8c57374e13fcaf7bf7cd22"
++    vi2 = vrq.instructions()
++    assert vrq.INSTRUCTIONS_VERSION == "vi-2" and vrq.is_rule_book("vi-2") and not vrq.is_rule_book("vi-1")
++    for phrase in ("INPUT:", "RULE:", "CONVENTIONS:", "\"amounts\"", "\"basis\"", "goes in \"excluded\"",
++                   "Never leave a rule out because it is unusual", "dose changes, holds", "must = must, shall, will"):
++        assert phrase in vi2, phrase
++    assert "condition list" not in vi2.lower() and "C###" not in vi2
++    assert "CONDITION LIST" not in vrq.task_frame_v2("tables") and "CONDITION" not in vrq.shared_block_v2("t", "", "x")["content"]
++
++
++# ------------------------------------------------------------------------------------------------
++# Checks, one by one, on a hand-made rule book
++
++def store_with(frame, extra=None):
++    store = mdl.new_store()
++    evidence = {k: {**v, "check": {"state": "exact"}} for k, v in frame.get("evidence", {}).items()}
++    mdl.merge_reply(store, copy.deepcopy(frame), evidence, "S1", "frame", frame=True)
++    if extra:
++        evidence = {k: {**v, "check": {"state": "exact"}} for k, v in extra.get("evidence", {}).items()}
++        mdl.merge_reply(store, copy.deepcopy(extra), evidence, "S2", "detail")
++    return store
++
++
++def codes(store):
++    result = Checker(store, {}, {"tables": [], "note": "none"}, {}, rule_book=True).run()
++    return {p["code"]: p for p in result["problems"]}, result
++
++
++def test_branches_and_events_the_schedule_uses_must_be_entered():
++    frame = copy.deepcopy(FRAME)
++    frame["inputs"] = [i for i in frame["inputs"] if i["id"] != "I01"]           # nothing decides B01
++    frame["branches"][0]["options"][0].pop("on")
++    frame["branches"][0]["options"][1].pop("on")
++    frame["inputs"] = [i for i in frame["inputs"] if i["id"] != "I03"]           # nothing records the withdrawal
++    frame["visits"][5]["timing"] = {"from": "E02", "offset": "within 30 days"}  # ...which V06 counts from
++    frame["inputs"].append({"id": "I04", "name": "Arm", "type": "choice", "ev": {"primary": "f7"}})  # no choices
++    found, _ = codes(store_with(frame))
++    assert found["decision_not_entered"]["where"] == "B01"
++    assert found["event_not_entered"]["where"] == "E02" and "V06's timing" in found["event_not_entered"]["message"]
++    assert found["choice_without_choices"]["where"] == "I04"
++    assert found["input_not_used"]["level"] == "review" and found["input_not_used"]["where"] == "I04"
++    # A vi-1 map is not asked for inputs.
++    vi1 = Checker(store_with(frame), {}, {"tables": [], "note": ""}, {}).run()
++    assert not {p["code"] for p in vi1["problems"]} & {"decision_not_entered", "event_not_entered"}
++
++
++def test_rules_must_name_real_items_have_an_effect_and_quote_their_numbers():
++    extra = {"rules": [
++        {"id": "new:R1", "name": "Bad references", "when": {"text": "x", "on": ["E99"], "test": [{"input": "V01"}]},
++         "then": {"adds": ["V77"], "effects": [{"do": "add_visit", "target": "V88"}]}, "ev": {"primary": "x1"}},
++        {"id": "new:R2", "name": "No effect", "when": {"text": "withdraws", "on": ["E02"]}, "ev": {"primary": "x1"}},
++        {"id": "new:R3", "name": "Invented number", "when": {"text": "withdraws", "on": ["E02"]},
++         "then": {"effects": [{"do": "add_visit", "target": "V06", "timing": {
++             "from": "E02", "amounts": [{"value": 45, "unit": "day", "means": "latest"}]}}]}, "ev": {"primary": "x1"}},
++        {"id": "new:R4", "name": "Trigger in words only", "when": {"text": "at the investigator's discretion"},
++         "then": {"effects": [{"text": "an extra visit"}]}, "ev": {"primary": "x1"}}],
++        "evidence": {"x1": ev(3, WITHDRAW)}}
++    found, result = codes(store_with(copy.deepcopy(FRAME), extra))
++    unknown = [p["message"] for p in result["problems"] if p["code"] == "reference_unknown"]
++    assert any("'E99'" in m for m in unknown) and any("'V77'" in m for m in unknown)
++    assert any("'V88'" in m for m in unknown) and any("when.test.input names 'V01'" in m for m in unknown)
++    assert found["rule_without_effect"]["where"] == "R002"
++    assert "45" in found["number_not_in_quote"]["message"] and found["number_not_in_quote"]["where"] == "R003"
++    assert found["rule_trigger_not_linked"]["level"] == "review" and found["rule_trigger_not_linked"]["where"] == "R004"
++
++
++def test_a_number_may_be_written_in_digits_or_in_words_but_never_invented():
++    assert number_in("within two weeks of the dose", 2) and number_in("a fortnight later", 14)
++    assert number_in("twenty-four hours after dosing", 24) and number_in("at 24 hours", "24")
++    assert number_in("follow-up visits are annual", 1) and number_in("month 29.5", 29.5)
++    assert not number_in("within 30 days", 45) and not number_in("month 29", 29.5)
++    assert number_in("no number here", "not a number")  # nothing to check
++
++
++def test_rules_triggered_by_an_option_join_its_paths_and_others_reach_only_the_paths_they_need():
++    frame = copy.deepcopy(FRAME)
++    frame["visits"] += [
++        {"id": "V07", "name": "Sub-study visit", "seq": 7, "forEveryone": False, "ev": {"primary": "f3"}},
++        {"id": "V08", "name": "Safety call after withdrawal", "seq": 8, "forEveryone": False, "ev": {"primary": "f5"}}]
++    frame["visits"][4]["timing"] = {"from": "V02", "repeat": "annual", "until": "3 years after the implant"}
++    extra = {"rules": [
++        {"id": "new:R1", "name": "Eligible participants have the sub-study visit", "when": {"on": ["B01.o1"]},
++         "then": {"adds": ["V07"]}, "ev": {"primary": "x1"}},
++        {"id": "new:R2", "name": "Eligible participants who withdraw get a call", "when": {"on": ["B01.o1", "E02"]},
++         "then": {"adds": ["V08"]}, "ev": {"primary": "x2"}}],
++        "evidence": {"x1": ev(1, FOLLOW), "x2": ev(3, WITHDRAW)}}
++    found, result = codes(store_with(frame, extra))
++    paths = {tuple(c["option"] for c in p["choices"]): p for p in result["paths"]["paths"]}
++    assert "V07" in paths[("B01.o1",)]["visits"] and "V07" not in paths[("B01.o2",)]["visits"]
++    unplaced = {p["where"] for p in result["problems"] if p["code"] in ("restricted_visit_not_placed", "visit_on_no_path")}
++    assert unplaced == {"V06"}  # V07 joins a path and V08 an overlay; nothing in this hand-made book adds V06
++    [overlay] = [o for o in result["paths"]["overlays"] if o.get("rule")]
++    assert overlay["then"] == {"adds": ["V08"]} and overlay["needs"] == ["B01.o1"]
++    assert overlay["option"] in paths[("B01.o1",)]["overlays"] and overlay["option"] not in paths[("B01.o2",)]["overlays"]
++
++
++# ------------------------------------------------------------------------------------------------
++# Questions for a person: only where the protocol is silent
++
++def questions_for(frame):
++    return Checker(store_with(frame), {}, {"tables": [], "note": ""}, {}, rule_book=True).questions()
++
++
++def test_the_program_asks_only_what_the_protocol_does_not_state():
++    frame = copy.deepcopy(FRAME)
++    v = {x["id"]: x for x in frame["visits"]}
++    v["V03"]["timing"] = {"from": "V02", "offset": "Day 14", "amounts": [{"value": 14, "unit": "day", "means": "day_number"}]}
++    v["V04"]["timing"] = {"from": "V02", "offset": "Week 2"}
++    v["V05"]["timing"] = {"from": "V02", "offset": "Month 29.5", "amounts": [{"value": 29.5, "unit": "month",
++                                                                              "means": "month_number"}]}
++    v["V06"]["timing"] = {"from": "V03", "offset": "4 weeks after", "window": {"s": "unresolved", "v": "two windows given"}}
++    asked = {q["code"]: q for q in questions_for(frame)}
++    assert asked["day_numbering"]["about"] == ["V03"]
++    assert asked["week_numbering"]["about"] == ["V04"]
++    assert asked["month_fraction"]["about"] == ["V05"]
++    assert asked["timing_unclear"]["about"] == ["V06"] and "two windows given" in asked["timing_unclear"]["why"]
++    # V06 counts from V03, which is itself scheduled (it can be late): planned or actual date?
++    assert asked["planned_or_actual"]["about"] == ["V03", "V06"]
++    assert [q["id"] for q in questions_for(frame)] == [f"ASK{n:02d}" for n in range(1, 6)]
++
++    # Stated by the protocol: nothing to ask.
++    frame["conventions"] = {"day_numbering": {"s": "stated", "v": "Day 1 is the day of the implant", "ev": ["f2"]},
++                            "week": {"s": "stated", "v": "Week N starts on Day 7N-6", "ev": ["f2"]}}
++    v["V06"]["timing"]["basis"] = {"s": "stated", "v": "actual", "ev": ["f5"]}
++    left = {q["code"] for q in questions_for(frame)}
++    assert left == {"month_fraction", "timing_unclear"}
++    # A visit named "Day 1" states the day numbering by its name.
++    frame.pop("conventions")
++    v["V02"]["aliases"] = ["Day 1"]
++    assert "day_numbering" not in {q["code"] for q in questions_for(frame)}
++
++
++def test_merging_joins_rule_effects_and_keeps_both_values_of_a_convention():
++    frame = copy.deepcopy(FRAME)
++    frame["conventions"] = {"month": {"s": "stated", "v": "30 days", "ev": ["f3"]}}
++    extra = {"rules": [{"id": "new:R1", "name": "Withdrawal", "when": {"text": "withdraws", "on": ["E02"]},
++                        "then": {"adds": ["V06"]}, "ev": {"primary": "x1"}}],
++             "conventions": {"month": {"s": "stated", "v": "a calendar month", "ev": ["x1"]}},
++             "evidence": {"x1": ev(3, WITHDRAW)}}
++    store = store_with(frame, extra)
++    more = {"rules": [{"id": "R001", "when": {"on": ["I03"]},
++                       "then": {"ends": True, "effects": [{"do": "add_visit", "target": "V06"}]}}],
++            "evidence": {}}
++    mdl.merge_reply(store, more, {}, "S3", "review")
++    rule = store["rules"]["R001"]
++    assert rule["when"]["on"] == ["E02", "I03"] and rule["then"]["adds"] == ["V06"] and rule["then"]["ends"] is True
++    assert rule["then"]["effects"] == [{"do": "add_visit", "target": "V06"}]
++    month = store["conventions"]["month"]
++    assert month["v"] == "30 days" and month["also"][0]["v"] == "a calendar month"
++    assert any(c["where"] == "conventions.month" for c in store["conflicts"])

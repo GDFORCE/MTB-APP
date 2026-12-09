@@ -22,6 +22,12 @@ import { addEntry, EMPTY_RECORD } from "@/src/features/flowmap/model";
 import { errorText, getEnrolment, previewEnrolment, type FlowmapEnrolment } from "@/src/features/flowmap/patients";
 import { flowTimeline, namesOf, short } from "@/src/features/flowmap/timeline";
 import type { FlowRecord, FollowResult, SiteSettings } from "@/src/features/flowmap/types";
+import { ProgramEnrol } from "@/src/features/program/ProgramEnrol";
+import { getProgramEnrolment, previewProgram, errorText as programErrorText } from "@/src/features/program/api";
+import { getBriefEnrolment, previewBrief, type BriefEnrolment } from "@/src/features/brief/api";
+import { BriefTimeline } from "@/src/features/brief/BriefTimeline";
+import { patientSections, type BResult } from "@/src/features/brief/timeline";
+import { EMPTY_RECORD as PROGRAM_EMPTY, short as programShort, type ProgramEnrolment, type ProgramRecord, type ProgramResult } from "@/src/features/program/model";
 
 type Trial = { id: string; title?: string; protocol_id?: string; condition?: string; phase?: string };
 type PiOption = { id: string; full_name?: string; email?: string; role?: string };
@@ -114,6 +120,15 @@ export default function AddPatient() {
   const [fmPreview, setFmPreview] = useState<FollowResult | null>(null);
   const [fmPreviewError, setFmPreviewError] = useState<string | null>(null);
   const fmCounter = useRef(0);
+  // A trial added with the schedule program (no kit model, no flow map): what Add Patient asks and the schedule
+  // the server works out from it with the trial's approved program.
+  const [pg, setPg] = useState<ProgramEnrolment | null>(null);
+  const [pgState, setPgState] = useState<"idle" | "loading" | "ready" | "none" | "error">("idle");
+  const [pgRecord, setPgRecord] = useState<ProgramRecord>(PROGRAM_EMPTY);
+  const [pgPreview, setPgPreview] = useState<ProgramResult | null>(null);
+  const [pgPreviewError, setPgPreviewError] = useState<string | null>(null);
+  // A trial added with a protocol brief uses the same enrolment shape.
+  const [pgEngine, setPgEngine] = useState<"program" | "brief">("program");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [subjectDuplicate, setSubjectDuplicate] = useState<string | null>(null);
@@ -201,6 +216,33 @@ export default function AddPatient() {
       .catch((e: any) => { if (alive) { setFmPreview(null); setFmPreviewError(errorText(e, "The schedule could not be worked out.")); } });
     return () => { alive = false; };
   }, [trialId, fm, fmRecord, fmSite]);
+  // Neither kit nor a flow map: the trial may have been added with the schedule program.
+  useEffect(() => {
+    let alive = true;
+    setPg(null); setPgRecord(PROGRAM_EMPTY); setPgPreview(null); setPgPreviewError(null);
+    if (!trialId || kitState !== "none" || fmState !== "none") { setPgState("idle"); return () => { alive = false; }; }
+    setPgState("loading");
+    getProgramEnrolment(trialId)
+      .then((saved) => { if (alive) { setPgEngine("program"); setPg(saved); setPgState("ready"); } })
+      .catch((e: any) => {
+        if (!alive) return;
+        if (e?.response?.status !== 404) { setPgState("error"); return; }
+        getBriefEnrolment(trialId)
+          .then((saved) => { if (alive) { setPgEngine("brief"); setPg(saved); setPgState("ready"); } })
+          .catch((e2: any) => { if (alive) setPgState(e2?.response?.status === 404 ? "none" : "error"); });
+      });
+    return () => { alive = false; };
+  }, [trialId, kitState, fmState]);
+
+  // The schedule the enrolment record would give, worked out by the trial's program on the server (nothing stored).
+  useEffect(() => {
+    let alive = true;
+    if (!trialId || !pg || pg.problem) return () => { alive = false; };
+    (pgEngine === "brief" ? previewBrief : previewProgram)(trialId, pgRecord)
+      .then((r) => { if (alive) { setPgPreview(r.schedule); setPgPreviewError(r.schedule.error || null); } })
+      .catch((e: any) => { if (alive) { setPgPreview(null); setPgPreviewError(programErrorText(e, "The schedule could not be worked out.")); } });
+    return () => { alive = false; };
+  }, [trialId, pg, pgRecord, pgEngine]);
   const fmTimeline = useMemo(() => (fmPreview && !fmPreview.error ? flowTimeline(fmPreview, fm?.graph) : null), [fmPreview, fm]);
   const fmNames = useMemo(() => namesOf(fm?.graph), [fm]);
   const fmCanRecord = user?.role === "pi" || user?.role === "crc";
@@ -243,6 +285,9 @@ export default function AddPatient() {
     : kitState === "none" && (fmState === "loading" || fmState === "idle") ? "Loading the visit schedule…"
     : kitState === "none" && fmState === "ready" ? fm?.problem || null
     : kitState === "none" && fmState === "error" ? "Couldn't load this trial's flow map"
+    : kitState === "none" && fmState === "none" && (pgState === "loading" || pgState === "idle") ? "Loading the visit schedule…"
+    : kitState === "none" && fmState === "none" && pgState === "ready" ? pg?.problem || null
+    : kitState === "none" && fmState === "none" && pgState === "error" ? "Couldn't load this trial's visit schedule"
     : kitState === "none" ? "This trial has no visit schedule yet"
     : kitState === "error" ? "Couldn't load this trial's visit schedule"
     : kitBlocked.length ? "This trial's schedule has rules the app cannot calculate yet" : null;
@@ -254,12 +299,13 @@ export default function AddPatient() {
     : !optionalEmailValid ? "Enter a valid email or leave it blank"
     : emailDuplicate ? "Use a different email" : null;
   const scheduleNeeds = fm ? (fmPreviewError ? fmPreviewError : !fmPreview ? "Working out the schedule…" : null)
+    : pg ? (pgPreviewError ? pgPreviewError : !pgPreview ? "Working out the schedule…" : null)
     : !startIso ? `Enter the ${(startAnchor?.label || "start").toLowerCase()} date`
     : badDates.length ? `Enter the ${badDates[0].label.toLowerCase()} date as DD/MM/YYYY`
     : firstDateProblem ? firstDateProblem
     : unanswered.length ? `Answer: ${unanswered.map((q) => q.label).join(", ")}`
     : !preview ? "The schedule could not be calculated" : null;
-  const canSubmit = !trialNeeds && !patientNeeds && !contactNeeds && !scheduleNeeds && (fm ? !fm.problem : !!participant) && !saving;
+  const canSubmit = !trialNeeds && !patientNeeds && !contactNeeds && !scheduleNeeds && (fm ? !fm.problem : pg ? !pg.problem : !!participant) && !saving;
 
   const updateFullName = (raw: string) => {
     const value = sanitizeName(raw);
@@ -292,7 +338,7 @@ export default function AddPatient() {
   };
 
   const submit = async () => {
-    if (!canSubmit || !trialId || (!participant && !fm)) return;
+    if (!canSubmit || !trialId || (!participant && !fm && !pg)) return;
     setError(null);
     setSaving(true);
     try {
@@ -304,6 +350,8 @@ export default function AddPatient() {
         trial_id: trialId,
         pi_id: needsPiSelection ? piId : undefined,
         ...(fm ? { flowmap: { record: fmRecord, site: fmSite }, flowmap_version: fm.version }
+          : pg && pgEngine === "brief" ? { brief: { record: pgRecord }, brief_version: pg.version }
+          : pg ? { program: { record: pgRecord }, program_version: pg.version }
           : { kit: participant, kit_model_version: kit?.version }),
         subject_id: subjectId ? `SUBJ-${subjectId}` : undefined,
         dob: parsedDob ? toISO(parsedDob) : (dob || undefined),
@@ -327,6 +375,7 @@ export default function AddPatient() {
     setSubjectId(""); setInitials(""); setInitialsEdited(false); setFullName(""); setDob(""); setGender("");
     setPhone(""); setEmail(""); setLang("English"); setKitAnswers({}); setStartDate(""); setKeyDates({});
     setFmRecord(EMPTY_RECORD);
+    setPgRecord(PROGRAM_EMPTY);
     setSubjectDuplicate(null); setEmailDuplicate(null); setSent(null);
     go("patient");
   };
@@ -365,11 +414,14 @@ export default function AddPatient() {
         })}
       </View>
       {!!trialId && kitState === "loading" && <Text style={[f.hint, { marginTop: 14 }]}>Loading the visit schedule…</Text>}
-      {!!trialId && kitState === "none" && fmState === "none" && <View style={s.notice}>
+      {!!trialId && kitState === "none" && fmState === "none" && pgState === "none" && <View style={s.notice}>
         <Text style={s.noticeText}>This trial has no visit schedule yet. Add its protocol in Add Trial first.</Text>
       </View>}
       {!!trialId && !!fm?.problem && <View testID="flowmap-blocked" style={s.notice}>
         <Text style={s.noticeText}>{`Patients can't be enrolled on this trial yet. ${fm.problem}`}</Text>
+      </View>}
+      {!!trialId && !!pg?.problem && <View testID="program-blocked" style={s.notice}>
+        <Text style={s.noticeText}>{`Patients can't be enrolled on this trial yet. ${pg.problem}`}</Text>
       </View>}
       {!!trialId && kitState === "error" && <Text style={[f.error, { marginTop: 14 }]}>Couldn&apos;t load this trial&apos;s visit schedule.</Text>}
       {!!trialId && kitState === "ready" && !!kitBlocked.length && <View testID="kit-blocked" style={s.notice}>
@@ -488,7 +540,16 @@ export default function AddPatient() {
       </View>
     </FlowScreen>}
 
-    {step === "schedule" && !fm && <FlowScreen {...common} eyebrow="Visit schedule" heading="When does their schedule start?"
+    {step === "schedule" && !fm && pg && <FlowScreen {...common} eyebrow="Visit schedule" heading="What is known so far?"
+      sub={`Enter what has already happened or been decided. Add later entries on the patient's schedule as they happen. The server calculates dates using the trial's ${pgEngine === "brief" ? "schedule template" : "approved schedule program"}.`}
+      footer={footer(scheduleNeeds, "Review", () => go("review"), "schedule-continue")}>
+      <ProgramEnrol enrolment={pg} record={pgRecord} onRecord={setPgRecord} canRecord={fmCanRecord}
+        preview={pgPreview} previewError={pgPreviewError}
+        renderPreview={pgEngine === "brief" && (pg as BriefEnrolment).brief ? (result) => <BriefTimeline
+          sections={patientSections((pg as BriefEnrolment).brief!, result as BResult).sections.slice(0, 3)} /> : undefined} />
+    </FlowScreen>}
+
+    {step === "schedule" && !fm && !pg && <FlowScreen {...common} eyebrow="Visit schedule" heading="When does their schedule start?"
       sub="The patient's visit dates are worked out from these dates and answers."
       footer={footer(scheduleNeeds, "Review", () => go("review"), "schedule-continue")}>
       {!kit ? <ActivityIndicator color={G.accent} style={{ marginTop: 24 }} /> : <View style={s.fields}>
@@ -552,7 +613,14 @@ export default function AddPatient() {
       <Summary title="Contact" onEdit={() => go("contact")} rows={[
         ["Phone", phoneDigits ? `+91 ${phoneDigits}` : ""], ["Email", normalizedEmail || "Not given"], ["Language", lang],
       ]} />
-      <Summary title="Visit schedule" onEdit={() => go("schedule")} rows={fm ? [
+      <Summary title="Visit schedule" onEdit={() => go("schedule")} rows={!fm && pg ? [
+        ["Schedule", `${pgEngine === "brief" ? "Protocol brief" : "Schedule program"} version ${pg.version}`],
+        ...Object.entries(pgRecord.visits).map(([v, occ]) => [pg.visits.find((x) => x.id === v)?.name || v,
+          occ.map((o) => programShort(o.date)).join(", ")] as [string, string]),
+        ...Object.entries(pgRecord.inputs).map(([i, entries]) => [pg.inputs.find((x) => x.id === i)?.name || i,
+          entries.map((e) => `${String(e.value)} (${programShort(e.date)})`).join(", ")] as [string, string]),
+        ...(Object.keys(pgRecord.visits).length || Object.keys(pgRecord.inputs).length ? [] : [["Entered", "Nothing yet"] as [string, string]]),
+      ] : fm ? [
         ["Schedule", `Flow map version ${fm.version}`],
         ...fmRecord.entries.map((e) => [fmNames.label[e.input] ?? e.input, Object.values(e.dates).map((d) => short(d)).join(", ")] as [string, string]),
         ...(fmRecord.entries.length ? [] : [["Recorded", "Nothing yet"] as [string, string]]),

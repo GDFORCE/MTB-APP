@@ -1,0 +1,26 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "expo-env.d.ts"
+  ],
+  "files": [
+    "src/features/brief/api.ts",
+    "src/features/brief/BriefViews.tsx",
+    "src/features/program/ProgramPatientView.tsx",
+    "src/features/kit/patientVisits.ts",
+    "app/(app)/sponsor/brief-review.tsx",
+    "app/(app)/clinical/brief-patient.tsx",
+    "app/(app)/sponsor/add-trial.tsx",
+    "app/(app)/clinical/add-patient.tsx",
+    "app/(app)/clinical/patients.tsx",
+    "app/(app)/clinical/trial-summary.tsx",
+    "src/features/brief/timeline.ts",
+    "src/features/brief/BriefTimeline.tsx",
+    "src/features/brief/BriefPatientView.tsx",
+    "src/features/program/ProgramEnrol.tsx"
+  ]
+}

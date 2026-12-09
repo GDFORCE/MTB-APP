@@ -1,0 +1,192 @@
+"""The template writer keeps going until every rule is implemented: after a write, the real check runs (isolated
+process); while rules never take effect or are missing from their visits, the report and the code go back to the
+model, up to BRIEF_TEMPLATE_FIX_ROUNDS times, and the copy closest to complete is kept."""
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import template_writer as tw  # noqa: E402
+
+BRIEF = {"time_convention": {"anchor_visit": "V1", "day_zero_exists": False},
+         "visits": [{"id": "V1", "day": 1, "anchor": "V1"}, {"id": "V2", "day": 15, "anchor": "V1"}],
+         "decisions": [{"id": "D1", "at": "V2"}]}
+MD = """### Scheduling rules for the programmer
+S1 [V1, V2] WHEN always -> V2 = V1 + 14 days | inputs: - | if input missing: - | source: p1
+S2 [D1] WHEN eligible = no -> stop | inputs: eligible | if input missing: V2 waits | source: p2
+### All patient paths
+P1 both visits.
+"""
+BASE = '''from datetime import date, timedelta
+def nominal_dates(a): return {"V1": a.isoformat(), "V2": (a + timedelta(days=14)).isoformat()}
+def generate_schedule(inp, today):
+    flags = [{"rule": "S2", "msg": "stopped"}] if inp.get("eligible") is False else []
+    rows = [{"id": v, "visit": v, "n": 1, "status": "done" if v in (inp.get("actual_visit_dates") or {}) else "planned", "rules": ["S1"], "conditions": COND.get(v, [])} for v in ("V1", "V2")]
+    return {"visits": rows, "flags": flags, "pending_inputs": [], "ended": None}
+PATH_EXAMPLES = {"P1": {"today": "2027-01-04"}}
+BRIEF_DISAGREEMENTS = []
+'''
+PARTIAL = BASE + 'COND = {"V1": [{"rule": "S1", "state": "always"}]}  # S2\n'
+FULL = BASE + ('COND = {"V1": [{"rule": "S1", "state": "always"}], "V2": [{"rule": "S1", "state": "always"}, '
+               '{"rule": "S2", "state": "not_met"}]}\nRULE_EXAMPLES = {"S2": {"eligible": False, "today": "2027-01-04"}}\n')
+
+
+class FakeLLM:
+    def __init__(self, codes):
+        self.codes, self.payloads = list(codes), []
+
+    async def call(self, *, payload, out, **_):
+        self.payloads.append(payload)
+        return out(code=self.codes.pop(0), notes=f"attempt {len(self.payloads)}")
+
+
+def _run(tmp_path, monkeypatch, codes, rounds="2"):
+    monkeypatch.setenv("BRIEF_TEMPLATE_FIX_ROUNDS", rounds)
+    monkeypatch.setattr(tw, "prompt", lambda name: "PROMPT")
+    h = tmp_path / "handoff"
+    h.mkdir()
+    (h / "brief.md").write_text(MD, encoding="utf-8")
+    (h / "brief.json").write_text(json.dumps(BRIEF), encoding="utf-8")
+    llm = FakeLLM(codes)
+    return asyncio.run(tw.write_template(tmp_path, llm)), llm
+
+
+def test_missing_rules_go_back_to_the_writer_until_all_are_implemented(tmp_path, monkeypatch):
+    meta, llm = _run(tmp_path, monkeypatch, [PARTIAL, FULL])
+    assert len(llm.payloads) == 2
+    assert "S2" in llm.payloads[1] and "# YOUR schedule.py" in llm.payloads[1] and PARTIAL.strip() in llm.payloads[1]
+    assert meta["check"]["passed"] is True and meta["round"] == 2
+    assert {k: v for k, v in meta["check"]["rules"].items() if k != "simulation"} == {
+        "total": 2, "acting": 2, "notActing": [], "atVisits": 2, "unshown": {}, "disagreements": [], "more": []}
+    assert (tmp_path / "template" / "schedule.py").read_text(encoding="utf-8").strip() == FULL.strip()
+    assert [h["passed"] for h in meta["history"]] == [False, True]
+
+
+def test_the_closest_copy_is_kept_when_rounds_run_out(tmp_path, monkeypatch):
+    meta, llm = _run(tmp_path, monkeypatch, [PARTIAL, "def broken(:\n"], rounds="1")
+    assert len(llm.payloads) == 2 and meta["round"] == 1 and meta["check"]["passed"] is False
+    assert meta["check"]["rules"]["notActing"] == ["S2"] and meta["check"]["rules"]["unshown"] == {"S1": ["V2"], "S2": ["V2"]}
+    saved = json.loads((tmp_path / "template" / "status.json").read_text(encoding="utf-8"))
+    assert saved["check"] == meta["check"]
+
+
+def test_zero_fix_rounds_writes_once(tmp_path, monkeypatch):
+    meta, llm = _run(tmp_path, monkeypatch, [PARTIAL], rounds="0")
+    assert len(llm.payloads) == 1 and meta["check"]["passed"] is False
+
+
+def test_rule_ids_separated_by_spaces_or_ranges_still_name_their_visits():
+    """The narrative writes `[V8 V9 E11]` as often as `[V8, V9, E11]` (Picankibart: 46 of 259 rules); both must tie the
+    rule to its visits, and a spaced range `V2 – V4` stays one range."""
+    import template_runner as tr
+    brief = {"visits": [{"id": f"V{n}"} for n in range(1, 6)], "decisions": [{"id": "D1", "at": "V5"}]}
+    md = ("S1 [V1 V2 E11] WHEN a -> b | inputs: - | source: p1\n"
+          "S2 [D1, main] WHEN c -> d | inputs: - | source: p1\n"
+          "S3 [V2 – V4] WHEN e -> f | inputs: - | source: p1\n")
+    got = tr.rule_visits(tr.parse_rules(md), brief)
+    assert got == {"S1": ["V1", "V2"], "S2": ["V5"], "S3": ["V2", "V3", "V4"]}
+
+
+def test_a_new_patient_with_only_the_enrolment_dates_sees_every_fixed_visit_dated():
+    """Picankibart, 2026-12-08: a hold on the first dose left Week 4 onwards without dates for every new patient, and
+    the check passed because its example patients were all fully filled in."""
+    import template_runner as tr
+    brief = {"inputs": [{"id": "start_date", "type": "date", "stage": "initial"}],
+             "visits": [{"id": "V1", "day": 1}, {"id": "V2", "day": 29}]}
+    held = '''from datetime import date, timedelta
+def generate_schedule(inp, today):
+    a = date.fromisoformat(inp["start_date"])
+    return {"visits": [{"visit": "V1", "target": a.isoformat(), "status": "on_hold"},
+                       {"visit": "V2", "target": None, "status": "undated"}]}
+'''
+    ok, lines = tr.check_enrolment(tr.load(held), brief)
+    assert not ok and "undated: ['V2']" in lines[0]
+    ok, lines = tr.check_enrolment(tr.load(held.replace('"target": None', '"target": (a + timedelta(days=28)).isoformat()')), brief)
+    assert ok and "2/2" in lines[0]
+
+
+SIM_BRIEF = {"time_convention": {"anchor_visit": "V1"},
+             "inputs": [{"id": "start_date", "type": "date", "stage": "initial"},
+                        {"id": "stop_date", "type": "date", "stage": "any"},
+                        {"id": "ok", "type": "choice", "choices": ["yes", "no"], "triggers": ["D1"]}],
+             "visits": [{"id": "V1", "day": 0}, {"id": "V2", "day": 28}, {"id": "V3", "day": 56}],
+             "decisions": [{"id": "D1", "at": "V2", "values": ["yes", "no"], "changes_dates": True}],
+             "events": [{"id": "E1", "name": "Stop", "inputs": ["stop_date"], "changes_dates": True}]}
+SIM_CODE = '''from datetime import date, timedelta
+def nominal_dates(a): return {"V1": a.isoformat(), "V2": (a + timedelta(days=28)).isoformat(), "V3": (a + timedelta(days=56)).isoformat()}
+def generate_schedule(inp, today):
+    a = date.fromisoformat(inp["start_date"]); done = inp.get("actual_visit_dates") or {}
+    stop = inp.get("stop_date")
+    rows = []
+    for v, d in (("V1", 0), ("V2", 28), ("V3", 56)):
+        t = (a + timedelta(days=d)).isoformat()
+        status = "done" if v in done else "planned"
+        if stop and (BUG or (v not in done and t > stop)):     # BUG: also cancels visits that already happened
+            status = "cancelled"
+        rows.append({"visit": v, "target": t, "status": status})
+    return {"visits": rows}
+'''
+
+
+def test_the_simulation_tries_every_event_at_every_stage_and_catches_a_changed_past():
+    import template_runner as tr
+    ok, lines, sim = tr.simulate(tr.load("BUG = False\n" + SIM_CODE), SIM_BRIEF)
+    # routine stages, D1 answers, E1 at 4 stages, missed visits (V2, V2+V3, V3), whole paths (start + D1 both ways)
+    assert ok and sim["patients"] == 4 + 2 + 4 + 3 + 3
+    assert [p["answers"] for p in sim["paths"]] == [[["ok", "yes"]], [["ok", "no"]]] or         [p["answers"] for p in sim["paths"]] == [[("ok", "yes")], [("ok", "no")]]
+    assert any("D1: the brief says it changes dates" in r for r in sim["review"])   # answers give the same visits
+    ok, lines, sim = tr.simulate(tr.load("BUG = True\n" + SIM_CODE), SIM_BRIEF)
+    assert not ok and any("was attended" in p and "shows 'cancelled'" in p for p in sim["problems"])
+    assert any("before the event" in p for p in sim["problems"])
+
+
+PATH_BRIEF = {"time_convention": {"anchor_visit": "V1"},
+              "inputs": [{"id": "start_date", "type": "date", "stage": "initial"},
+                         {"id": "arm", "type": "choice", "choices": ["drug", "placebo"], "triggers": ["D1"]},
+                         {"id": "stage2", "type": "bool", "triggers": ["D2"]},
+                         {"id": "test_ok", "type": "bool", "triggers": ["D3"]}],
+              "visits": [{"id": "V1", "day": 0, "period": "A"}, {"id": "V2", "day": 28, "period": "A"},
+                         {"id": "V3", "day": 35, "period": "A"},
+                         {"id": "S2a", "day": None, "period": "S2"}, {"id": "S2b", "day": None, "period": "S2"},
+                         {"id": "LT1", "day": None, "period": "LT"}, {"id": "LT2", "day": None, "period": "LT"}],
+              "relations": [{"frm": "V2", "to": "V3"}],
+              "decisions": [{"id": "D3", "at": "V2", "values": ["yes", "no"], "changes_dates": True},
+                            {"id": "D1", "at": "V3", "values": ["drug", "placebo"], "changes_dates": True},
+                            {"id": "D2", "at": "V3", "values": ["yes", "no"], "changes_dates": True}]}
+PATH_CODE = '''from datetime import date, timedelta
+def nominal_dates(a): return {"V1": a.isoformat(), "V2": (a + timedelta(days=28)).isoformat(), "V3": (a + timedelta(days=35)).isoformat()}
+def generate_schedule(inp, today):
+    a = date.fromisoformat(inp["start_date"]); arm = inp.get("arm"); s2 = inp.get("stage2")
+    rows = []
+    for v, d in (("V1", 0), ("V2", 28), ("V3", 35)):
+        st = "done" if v in (inp.get("actual_visit_dates") or {}) else "planned"
+        if inp.get("test_ok") is False and v == "V2":
+            st = "on_hold"
+        if inp.get("test_ok") is False and v == "V3" and HOLD_DEPENDENTS:
+            st = "on_hold"
+        rows.append({"visit": v, "target": (a + timedelta(days=d)).isoformat(), "status": st})
+    for v in ("S2a", "S2b"):          # the placebo arm's continuation, only with stage2 = yes
+        rows.append({"visit": v, "target": None, "status": "not_applicable" if arm == "drug" or s2 is False else "undated"})
+    for v in ("LT1", "LT2"):          # BUG: a drug-arm answer removes LT2 only
+        rows.append({"visit": v, "target": None, "status": "not_applicable" if (arm == "drug" and (v == "LT2" or ALL_LT)) else "undated"})
+    return {"visits": rows, "inputs_not_needed": ["stage2"] if (arm == "drug" and NOT_NEEDED) else []}
+'''
+
+
+def test_whole_paths_catch_a_hold_that_skips_later_visits_and_questions_left_for_the_other_arm():
+    """NCT00090064, 2026-12-09: the check passed while a positive test held only the session, an MDMA patient was still
+    asked the placebo arm's Stage 2 question, and "1-23 replaces LT1-LT4" removed LT4 only."""
+    import template_runner as tr
+    bad = "HOLD_DEPENDENTS = False\nNOT_NEEDED = False\nALL_LT = False\n" + PATH_CODE
+    ok, lines, sim = tr.simulate(tr.load(bad), PATH_BRIEF)
+    assert not ok and any("V3 counts from V2, which is on hold, but still shows planned" in p for p in sim["problems"])
+    assert any("D2 (stage2) is still asked" in r and "arm=drug" in r for r in sim["review"])
+    assert any("LT2 not needed, but LT1 of the same phase" in r for r in sim["review"])
+    md = tr.walkthrough_md(sim, PATH_BRIEF)
+    assert "## W1: test_ok = yes, arm = drug, stage2 = yes" in md and "Not needed on this path" in md
+    good = "HOLD_DEPENDENTS = True\nNOT_NEEDED = True\nALL_LT = True\n" + PATH_CODE
+    ok, lines, sim = tr.simulate(tr.load(good), PATH_BRIEF)
+    assert ok, sim["problems"]
+    assert not [r for r in sim["review"] if r.startswith("path ")], sim["review"]

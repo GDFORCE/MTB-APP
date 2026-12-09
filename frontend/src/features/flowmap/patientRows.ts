@@ -44,7 +44,8 @@ export function flowmapVisitRows(view: FlowmapPatientInput) {
   const procedures = visitProcedures(view.graph);
   let n = 0;
   return (view.schedule.occurrences ?? []).flatMap((o) => {
-    if (!PATIENT_KINDS.has(o.kind) || NOT_THEIRS.has(o.status)) return [];
+    // Visits cancelled because participation ended are not listed: the participant no longer takes part.
+    if (!PATIENT_KINDS.has(o.kind) || NOT_THEIRS.has(o.status) || o.ended) return [];
     const done = o.status === "done";
     if (!done && !o.target) return [];
     const date = o.actual || o.booked || o.target;

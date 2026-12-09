@@ -20,13 +20,15 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .check import STATUSES
 from .library import expand
+from .participation import END_INPUT
+from .shapes import PARTICIPANT_ROLES
 from .timing import WEEKDAYS
 
 ID = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 CLOCK = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$")
 STATES = {"final", "preliminary", "pending", "indeterminate", "invalid"}
-STAFF = {"pi", "crc"}
+STAFF = set(PARTICIPANT_ROLES)
 LIMITS = {"entries": 5000, "steps": 5000, "answers": 2000, "bookings": 2000}
 
 
@@ -178,6 +180,11 @@ def clean_record(fmap: dict, record: Any, *, previous: dict | None = None, role:
             extra = sorted(set(fields) - set(allowed)) if isinstance(fields, dict) else ["?"]
             raise RecordError(f"{what}: {extra[0]} is not one of its values")
         clean_fields = {k: _value(v, allowed[k], f"{what}, {k}") for k, v in fields.items() if v is not None}
+        for k, field_spec in allowed.items():
+            if (field_spec or {}).get("required") and k not in clean_fields:
+                raise RecordError(f"{what}: {k} is required")
+        if spec["id"] == END_INPUT and clean_fields.get("reason") == "other" and not clean_fields.get("details"):
+            raise RecordError(f"{what}: give the details when the reason is other")
         out: dict[str, Any] = {"id": eid, "input": spec["id"], "dates": clean_dates, "fields": clean_fields}
         if e.get("state") not in (None, ""):
             if e["state"] not in STATES:
@@ -272,7 +279,9 @@ def clean_study_record(fmap: dict, record: Any, *, previous: dict | None = None,
     if not isinstance(record, dict):
         raise RecordError("The record must be an object")
     m, _ = expand(fmap)
-    study = {i["id"]: i for i in m.get("inputs", []) if i.get("scope") == "study"}
+    study = {i["id"]: i for i in m.get("inputs", []) if i.get("scope") == "study" and i["id"] != END_INPUT}
+    if any(isinstance(e, dict) and e.get("input") == END_INPUT for e in record.get("entries") or []):
+        raise RecordError("Participation ends for one participant: record it on the patient")
     if not study and (record.get("entries") or []):
         raise RecordError("This protocol has no study-level events")
     only_study = {**m, "inputs": [{**i, "scope": "participant"} for i in study.values()], "asks": []}

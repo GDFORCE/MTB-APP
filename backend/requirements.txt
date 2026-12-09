@@ -58,3 +58,5 @@ livekit-api>=1.0,<2
 # Optional: ClamAV client. WITHOUT a reachable scanner, evidence and documents
 # correctly stay PROCESSING_BLOCKED and never reach a reviewer.
 clamd>=1.0.2
+PyYAML>=6.0  # brief engine: Part B of the brief
+pypdf>=5.0  # brief engine: reads a PDF's own text when LlamaParse is not set up

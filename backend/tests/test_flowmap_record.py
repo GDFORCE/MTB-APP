@@ -93,3 +93,26 @@ def test_site_settings_are_checked_never_assumed():
                          ({"holidays": ["26/01/2026"]}, "YYYY-MM-DD"), ({"weekend": ["sat"]}, "Unknown site setting")):
         with pytest.raises(RecordError, match=message):
             clean_site(CYCLES, bad)
+
+
+def test_the_end_of_participation_needs_its_reason_happens_once_and_is_not_study_level():
+    from app.flowmap.participation import END_INPUT
+    fmap = CYCLES
+
+    def end(eid, fields, **extra):
+        return {"id": eid, "input": END_INPUT, "dates": {"effective": "2026-03-01"}, "fields": fields, **extra}
+
+    ok = clean_record(fmap, {"entries": [end("x1", {"reason": "death"})]}, role="pi")
+    assert ok["entries"][0]["fields"] == {"reason": "death"}
+    with pytest.raises(RecordError, match="reason is required"):
+        clean_record(fmap, {"entries": [end("x1", {})]}, role="pi")
+    with pytest.raises(RecordError, match="reason: one of"):
+        clean_record(fmap, {"entries": [end("x1", {"reason": "moved away"})]}, role="pi")
+    with pytest.raises(RecordError, match="details when the reason is other"):
+        clean_record(fmap, {"entries": [end("x1", {"reason": "other"})]}, role="pi")
+    with pytest.raises(RecordError, match="happens once"):
+        clean_record(fmap, {"entries": [end("x1", {"reason": "death"}), end("x2", {"reason": "death"})]}, role="pi")
+    with pytest.raises(RecordError, match="recorded by CRC, PI only"):
+        clean_record(fmap, {"entries": [end("x1", {"reason": "death"})]}, role="cro")
+    with pytest.raises(RecordError, match="record it on the patient"):
+        clean_study_record(fmap, {"entries": [end("x1", {"reason": "death"})]})

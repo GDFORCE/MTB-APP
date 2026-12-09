@@ -20,9 +20,11 @@ from zoneinfo import ZoneInfo
 
 from . import sandbox
 from . import timing as T
-from .keywords import KEYWORDS, LANE_KINDS, STEP_KINDS
+from .keywords import FIRED_ARROWS, KEYWORDS, LANE_KINDS, STEP_KINDS, TARGET_KEYS
 from .library import expand
+from .participation import END_INPUT
 from .pieces import formula_failures
+from .shapes import FIELD_HINTS, PARTICIPANT_ROLES, STUDY_ROLES, VALUE_TYPES, read_keys
 
 COLLECTIONS = ("anchors", "inputs", "asks", "lanes", "steps", "arrows", "doses", "questions", "formulas", "codeTools")
 SCANNED = ("anchors", "inputs", "asks", "lanes", "steps", "arrows", "doses", "questions")
@@ -34,7 +36,7 @@ SPAN_KEYS = {"offset", "every", "within", "maxPause", "atLeast", "for", "by", "e
 COND_KEYS = {"condition", "appliesTo", "where", "when"}
 SKIP_KEYS = {"source", "pending", "kind", "id", "name", "text", "label", "effect", "quote", "fields", "answer",
              "fromPiece", "meaning"}
-INPUT_TYPES = {"boolean", "choice", "number", "quantity", "date", "time", "text", "event"}
+INPUT_TYPES = set(VALUE_TYPES)
 STATUSES = {"done", "missed", "not_done", "not_applicable"}
 TARGETED = {"STOP", "PAUSE", "ADD", "SUBSTITUTE", "MOVE", "CHANGE-INTERVAL", "RE-ENTER"}
 
@@ -134,6 +136,8 @@ def _scan_map(fmap: dict) -> _Scan:
 
 
 def _has_source(item: dict) -> bool:
+    if item.get("builtIn") and item.get("id") == END_INPUT:  # platform rule, not read from the protocol
+        return True
     src = item.get("source") or {}
     return isinstance(src.get("page"), int) and src["page"] >= 1 and bool(str(src.get("quote") or "").strip())
 
@@ -161,6 +165,10 @@ def check_map(fmap: dict, *, run_engine: bool = True, library: dict | None = Non
                 add(Problem("missing_source", f"{coll}.{item.get('id')}",
                             "Needs the protocol quote and its page, so a reviewer can check it."))
 
+    if any(isinstance(i, dict) and i.get("id") == END_INPUT for i in original.get("inputs") or []):
+        add(Problem("reserved_input", f"inputs.{END_INPUT}", "Every map already has the built-in input "
+                    f"{END_INPUT} (date, reason, details). Remove this one; draw what the protocol says about the end "
+                    "of participation as rules that read the built-in input."))
     scan = _scan_map(fmap)
     _check_conventions(fmap, scan, add)
     for kind, role, where, _ in scan.kinds:
@@ -216,6 +224,7 @@ def check_map(fmap: dict, *, run_engine: bool = True, library: dict | None = Non
     _check_lanes(fmap, add)
     _check_arrows(fmap, add)
     _check_inputs(fmap, scan, add)
+    _check_shapes(fmap, add)
     _check_repeated_reads(fmap, add)
     _check_lost_anchors(fmap, add)
     _check_before_own_anchor(fmap, add)
@@ -257,6 +266,10 @@ def _check_steps(fmap: dict, add) -> None:
         timing = s.get("timing")
         anchor = (timing or {}).get("anchor") or {}
         by_event = anchor.get("kind") in ("ANCHOR-EVENT", "ANCHOR-STUDY") and anchor.get("occurrence") == "each"
+        if s.get("condition") is not None or (s.get("when") is not None and not by_event):
+            key = "condition" if s.get("condition") is not None else "when"
+            add(Problem("condition_not_read", where, f"A step's '{key}' is not read, so this step would apply to "
+                                                     "every participant. Who a step is for goes in 'appliesTo'."))
         if s.get("activation") == "arrow":
             if s["id"] not in added:
                 add(Problem("unreachable", where, "Only an arrow can start this step, and no ADD or SUBSTITUTE "
@@ -292,6 +305,10 @@ def _check_lanes(fmap: dict, add) -> None:
         where = f"lanes.{lane['id']}"
         kind = lane.get("kind")
         rep = lane.get("repeat")
+        for key in ("condition", "when"):
+            if lane.get(key) is not None:
+                add(Problem("condition_not_read", where, f"A lane's '{key}' is not read, so the lane would apply to "
+                                                         "every participant. Who a lane is for goes in 'appliesTo'."))
         if kind == "EPISODE":
             if not (lane.get("start") or lane.get("startEach") or lane["id"] in reentered):
                 add(Problem("episode_never_starts", where, "An EPISODE lane needs a start, startEach or a RE-ENTER "
@@ -526,6 +543,16 @@ def _check_table_coverage(fmap: dict, add) -> None:
                             "(\"table\": {page, column}).", blocking=False))
 
 
+_TARGET_MESSAGE = ("The follower changes exactly one step or one lane: 'to' must be {{\"step\": <id>}} or "
+                   "{{\"lane\": <id>}}, with nothing else (got {got}). For several steps, stop their lane or draw "
+                   "one arrow each; for some occurrences only, use the step's repeat overrides.")
+
+
+def _one_target(to: Any) -> bool:
+    return (isinstance(to, dict) and set(to) in TARGET_KEYS
+            and all(isinstance(v, str) and v for v in to.values()))
+
+
 def _check_arrows(fmap: dict, add) -> None:
     inputs = {i["id"]: i for i in fmap.get("inputs", [])}
     lanes = {lane["id"]: lane for lane in fmap.get("lanes", [])}
@@ -547,8 +574,21 @@ def _check_arrows(fmap: dict, add) -> None:
                 add(Problem("study_wide_needs_study_input", where, "A STUDY-WIDE arrow fires from an input with "
                                                                    "scope 'study'."))
         kind = spec.get("kind")
+        known = KEYWORDS.get(kind) if isinstance(kind, str) else None
+        if known is not None and known.implemented and kind not in FIRED_ARROWS:
+            add(Problem("arrow_not_run", where, f"{kind} is not an arrow the follower runs, so this path would be "
+                        f"ignored. Use one of {', '.join(sorted(FIRED_ARROWS))}; a fork with several cases is a BRANCH "
+                        "with one case per branch; a lane that follows another starts at its end (ANCHOR-LANE-END)."))
+        if a.get("kind") != "STUDY-WIDE" and a.get("appliesTo") is not None:
+            add(Problem("condition_not_read", where, "An arrow's condition is read only from 'condition'. Move "
+                                                     "appliesTo there; otherwise it fires for every participant."))
         if kind in TARGETED and not (spec.get("to") or {}):
             add(Problem("arrow_without_target", where, "An arrow needs 'to': the step or lane it changes."))
+        elif kind in TARGETED and not _one_target(spec.get("to")):
+            add(Problem("target_not_read", where, _TARGET_MESSAGE.format(got=spec.get("to"))))
+        for then in [spec.get("onExceed")] if kind == "PAUSE" and isinstance(spec.get("onExceed"), dict) else []:
+            if then.get("to") is not None and not _one_target(then["to"]):
+                add(Problem("target_not_read", where + ".onExceed", _TARGET_MESSAGE.format(got=then["to"])))
         if kind == "PAUSE":
             if not spec.get("resumeWhen"):
                 add(Problem("pause_without_resume", where, "Say what ends the hold (resumeWhen), or make it a pending "
@@ -565,6 +605,9 @@ def _check_arrows(fmap: dict, add) -> None:
         if kind == "SWITCH":
             if not (spec.get("leave") or {}).get("lane") or not (spec.get("to") or {}).get("lane"):
                 add(Problem("switch_incomplete", where, "A SWITCH needs 'leave' and 'to' lanes."))
+            elif not (_one_target(spec["leave"]) and _one_target(spec["to"])):
+                add(Problem("target_not_read", where, "A SWITCH leaves one lane and enters one lane: "
+                                                      "{\"lane\": <id>} each, with nothing else."))
             else:
                 start = (lanes.get(spec["to"]["lane"]) or {}).get("start") or {}
                 if start.get("kind") != "ANCHOR-ARROW" or start.get("arrow") != a["id"]:
@@ -582,7 +625,8 @@ def _check_inputs(fmap: dict, scan: _Scan, add) -> None:
     for i in fmap.get("inputs", []):
         where = f"inputs.{i['id']}"
         if not i.get("recordedBy"):
-            add(Problem("input_not_recordable", where, "Say who records this input (recordedBy)."))
+            add(Problem("input_not_recordable", where, 'Say who records this input: "recordedBy": ["crc"] and/or '
+                                                       '"pi".'))
         if i.get("kind") == "INPUT-EVENT" and not i.get("dates"):
             add(Problem("event_without_dates", where, "Say which dates the event has (e.g. onset, awareness)."))
         if i.get("kind") != "INPUT-EVENT" and i.get("valueType") not in INPUT_TYPES and not i.get("fields"):
@@ -590,9 +634,9 @@ def _check_inputs(fmap: dict, scan: _Scan, add) -> None:
     for a in fmap.get("asks", []):
         where = f"asks.{a['id']}"
         if not a.get("roles"):
-            add(Problem("ask_without_role", where, "Say who may answer (roles)."))
+            add(Problem("ask_without_role", where, 'Say who may answer: "roles": ["pi"] and/or "crc".'))
         if not str(a.get("text") or "").strip():
-            add(Problem("ask_without_text", where, "An ask needs its question text."))
+            add(Problem("ask_without_text", where, 'An ask needs its question in "text".'))
         if (a.get("answer") or {}).get("valueType") in ("date", "time", "instant"):
             add(Problem("ask_for_schedule_value", where, "An ask is for a judgment or a doubt, never a schedule "
                         "value. Record a date that happened as an input; let the map compute planned dates."))
@@ -602,6 +646,108 @@ def _check_inputs(fmap: dict, scan: _Scan, add) -> None:
     for kind, _, where, node in scan.kinds:
         if kind == "ANCHOR-STUDY" and (inputs.get(node.get("input")) or {}).get("scope") != "study":
             add(Problem("study_anchor_needs_study_input", where, "ANCHOR-STUDY reads an input with scope 'study'."))
+
+
+CONDITION_KEYS = ("condition", "appliesTo", "where")
+# Subtrees whose keys are data (field names, test facts, piece arguments, quoted text), not map fields.
+DATA_KEYS = {"source", "tests", "expr", "code", "args", "params", "template", "expect", "facts", "orders", "protocol",
+             "flowmap", "fields", "answer", "implements", "dispositions"}
+
+
+def _choice_without_list(spec: Any) -> bool:
+    return isinstance(spec, dict) and spec.get("valueType") == "choice" and not spec.get("choices")
+
+
+def _check_shapes(fmap: dict, add) -> None:
+    """Fields written the way the program reads them (shapes.py). The first real drawing wrote conditions as
+    sentences (the follower crashed), ANSWER conditions with "value" (never true), choice lists under "values"
+    (nothing offered), roles nobody in the app has, and fields nothing reads ("onlyIf", "atVisit")."""
+    known = read_keys()
+
+    def conditions(node: Any, where: str) -> None:
+        if isinstance(node, list):
+            for i, x in enumerate(node):
+                conditions(x, f"{where}[{i}]")
+            return
+        if not isinstance(node, dict):
+            return
+        for key in CONDITION_KEYS:
+            value = node.get(key)
+            if isinstance(value, str):
+                add(Problem("condition_not_object", f"{where}.{key}", f"“{value[:80]}” is a sentence; the program "
+                            "reads only a condition object ({\"kind\": \"ANSWER\"|\"COMPARE\"|\"ALL\"|..., ...}), so "
+                            "this one would apply to everyone or stop the follower. Write it as a condition, or make "
+                            "it a pending question."))
+            elif isinstance(value, dict) and not value.get("kind") and "pending" not in value:
+                add(Problem("condition_not_object", f"{where}.{key}", "A condition needs its kind (ANSWER, COMPARE, "
+                            "ALL, ...); without one it is never true."))
+        if node.get("kind") == "ANSWER":
+            missing = [k for k in ("ask",) if not node.get(k)] + ([] if "equals" in node or "in" in node else
+                                                                   ["equals or in"])
+            if missing:
+                add(Problem("answer_condition_incomplete", where, f"An ANSWER condition needs {' and '.join(missing)}"
+                            ': {"kind": "ANSWER", "ask": "<ask id>", "equals": <value>}. Without it the condition is '
+                            "never true."))
+        for key, value in node.items():
+            if key != "source":
+                conditions(value, f"{where}.{key}")
+
+    def unread(node: Any, where: str, parent_key: str | None, out: dict[str, set[str]]) -> None:
+        if isinstance(node, list):
+            for x in node:
+                unread(x, where, parent_key, out)
+            return
+        if not isinstance(node, dict):
+            return
+        if isinstance(node.get("kind"), str) or parent_key == "timing":
+            out.setdefault(where, set()).update(k for k in node if k not in known)
+        for key, value in node.items():
+            if key not in DATA_KEYS:
+                unread(value, where, key, out)
+
+    for coll in ("inputs", "asks", "lanes", "steps", "arrows", "anchors"):
+        for item in fmap.get(coll, []):
+            if not isinstance(item, dict):
+                continue
+            where = f"{coll}.{item.get('id')}"
+            conditions(item, where)
+            found: dict[str, set[str]] = {}
+            unread(item, where, None, found)
+            keys = sorted(found.get(where, set()))
+            if coll in ("steps", "lanes", "asks", "inputs") and "from" in item:
+                keys.append("from")
+            if keys:
+                hints = [FIELD_HINTS[k] for k in keys if k in FIELD_HINTS]
+                if "from" in keys:
+                    hints.append('"from" is read on arrows only: a step\'s date comes from its "timing" (ANCHOR-EVENT '
+                                 'each, ANCHOR-TRIGGER with activation "arrow", or its lane), an EPISODE starts at '
+                                 '"startEach".')
+                add(Problem("field_not_read", where, f"{', '.join(repr(k) for k in keys)}: not read by the program, so "
+                            "what it says is lost. " + " ".join(hints), blocking=False))
+
+    for i in fmap.get("inputs", []):
+        where = f"inputs.{i.get('id')}"
+        allowed = STUDY_ROLES if i.get("scope") == "study" else PARTICIPANT_ROLES
+        bad = [r for r in (i.get("recordedBy") or []) if r not in allowed]
+        if bad:
+            add(Problem("role_not_in_app", where, f"{', '.join(map(repr, bad))}: nobody in the app has this role. "
+                        f"recordedBy is who enters it: {' or '.join(repr(r) for r in allowed)}."))
+        if _choice_without_list(i):
+            add(Problem("choice_without_choices", where, 'A choice needs its list: "choices": [...].'))
+        for name, spec in (i.get("fields") or {}).items() if isinstance(i.get("fields"), dict) else []:
+            if _choice_without_list(spec):
+                add(Problem("choice_without_choices", f"{where}.fields.{name}", 'A choice needs its list: '
+                            '"choices": [...].'))
+    for a in fmap.get("asks", []):
+        where = f"asks.{a.get('id')}"
+        bad = [r for r in (a.get("roles") or []) if r not in PARTICIPANT_ROLES]
+        if bad:
+            add(Problem("role_not_in_app", where, f"{', '.join(map(repr, bad))}: nobody in the app has this role, so "
+                        "nobody could answer. roles is who enters the answer: \"pi\" or \"crc\"; name a committee "
+                        "or specialist in the question text."))
+        if _choice_without_list(a.get("answer")):
+            add(Problem("choice_without_choices", f"{where}.answer", 'A choice answer needs its list: "answer": '
+                        '{"valueType": "choice", "choices": [...]}.'))
 
 
 def _check_pieces(fmap: dict, add) -> None:
@@ -676,6 +822,10 @@ def _check_conventions(fmap: dict, scan: _Scan, add) -> None:
                                                    'or {"pending": "Q..."}.'))
             continue
         if "pending" in item:
+            continue
+        if isinstance(item["value"], dict) and "pending" in item["value"]:
+            add(Problem("convention_shape", where, f'A pending convention is {{"pending": '
+                                                   f'"{item["value"]["pending"]}"}} on its own, not inside "value".'))
             continue
         if not _has_source(item):
             add(Problem("missing_source", where, "A convention must quote where the protocol states it."))

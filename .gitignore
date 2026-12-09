@@ -113,3 +113,8 @@ credentials.json
 
 # Native module local Android build cache
 frontend/modules/**/android/.gradle/
+
+# JVM crash logs and scratch files at the repo root
+/hs_err_pid*.log
+/replay_pid*.log
+/test_file.py

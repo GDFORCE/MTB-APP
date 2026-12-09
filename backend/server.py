@@ -501,6 +501,14 @@ class PatientInvitationIn(PatientIn):
     # flowmap_patient_routes.py.
     flowmap: Optional[Dict[str, Any]] = None
     flowmap_version: Optional[int] = None
+    # The patient's record on the trial's approved schedule program ({record}) and the
+    # program version the screen enrolled on (program_routes.py).
+    program: Optional[Dict[str, Any]] = None
+    program_version: Optional[int] = None
+    # The patient's record on the trial's protocol brief ({record}) and the brief version the
+    # screen enrolled on; their dates come from the brief's checked template (brief_routes.py).
+    brief: Optional[Dict[str, Any]] = None
+    brief_version: Optional[int] = None
 
 def patient_initials(value: Optional[str], full_name: str) -> str:
     """Normalize staff-entered initials, falling back to the first two name parts."""
@@ -1619,6 +1627,14 @@ async def _complete_registration(pending: dict) -> dict:
                         # follower works their dates out on every read
                         # (flowmap_patient_routes.py).
                         created_visits, schedule_source = 0, 'the approved flow map'
+                    elif patient_doc.get('program'):
+                        # Schedule-program patients keep no visit rows: the trial's
+                        # program works their dates out on every read (program_routes.py).
+                        created_visits, schedule_source = 0, 'the approved schedule program'
+                    elif patient_doc.get('brief'):
+                        # Protocol-brief patients keep no visit rows: the trial's checked
+                        # template works their dates out on every read (brief_routes.py).
+                        created_visits, schedule_source = 0, "the protocol brief's schedule template"
                     else:
                         created_visits = await _project_operational_enrollment(
                             patient_doc, enrollment_trial, enrollment_actor)
@@ -3199,7 +3215,8 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
         {'_id': 0, 'id': 1, 'subject_id': 1, 'avatar_initials': 1,
          'pi_id': 1, 'crc_id': 1, 'created_by': 1, 'status': 1,
          'enrolled_date': 1, 'created_at': 1, 'uctsm_patient_id': 1, 'kit': 1,
-         'trial_id': 1, 'flowmap': 1, 'flowmap_version': 1},
+         'trial_id': 1, 'flowmap': 1, 'flowmap_version': 1, 'program': 1, 'program_version': 1,
+         'brief': 1, 'brief_version': 1},
     ).to_list(5000)
     staff_ids = {
         staff_id for patient in patients
@@ -3319,6 +3336,32 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
                     'scheduled_date': _next['scheduled_date'], 'window_start': _next.get('window_start'),
                     'window_end': _next.get('window_end'),
                 }
+    # Schedule-program subjects likewise: their trial's program works the next visit out.
+    from program_routes import schedule_for as _program_schedule
+    from app.protocol_v3.schedule.service import summary as _program_summary
+    for patient in patients:
+        if patient.get('program') and patient['id'] not in current_visits:
+            _, _result = await _program_schedule(db, patient, now().date().isoformat())
+            _next = _program_summary(_result)['next_visit']
+            if _next:
+                current_visits[patient['id']] = {
+                    'id': _next['id'], 'visit_number': _next['seq'], 'name': _next['name'], 'status': 'scheduled',
+                    'scheduled_date': _next['scheduled_date'], 'window_start': _next.get('window_start'),
+                    'window_end': _next.get('window_end'),
+                }
+    # Protocol-brief subjects likewise: their trial's schedule template works the next visit out.
+    from brief_routes import schedule_for as _brief_schedule
+    from brief_service import summary as _brief_summary
+    for patient in patients:
+        if patient.get('brief') and patient['id'] not in current_visits:
+            _, _result = await _brief_schedule(db, patient, now().date().isoformat())
+            _next = _brief_summary(_result)['next_visit']
+            if _next:
+                current_visits[patient['id']] = {
+                    'id': _next['id'], 'visit_number': _next['seq'], 'name': _next['name'], 'status': 'scheduled',
+                    'scheduled_date': _next['scheduled_date'], 'window_start': _next.get('window_start'),
+                    'window_end': _next.get('window_end'),
+                }
     subjects = []
     for index, patient in enumerate(patients):
         bucket = _recruitment_bucket(patient.get('status'))
@@ -3355,6 +3398,10 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
             'kit_schedule': bool(patient.get('kit')),
             # Dates worked out on the server from the trial's approved flow map.
             'flowmap_schedule': bool(patient.get('flowmap')),
+            # Dates worked out on the server by the trial's approved schedule program.
+            'program_schedule': bool(patient.get('program')),
+            # Dates worked out on the server by the trial's protocol-brief template.
+            'brief_schedule': bool(patient.get('brief')),
             # The record the kit engine computes this subject's dates from; site
             # staff only, since its answers (arm, childbearing potential, ...) are
             # clinical detail the de-identified sponsor view leaves out.
@@ -6793,11 +6840,19 @@ async def list_patients(user=Depends(require_roles('sponsor', 'cro', 'pi', 'crc'
         # the follower (flowmap_schedule marks them for the list's links).
         from flowmap_patient_routes import summarize_patients
         await summarize_patients(db, patients)
+        # Schedule-program patients likewise: their program works it out (program_routes.py).
+        from program_routes import summarize_patients as summarize_program_patients
+        await summarize_program_patients(db, patients)
+        # Protocol-brief patients likewise: their trial's checked template works it out (brief_routes.py).
+        from brief_routes import summarize_patients as summarize_brief_patients
+        await summarize_brief_patients(db, patients)
         if user['role'] in ('sponsor', 'cro'):
             for p in patients:
                 for field in tuple(p):
-                    if field in ('kit', 'flowmap') or field.startswith('kit_') or \
-                            (field.startswith('flowmap_') and field != 'flowmap_schedule'):
+                    if field in ('kit', 'flowmap', 'program', 'brief') or field.startswith('kit_') or \
+                            (field.startswith('flowmap_') and field != 'flowmap_schedule') or \
+                            (field.startswith('program_') and field != 'program_schedule') or \
+                            (field.startswith('brief_') and field != 'brief_schedule'):
                         p.pop(field)
     return patients
 
@@ -7023,7 +7078,24 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
         # and stored with the invitation (flowmap_patient_routes.enrolment_fields).
         from flowmap_patient_routes import enrolment_fields
         flowmap_fields = await enrolment_fields(db, body.trial_id, body.flowmap, body.flowmap_version, user)
-    if not kit_model and not flowmap_fields and trial.get('uctsm_trial_id'):
+    program_fields = None
+    if not kit_model and not flowmap_fields:
+        # A trial whose schedule is an approved schedule program: the record is checked
+        # against its rule book and stored with the invitation (program_routes.enrolment_fields).
+        from program_routes import enrolment_fields as program_enrolment_fields
+        program_fields = await program_enrolment_fields(db, body.trial_id, body.program, body.program_version, user)
+    elif body.program is not None:
+        raise HTTPException(409, 'This trial does not use a schedule program')
+    brief_fields = None
+    if not kit_model and not flowmap_fields and not program_fields:
+        # A trial whose schedule comes from its protocol brief: the record is checked against the
+        # brief and stored with the invitation (brief_routes.enrolment_fields).
+        from brief_routes import enrolment_fields as brief_enrolment_fields
+        brief_fields = await brief_enrolment_fields(db, body.trial_id, body.brief, body.brief_version, user)
+    elif body.brief is not None:
+        raise HTTPException(409, 'This trial does not use a protocol brief')
+    if not kit_model and not flowmap_fields and not program_fields and not brief_fields \
+            and trial.get('uctsm_trial_id'):
         await _validate_enrolment_schedule(trial, body, user)
 
     caller_org = (user.get('organization') or '').strip()
@@ -7113,6 +7185,16 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
     if flowmap_fields:
         # The approved flow-map version this patient follows; a later approval never moves them.
         patient_data.update(flowmap_fields)
+    patient_data.pop('program', None)
+    patient_data.pop('program_version', None)
+    if program_fields:
+        # The approved schedule-program version this patient follows; a later approval never moves them.
+        patient_data.update(program_fields)
+    patient_data.pop('brief', None)
+    patient_data.pop('brief_version', None)
+    if brief_fields:
+        # The protocol-brief version this patient follows; a later save never moves them.
+        patient_data.update(brief_fields)
     token = new_invite_code()
     invitation = {
         'id': str(uuid.uuid4()), 'token': token,
@@ -7158,8 +7240,9 @@ async def get_patient(patient_id: str, user=Depends(require_roles('sponsor', 'cr
     """Patient detail: the patient record + its trial + its visit instances."""
     p = await _require_patient(user, patient_id)
     if user['role'] in ('sponsor', 'cro'):
-        p = {key: value for key, value in p.items() if key not in ('kit', 'flowmap')
-             and not key.startswith('kit_') and not key.startswith('flowmap_')}
+        p = {key: value for key, value in p.items() if key not in ('kit', 'flowmap', 'program', 'brief')
+             and not key.startswith('kit_') and not key.startswith('flowmap_') and not key.startswith('program_')
+             and not key.startswith('brief_')}
     trial = await db.trials.find_one({'id': p.get('trial_id')}, {'_id': 0})
     raw_instances = _order_visit_instances(
         await db.visit_instances.find({'patient_id': patient_id}, {'_id': 0}).to_list(500))
@@ -11526,6 +11609,8 @@ import kit_routes                                # noqa: E402
 import flowmap_routes                            # noqa: E402  stateless preview, off unless FLOWMAP_PREVIEW=1
 import flowmap_trial_routes                      # noqa: E402  Add Trial protocol analysis
 import flowmap_patient_routes                    # noqa: E402  patients on a flow-map trial
+import program_routes                            # noqa: E402  the protocol as code: Add Trial and patients
+import brief_routes                              # noqa: E402  protocol brief + checked template (default engine)
 app.include_router(admin_routes.router)
 app.include_router(org_routes.router)
 app.include_router(org_routes.trial_access_router)
@@ -11538,6 +11623,10 @@ app.include_router(flowmap_trial_routes.create_router(require_roles, current_use
 app.include_router(flowmap_patient_routes.create_router(require_roles, current_user, db=db,
                                                      trial_for=kit_routes._trial_for, require_patient=_require_patient,
                                                      audit=write_audit))
+app.include_router(program_routes.create_router(require_roles, current_user, db=db, trial_for=kit_routes._trial_for,
+                                                require_patient=_require_patient, audit=write_audit))
+app.include_router(brief_routes.create_router(require_roles, current_user, db=db, trial_for=kit_routes._trial_for,
+                                              require_patient=_require_patient, audit=write_audit))
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 from app.observability.install import install as install_observability  # noqa: E402
 

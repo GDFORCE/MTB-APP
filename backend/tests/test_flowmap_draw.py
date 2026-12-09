@@ -228,3 +228,163 @@ def test_traceability_rejects_ids_outside_the_task_and_unknown_items():
     assert "not a requirement id of this task" in whys and "no such map item" in whys
     assert any("needs its question" in w for w in whys)
     assert merge.trace_problems(state, {"C001.A01"})[0]["code"] == "missing_disposition"
+
+
+# ----- every case of the inventory becomes its own path (2026-11-30) -----
+# Before this, a branch or exception could be "implemented" by any existing item, so a case pointed at a visit every
+# participant gets passed as drawn, and two branches could share one path.
+
+def _branching():
+    from app.protocol_v3.rulegen import inventory as inv
+    c = cond("Response assessed", "S01", "E0001", [])
+    c["alternatives"] = [{"when": "Complete response", "actions": [act("Stop Drug A", "E0001")], "ev": ["E0001"]},
+                         {"when": "Progression", "actions": [act("Start follow-up calls", "E0001")], "ev": ["E0001"]}]
+    c["exceptions"] = [{"text": "Unless the investigator decides to continue", "ev": ["E0001"]}]
+    data = inventory()
+    data["conditions"] = {"C010": c}
+    return inv.items(data)
+
+
+RESPONSE = {"id": "response", "kind": "INPUT-VALUE", "name": "Response", "valueType": "choice",
+            "choices": ["complete", "progression", "stable"], "dates": ["effective"], "recordedBy": ["pi"],
+            "source": P1}
+CONTINUE = {"id": "continue_anyway", "kind": "ASK-JUDGMENT", "text": "Continue despite progression?",
+            "roles": ["pi"], "answer": {"valueType": "choice", "choices": ["yes", "no"]}, "source": P1}
+FOLLOWUP = {"id": "fu_call", "kind": "CONTACT", "name": "Follow-up call", "activation": "arrow",
+            "timing": {"anchor": {"kind": "ANCHOR-TRIGGER"}, "offset": {"kind": "OFFSET-DAYS", "days": 30}},
+            "source": P1}
+FORK = {"id": "on_response", "kind": "BRANCH", "from": {"input": "response"}, "source": P1, "branches": [
+    {"id": "cr", "condition": {"kind": "COMPARE", "input": "response", "field": "value", "op": "==",
+                               "value": "complete"}, "then": {"kind": "STOP", "to": {"lane": "treatment"}}},
+    {"id": "pd", "condition": {"kind": "COMPARE", "input": "response", "field": "value", "op": "==",
+                               "value": "progression"}, "then": {"kind": "ADD", "to": {"step": "fu_call"}}}]}
+
+
+def _codes(state, items, answered=None):
+    return sorted((p["code"], p["requirement"]) for p in merge.trace_problems(state, set(items), items, answered))
+
+
+def test_a_case_pointed_at_a_visit_everyone_gets_is_not_drawn():
+    items = _branching()
+    state = merge.new_state()
+    merge.apply(state, FRAME, "frame.base", set(), frame=True)
+    merge.apply(state, {"implements": {rid: ["steps.dose"] for rid in items}}, "group.G01", set(items))
+    codes = _codes(state, items)
+    assert {rid for code, rid in codes if code == "case_not_drawn"} == set(items)
+    assert ("branches_not_separate", "C010.B02") in codes
+
+
+def test_cases_drawn_as_their_own_paths_pass():
+    items = _branching()
+    state = merge.new_state()
+    merge.apply(state, FRAME, "frame.base", set(), frame=True)
+    reply = {"items": {"inputs": [RESPONSE], "asks": [CONTINUE], "steps": [FOLLOWUP], "arrows": [FORK]},
+             "implements": {"C010.B01": ["inputs.response", "arrows.on_response__cr"],
+                            "C010.B01.A01": ["arrows.on_response__cr"],
+                            "C010.B02": ["inputs.response", "arrows.on_response__pd"],
+                            "C010.B02.A01": ["arrows.on_response__pd", "steps.fu_call"],
+                            "C010.X01": ["asks.continue_anyway", "arrows.on_response__pd"]}}
+    report = merge.apply(state, reply, "group.G01", set(items))
+    assert not report["rejected"]
+    assert _codes(state, items) == []
+
+
+def test_two_branches_on_one_path_must_be_drawn_apart_or_called_the_same():
+    items = _branching()
+    state = merge.new_state()
+    merge.apply(state, FRAME, "frame.base", set(), frame=True)
+    shared = {rid: ["arrows.on_response"] for rid in items}
+    merge.apply(state, {"items": {"inputs": [RESPONSE], "steps": [FOLLOWUP], "arrows": [FORK]},
+                        "implements": shared}, "group.G01", set(items))
+    assert _codes(state, items) == [("branches_not_separate", "C010.B02")]
+    # The protocol schedules both the same way: say so, and the check is satisfied.
+    merge.apply(state, {"dispositions": {"C010.B02": {"as": "same_as", "id": "C010.B01"},
+                                         "C010.B02.A01": {"as": "same_as", "id": "C010.B01.A01"}}},
+                "correct.R1.G01.1", {"C010.B02", "C010.B02.A01"})
+    assert "C010.B02" not in state.implements and state.dispositions["C010.B02"]["as"] == "same_as"
+    assert _codes(state, items) == []
+
+
+def test_an_implementation_whose_change_was_refused_does_not_count():
+    state = merge.new_state()
+    merge.apply(state, FRAME, "frame.base", set(), frame=True)
+    changed = {**FRAME["steps"][0], "appliesTo": {"kind": "COMPARE", "input": "tox", "field": "grade", "op": "<",
+                                                  "value": 3}}
+    report = merge.apply(state, {"items": {"steps": [changed]}, "implements": {"C001.A01": ["steps.dose"]}},
+                         "group.G01", {"C001.A01"})
+    assert "C001.A01" not in state.implements and "appliesTo" not in state.map["steps"][0]
+    assert any("refused" in r["why"] for r in report["rejected"] if r.get("requirement") == "C001.A01")
+    problem = merge.trace_problems(state, {"C001.A01"})[0]
+    assert problem["code"] == "change_not_applied" and problem["refs"] == ["steps.dose"]
+    # Sending the frame's item back unchanged is not a refused change.
+    report = merge.apply(state, {"items": {"steps": [FRAME["steps"][0]]}, "implements": {"C001.A01": ["steps.dose"]}},
+                         "group.G01", {"C001.A01"})
+    assert report["unchanged"] == ["steps.dose"] and state.implements["C001.A01"] == ["steps.dose"]
+
+
+def test_a_refused_change_can_be_made_in_its_correction(tmp_path):
+    drawer = make(tmp_path, full_client())
+    merge.apply(drawer.state, FRAME, "frame.base", set(), frame=True)
+    changed = {**FRAME["steps"][0], "name": "Drug A, held for toxicity"}
+    merge.apply(drawer.state, {"items": {"steps": [changed]}, "implements": {"C001.A01": ["steps.dose"]}},
+                "group.G01", {"C001.A01"})
+    drawer.done_ids = {"C001.A01"}
+    problem = next(p for p in drawer.problems() if p["code"] == "change_not_applied")
+    _, refs, rids = drawer.correct_task("G01.1", [problem])
+    assert refs == {"steps.dose"} and rids == {"C001.A01"}
+
+
+def test_answering_an_unclear_question_sends_the_requirement_back_to_be_drawn(tmp_path):
+    drawer = make(tmp_path, full_client())
+    merge.apply(drawer.state, FRAME, "frame.base", set(), frame=True)
+    merge.apply(drawer.state, {"items": {"questions": [{"id": "Q1", "text": "Which toxicity scale?"}]},
+                               "dispositions": {"C001.A01": {"as": "unclear", "question": "Q1"}}},
+                "group.G01", {"C001.A01"})
+    drawer.done_ids = {"C001.A01"}
+    assert not [p for p in drawer.problems() if p.get("requirement") == "C001.A01"]
+    (tmp_path / "out" / "answers.json").write_text(json.dumps({"Q1": {"text": "CTCAE v5", "by": "pi"}}),
+                                                   encoding="utf-8")
+    drawer.apply_answers()
+    found = [p for p in drawer.problems() if p.get("requirement") == "C001.A01"]
+    assert [(p["code"], p["blocking"]) for p in found] == [("answered_question", True)]
+    assert "CTCAE v5" in found[0]["message"]
+
+
+def test_a_group_sees_how_the_map_is_wired_and_its_linked_conditions(tmp_path):
+    drawer = make(tmp_path, full_client())
+    merge.apply(drawer.state, {**FRAME, "arrows": [{**HOLD, "onResume": "delay"}]}, "frame.base", set(), frame=True)
+    index = drawer.map_index()
+    assert index["arrows"][0]["from"] == {"input": "ae"} and index["arrows"][0]["to"] == {"lane": "treatment"}
+    assert index["arrows"][0]["if"] is True and index["lanes"][0]["start"]["input"] == "c1d1"
+    # Steps and lanes are shown with the fields the program reads, never with index-only names the model would copy
+    # onto its own items ("from" and "onlyIf" on steps, 30 November 2026).
+    assert all("from" not in row and "onlyIf" not in row for coll in ("steps", "lanes") for row in index.get(coll, []))
+    assert any("timing" in row for row in index["steps"])
+    group = drawer.groups[0]
+    group.context = ["C002"]
+    task = drawer.group_task(group)
+    assert "LINKED CONDITIONS IN OTHER GROUPS" in task and "Serious adverse event" in task
+    assert "rule 8" in task and fp.VERSION == "fm-5"
+
+
+def test_a_triggered_rule_on_everyones_visits_must_say_it_is_part_of_the_schedule():
+    from app.protocol_v3.rulegen import inventory as inv
+    items = inv.items(inventory())
+    triggers = {"C001": "Grade 3 or higher toxicity"}
+
+    def codes(implements):
+        state = merge.new_state()
+        merge.apply(state, {**FRAME, "arrows": [{**HOLD, "onResume": "delay"}]}, "frame.base", set(), frame=True)
+        merge.apply(state, {"implements": {"C001.A01": implements}}, "group.G01", {"C001.A01"})
+        return [p["code"] for p in merge.trace_problems(state, {"C001.A01"}, items, None, triggers)], state
+
+    # A toxicity rule pointed at the dose every participant gets: the case is lost.
+    assert codes(["steps.dose"])[0] == ["case_not_declared"]
+    # Declared as a fixed point of the schedule: accepted, and listed for the reviewer.
+    found, state = codes({"items": ["steps.dose"], "case": "schedule"})
+    assert found == [] and state.cases["C001.A01"] == "schedule"
+    # Declared as the case recorded by "sae", but the dose step never reads it: a false claim.
+    assert codes({"items": ["steps.dose"], "case": "inputs.sae"})[0] == ["case_not_connected"]
+    # Drawn as a path: the hold arrow fires from the adverse event that records the case.
+    assert codes({"items": ["arrows.a_hold"], "case": "inputs.ae"})[0] == []
+    assert codes(["arrows.a_hold"])[0] == []

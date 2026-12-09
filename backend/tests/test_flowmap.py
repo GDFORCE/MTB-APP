@@ -113,7 +113,7 @@ def test_a_keyword_that_is_not_built_blocks_the_map(monkeypatch):
     assert "not_built_yet" in {p.code for p in check_map(m, run_engine=False)}
 
 
-@pytest.mark.parametrize("name", ["followup_calls.map.json", "cycles_toxicity.map.json"])
+@pytest.mark.parametrize("name", ["followup_calls.map.json", "cycles_toxicity.map.json", "patterns.map.json"])
 def test_example_maps_pass_the_checker(name):
     assert [p.as_dict() for p in check_map(load(name))] == []
 
@@ -140,7 +140,7 @@ def test_checker_reports_what_would_break_a_schedule():
 def test_required_inputs_say_who_records_what_and_why():
     req = required_inputs(load("cycles_toxicity.map.json"))
     inputs = {i["id"]: i for i in req["inputs"]}
-    assert list(inputs) == ["c1d1", "ae", "tox_assessment", "sae"]
+    assert list(inputs) == ["c1d1", "ae", "tox_assessment", "sae", "participation_ended"]  # built in (2026-11-30)
     assert inputs["ae"]["neededBy"] == ["a_hold"] and inputs["ae"]["fields"] == {"grade": {"valueType": "number"}}
     assert inputs["tox_assessment"]["neededBy"] == ["a_hold"]
     assert inputs["sae"]["dates"] == ["onset", "awareness"] and inputs["sae"]["neededBy"] == ["sae_report"]
@@ -161,6 +161,29 @@ def test_checker_wants_every_convention_quoted_and_valid():
     assert ("unknown_convention", "conventions.weekStart") in codes
     del m["conventions"]["dayNumbering"]
     assert "convention_missing" in {p.code for p in check_map(m, run_engine=False)}  # Day 1: Day 0 or Day 1?
+
+
+def test_a_pending_marker_inside_value_is_a_shape_problem_not_a_crash():
+    # NCT02365467, first real drawing (2026-11-30): the model wrote the unstated working days this way and the
+    # checker crashed building the calendar ("'pending' is not in list"), failing the job after every paid call.
+    m = load("cycles_toxicity.map.json")
+    m["conventions"]["workingDays"] = {"value": {"pending": "Q15"},
+                                       "source": {"page": 24, "quote": "within 5 business days of the deviation."}}
+    problems = check_map(m)
+    shape = [p for p in problems if (p.code, p.where) == ("convention_shape", "conventions.workingDays")]
+    assert shape and shape[0].blocking and '{"pending": "Q15"}' in shape[0].message
+    assert T.Calendar.build(m["conventions"]).working is None  # treated as not stated, so business days wait
+
+
+def test_unreadable_conventions_and_site_settings_count_as_not_stated():
+    bad = {"workingDays": {"value": ["mon", "someday"]}, "timezone": {"value": "Mars/Olympus"},
+           "holidays": {"value": ["not-a-date"]}, "monthLength": {"value": {"days": "thirty"}},
+           "monthEnd": {"value": {"rule": "end"}}, "dayNumbering": {"value": "day7"}}
+    cal = T.Calendar.build(bad, {"workingDays": "weekdays"})
+    assert (cal.working, cal.tz, cal.holidays, cal.month_days, cal.month_end, cal.day_numbering) == \
+        (None, None, None, None, None, None)
+    friday = date(2026, 12, 18)
+    assert T.is_unknown(T.shift(friday, {"kind": "OFFSET-BUSINESS", "days": 1}, cal))
 
 
 # ----- follower: the owner's follow-up call example -----
@@ -469,3 +492,184 @@ def test_a_number_its_quote_does_not_show_is_reported():
     fractions = {"repeat": {"kind": "REPEAT-EVERY", "every": {"kind": "OFFSET-DAYS", "days": 1}, "count": 30}}
     assert problems("treatment 5 days per week, in once daily fractions", fractions)
     assert problems("The total dose will be 60 Gy in 30 fractions.", fractions) == []
+
+
+# ----- every path the map draws is one the follower runs (2026-11-30) -----
+# Before this, three kinds of path passed the checker and were then ignored by the follower: a condition on a scheduled
+# step, a BRANCH arrow, and an arrow aimed at anything but exactly one step or one lane.
+
+SRC = {"page": 1, "quote": "Synthetic example: the safety visit is 30 days after the last dose."}
+
+
+def _with_choice(m: dict, input_id: str, options: list[str]) -> dict:
+    m["inputs"].append({"id": input_id, "kind": "INPUT-VALUE", "name": input_id, "valueType": "choice",
+                        "choices": options, "recordedBy": ["pi"], "source": SRC})
+    return m
+
+
+def _is(input_id: str, value: str) -> dict:
+    return {"kind": "COMPARE", "input": input_id, "field": "value", "op": "==", "value": value}
+
+
+def _value(input_id: str, value: str, day: str = "2026-01-02", eid: str = "v1") -> dict:
+    return {"id": eid, "input": input_id, "dates": {"effective": day}, "fields": {"value": value}}
+
+
+LAST_DOSE = {"id": "ld", "input": "last_dose", "dates": {"effective": "2026-01-01"}}
+
+
+def test_a_step_with_applies_to_is_only_for_the_participants_it_names():
+    m = _with_choice(load("followup_calls.map.json"), "optional_tests", ["yes", "no"])
+    next(s for s in m["steps"] if s["id"] == "safety_visit")["appliesTo"] = _is("optional_tests", "yes")
+    assert [p.code for p in check_map(m) if p.blocking] == []
+    # Last dose 1 Jan + 30 days = 31 Jan.
+    yes = by_key(follow(m, {"entries": [LAST_DOSE, _value("optional_tests", "yes")]}, "2026-01-05"))
+    assert yes["safety_visit#1"]["status"] == "upcoming" and yes["safety_visit#1"]["target"] == "2026-01-31"
+    no = by_key(follow(m, {"entries": [LAST_DOSE, _value("optional_tests", "no")]}, "2026-01-05"))
+    assert no["safety_visit#1"]["status"] == "not_applicable"
+    # Not recorded yet: waiting, never assumed either way.
+    unknown = by_key(follow(m, {"entries": [LAST_DOSE]}, "2026-01-05"))
+    assert unknown["safety_visit#1"]["status"] == "waiting"
+    assert unknown["safety_visit#1"]["needs"] == ["optional_tests not recorded yet"]
+
+
+@pytest.mark.parametrize("where, key", [("steps", "condition"), ("steps", "when"), ("lanes", "when"),
+                                        ("lanes", "condition"), ("arrows", "appliesTo")])
+def test_a_condition_in_a_place_the_follower_does_not_read_blocks_the_map(where, key):
+    m = _with_choice(load("followup_calls.map.json"), "optional_tests", ["yes", "no"])
+    m[where][0][key] = _is("optional_tests", "yes")
+    found = [p for p in check_map(m) if p.code == "condition_not_read"]
+    assert found and found[0].blocking and found[0].where == f"{where}.{m[where][0]['id']}"
+
+
+def test_a_branch_arrow_runs_each_case_and_otherwise():
+    m = _with_choice(load("followup_calls.map.json"), "response", ["complete", "partial", "none"])
+    m["steps"].append({"id": "extra_call", "kind": "CONTACT", "name": "Extra call", "activation": "arrow",
+                       "timing": {"anchor": {"kind": "ANCHOR-TRIGGER"}, "offset": {"kind": "OFFSET-DAYS", "days": 7}},
+                       "source": SRC})
+    m["arrows"].append({"id": "on_response", "kind": "BRANCH", "from": {"input": "response"}, "source": SRC,
+                        "branches": [{"id": "complete", "condition": _is("response", "complete"),
+                                      "then": {"kind": "STOP", "to": {"step": "safety_visit"}}}],
+                        "otherwise": {"kind": "ADD", "to": {"step": "extra_call"}}})
+    assert [p.code for p in check_map(m) if p.blocking] == []
+    complete = by_key(follow(m, {"entries": [LAST_DOSE, _value("response", "complete", "2026-01-10")]}, "2026-01-11"))
+    assert complete["safety_visit#1"]["status"] == "cancelled"
+    assert not any(k.startswith("extra_call") for k in complete)
+    # Any other response: the safety visit stays, and the extra call is 10 Jan + 7 = 17 Jan.
+    partial = by_key(follow(m, {"entries": [LAST_DOSE, _value("response", "partial", "2026-01-10")]}, "2026-01-11"))
+    assert partial["safety_visit#1"]["status"] == "upcoming"
+    assert [o["target"] for k, o in partial.items() if k.startswith("extra_call")] == ["2026-01-17"]
+    # The flowchart shows each case as its own rule, from the fork.
+    from app.flowmap.graph import graph
+    edges = [e for e in graph(m)["edges"] if e.get("branchOf") == "arrows.on_response"]
+    assert {(e["kind"], e["to"]) for e in edges} == {("STOP", "steps.safety_visit"), ("ADD", "steps.extra_call")}
+
+
+def test_a_branch_without_its_cases_blocks_the_map():
+    m = load("followup_calls.map.json")
+    m["arrows"].append({"id": "fork", "kind": "BRANCH", "from": {"input": "last_dose"}, "source": SRC})
+    assert "branch_without_cases" in {p.code for p in check_map(m) if p.blocking}
+
+
+@pytest.mark.parametrize("to", [{"all": True}, {"steps": ["fu_call", "safety_visit"]}, {"step": "fu_call", "from": 3}])
+def test_an_arrow_target_the_follower_cannot_match_blocks_the_map(to):
+    m = load("followup_calls.map.json")
+    m["arrows"][0]["to"] = to
+    assert "target_not_read" in {p.code for p in check_map(m) if p.blocking}
+
+
+def test_an_arrow_kind_the_follower_never_fires_blocks_the_map():
+    m = load("followup_calls.map.json")
+    m["arrows"][0]["kind"] = "NEXT"
+    assert "arrow_not_run" in {p.code for p in check_map(m) if p.blocking}
+
+
+def test_the_flowchart_shows_who_a_step_is_for_and_what_it_counts_from():
+    from app.flowmap.graph import graph
+    m = _with_choice(load("followup_calls.map.json"), "optional_tests", ["yes", "no"])
+    m["steps"].append({"id": "after_withdrawal", "kind": "CONTACT", "lane": "safety", "name": "Closing call",
+                       "timing": {"anchor": {"kind": "ANCHOR-EVENT", "input": "contact_withdrawn"},
+                                  "offset": {"kind": "OFFSET-DAYS", "days": 7}},
+                       "appliesTo": _is("optional_tests", "yes"), "source": SRC})
+    g = graph(m)
+    node = next(n for n in g["nodes"] if n["id"] == "steps.after_withdrawal")
+    assert "only if optional_tests.value is yes" in node["detail"]
+    assert {"from": "inputs.contact_withdrawn", "to": "steps.after_withdrawal", "kind": "NEXT",
+            "label": "counts from"} in g["edges"]
+    # The safety visit counts from the lane's own start: no extra link.
+    assert not any(e["to"] == "steps.safety_visit" and e["label"] == "counts from" for e in g["edges"])
+
+
+# ----- the end of participation: built into every map (2026-11-30) -----
+# Before this, a map that did not draw it gave staff no way to record a death or a withdrawal of consent, and the
+# participant kept getting visits and calls.
+
+from app.flowmap.participation import END_INPUT, REASONS  # noqa: E402
+
+
+def _ended(day: str, reason: str = "consent_withdrawn", eid: str = "end1", **extra) -> dict:
+    return {"id": eid, "input": END_INPUT, "dates": {"effective": day}, "fields": {"reason": reason}, **extra}
+
+
+SAFETY_DONE = {"key": "safety_visit#1", "status": "done", "date": "2026-01-30"}
+
+
+def test_every_map_has_the_end_of_participation_and_needs_no_quote_for_it():
+    m = load("followup_calls.map.json")
+    assert [p.code for p in check_map(m) if p.blocking] == []
+    spec = next(i for i in required_inputs(m)["inputs"] if i["id"] == END_INPUT)
+    assert spec["fields"]["reason"]["choices"] == REASONS and spec["recordedBy"] == ["pi", "crc"]
+    m["inputs"].append({"id": END_INPUT, "kind": "INPUT-EVENT", "name": "Withdrawn", "dates": ["effective"],
+                        "recordedBy": ["crc"], "source": SRC})
+    assert "reserved_input" in {p.code for p in check_map(m) if p.blocking}
+
+
+def test_from_the_end_of_participation_nothing_more_is_scheduled():
+    m = load("followup_calls.map.json")
+    # Last dose 1 Jan; safety visit done 30 Jan; calls every 84 days from it: 24 Apr, 17 Jul, ...
+    record = {"entries": [LAST_DOSE, _ended("2026-03-01")], "steps": [SAFETY_DONE]}
+    result = follow(m, record, "2026-03-05")
+    occ = by_key(result)
+    assert occ["safety_visit#1"]["status"] == "done"
+    calls = [o for k, o in occ.items() if k.startswith("fu_call")]
+    assert calls and all(o["status"] == "cancelled" and o["ended"] for o in calls)
+    assert calls[0]["because"][-1]["effect"] == "Participation ended on 2026-03-01 (consent withdrawn)"
+    assert result["participation"] == {"ended": "2026-03-01", "reason": "consent_withdrawn", "details": None,
+                                       "entry": "end1"}
+    # Without it, the calls are scheduled as before.
+    assert by_key(follow(m, {"entries": [LAST_DOSE], "steps": [SAFETY_DONE]}, "2026-03-05"))["fu_call#1"]["status"] \
+        == "upcoming"
+
+
+def test_a_visit_open_when_participation_ended_is_cancelled_and_an_overdue_one_stays():
+    m = load("followup_calls.map.json")
+    # Safety visit 31 Jan (±7: 24 Jan to 7 Feb). Death on 3 Feb, seen on 4 Feb: the visit can no longer happen.
+    due = by_key(follow(m, {"entries": [LAST_DOSE, _ended("2026-02-03", "death")]}, "2026-02-04"))
+    assert due["safety_visit#1"]["status"] == "cancelled"
+    # Ended on 20 Feb, after the window closed unrecorded: still overdue, for staff to record what happened.
+    late = by_key(follow(m, {"entries": [LAST_DOSE, _ended("2026-02-20")]}, "2026-02-21"))
+    assert late["safety_visit#1"]["status"] == "overdue"
+
+
+def test_what_the_protocol_says_happens_at_the_end_is_kept():
+    m = load("followup_calls.map.json")
+    m["steps"].append({"id": "et_visit", "kind": "VISIT", "name": "Early termination visit", "activation": "arrow",
+                       "timing": {"anchor": {"kind": "ANCHOR-TRIGGER"}, "offset": {"kind": "OFFSET-DAYS", "days": 30}},
+                       "source": SRC})
+    m["arrows"].append({"id": "et_after_withdrawal", "kind": "ADD", "from": {"input": END_INPUT},
+                        "condition": {"kind": "COMPARE", "field": "reason", "op": "==", "value": "consent_withdrawn"},
+                        "to": {"step": "et_visit"}, "source": SRC})
+    assert [p.code for p in check_map(m) if p.blocking] == []
+    withdrew = by_key(follow(m, {"entries": [LAST_DOSE, _ended("2026-03-01")], "steps": [SAFETY_DONE]}, "2026-03-05"))
+    et = [o for k, o in withdrew.items() if k.startswith("et_visit")]
+    assert [(o["status"], o["target"]) for o in et] == [("upcoming", "2026-03-31")]  # 1 Mar + 30 days
+    died = by_key(follow(m, {"entries": [LAST_DOSE, _ended("2026-03-01", "death")], "steps": [SAFETY_DONE]},
+                         "2026-03-05"))
+    assert not any(k.startswith("et_visit") for k in died)
+
+
+def test_an_end_recorded_by_mistake_is_undone_by_an_invalid_correction():
+    m = load("followup_calls.map.json")
+    undo = _ended("2026-03-01", eid="end2", state="invalid", supersedes="end1", reason="wrong patient")
+    result = follow(m, {"entries": [LAST_DOSE, _ended("2026-03-01"), undo], "steps": [SAFETY_DONE]}, "2026-03-05")
+    assert "participation" not in result and by_key(result)["fu_call#1"]["status"] == "upcoming"

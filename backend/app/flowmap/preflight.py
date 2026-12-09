@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from app.kit.offline import offline_folder
+from app.protocol_v3.conditions.usage import TIER_ENV, service_tier
 
 PRICES = Path(__file__).resolve().parents[1] / "protocol_v3" / "conditions" / "prices.json"
 DEFAULT_MODEL = "gpt-6-sol"
@@ -41,6 +42,16 @@ def default_work_root() -> Path:
 
 def work_root(env: Mapping[str, str]) -> Path:
     return Path(env.get("FLOWMAP_WORK_DIR") or default_work_root())
+
+
+def llama_client_installed() -> bool:
+    """Whether the LlamaParse client (``llama_cloud``, used by app/protocol_v3/parse.py) can be imported."""
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec("llama_cloud") is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def _check(cid: str, ok: bool, blocking: bool, detail: str) -> dict[str, Any]:
@@ -63,10 +74,19 @@ def readiness(env: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         priced = False
     out.append(_check("model_prices", priced, False, f"Model {model}, with prices for cost estimates" if priced else
                       f"Model {model} has no prices in {PRICES.name}: runs work, but costs cannot be estimated."))
+    flex = service_tier(env) == "flex"
+    out.append(_check("service_tier", flex, False, "Flex processing: half the Standard price, same model and answers, "
+                      "slower" if flex else f"Standard tier ({TIER_ENV} is set): twice the Flex price for the same "
+                      "answers. Remove it to use Flex."))
     llama = (env.get("LLAMA_CLOUD_API_KEY") or "").strip()
-    out.append(_check("llamaparse", bool(llama), False, "LLAMA_CLOUD_API_KEY is set: tables and pictures are read too"
-                      if llama else "LLAMA_CLOUD_API_KEY is not set: pages are read from the PDF's own text only, so "
-                      "table layout and text inside pictures or scanned pages are missed."))
+    if llama and not llama_client_installed():
+        out.append(_check("llamaparse", False, True, "LLAMA_CLOUD_API_KEY is set but the llama-cloud package is not "
+                          "installed, so the run would stop at its first step. Install it (pip install -r "
+                          "requirements.txt) or remove the key to read pages from the PDF's own text only."))
+    else:
+        out.append(_check("llamaparse", bool(llama), False, "LLAMA_CLOUD_API_KEY is set: tables and pictures are read "
+                          "too" if llama else "LLAMA_CLOUD_API_KEY is not set: pages are read from the PDF's own text "
+                          "only, so table layout and text inside pictures or scanned pages are missed."))
     root = work_root(env)
     problem = ""
     try:

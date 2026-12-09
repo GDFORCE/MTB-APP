@@ -61,8 +61,10 @@ _ALL: list[Keyword] = [
     # 6. Lanes
     *_k("lanes", "lane", "PERIOD", "CYCLE", "PARALLEL", "ARM", "COHORT", "SUBSTUDY", "EPISODE", "SEQUENCE"),
     # 7. Arrows
-    *_k("arrows", "arrow", "STOP", "PAUSE", "ADD", "BRANCH", "SUBSTITUTE", "MOVE", "CHANGE-INTERVAL", "SWITCH",
+    *_k("arrows", "arrow", "STOP", "PAUSE", "ADD", "SUBSTITUTE", "MOVE", "CHANGE-INTERVAL", "SWITCH",
         "RE-ENTER", "SET-ANCHOR", "STUDY-WIDE", "DOSE-STEP"),
+    *_k("arrows", "arrow", "BRANCH", note="one fork, several cases: branches [{id, condition, then: <arrow>}] and "
+                                          "otherwise; each case becomes its own arrow"),
     *_k("arrows", "arrow", "RESUME", note="part of a PAUSE arrow (resumeWhen, onResume)"),
     *_k("arrows", "arrow", "NEXT", "FORK", note="drawn from a lane's start; no separate arrow is needed"),
     *_k("arrows", "anchor", "JOIN", note="a lane start: when all (or any) of several lanes have ended"),
@@ -89,6 +91,13 @@ KEYWORDS: dict[str, Keyword] = {k.name: k for k in _ALL}
 STEP_KINDS = {k.name for k in KEYWORDS.values() if "step" in k.roles and k.name not in ("DEADLINE", "USE")}
 LANE_KINDS = {k.name for k in KEYWORDS.values() if "lane" in k.roles and k.name != "USE"}
 DUE_BY_STEPS = {"TASK", "NOTIFY"}
+#: The arrow kinds the follower fires (`Follower._apply_firing`; a STUDY-WIDE arrow fires its `then`, a BRANCH is
+#: expanded into these first). The checker blocks any other kind used as an arrow (NEXT, FORK, JOIN, RESUME, ...), so a
+#: path is never accepted and then silently ignored.
+FIRED_ARROWS = {"STOP", "ADD", "PAUSE", "SWITCH", "MOVE", "SUBSTITUTE", "CHANGE-INTERVAL", "SET-ANCHOR", "RE-ENTER",
+                "DOSE-STEP"}
+#: An arrow changes one step or one lane: the follower matches `to` as exactly {"step": id} or {"lane": id}.
+TARGET_KEYS = ({"step"}, {"lane"})
 
 
 def lookup(name: str) -> Keyword | None:

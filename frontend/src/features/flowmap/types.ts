@@ -34,6 +34,8 @@ export type Occurrence = {
   allowed?: [string, string][]; clock?: { from?: string; to?: string }; booked?: string;
   checks?: { check: string; status: string; needs: string[] }[]; toConfirm?: string[]; notBefore?: string;
   substitutedBy?: string; fromPiece?: string;
+  /** Cancelled because the participant's participation ended. */
+  ended?: boolean;
 };
 
 export type Clarification = { about: string; question: string; reason: string; quote?: string | null; page?: number | null };
@@ -46,6 +48,8 @@ export type FollowResult = {
   pendingApprovals: { arrow: string; ask: string; text?: string | null; since: string | null }[];
   clarifications: Clarification[]; corrections: { entry: string; replacedBy?: string; reason?: string }[];
   notes: string[];
+  /** The built-in end of participation, once recorded (backend app/flowmap/participation.py). */
+  participation?: { ended: string; reason?: string | null; details?: string | null; entry: string };
 };
 
 /** Something done at a visit, read from the protocol's schedule table (row name, its footnote, page, column). */

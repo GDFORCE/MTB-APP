@@ -461,6 +461,92 @@ def test_the_client_steps_down_when_the_provider_rejects_cache_options(monkeypat
     assert warm.prewarm(rq.prefix("p"), (1,)) is None
 
 
+def test_flex_is_requested_by_default_and_standard_turns_it_off(monkeypatch):
+    from app.protocol_v3.conditions.client import ResponsesClient
+
+    messages = rq.with_task(rq.prefix("p"), "TASK: EXTRACT")
+    monkeypatch.delenv(us.TIER_ENV, raising=False)
+    body, _ = ResponsesClient(model="gpt-6-sol", api_key="test").body(messages, (1,))
+    assert body["service_tier"] == "flex"
+    warm_body, _ = ResponsesClient(model="gpt-6-sol", api_key="test").body(messages[:2], (1,), prewarm=True)
+    assert warm_body["service_tier"] == "flex"
+    monkeypatch.setenv(us.TIER_ENV, "standard")
+    body, _ = ResponsesClient(model="gpt-6-sol", api_key="test").body(messages, (1,))
+    assert "service_tier" not in body
+
+
+def _done(tier=None):
+    data = {"status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": "{}"}]}],
+            "usage": {"input_tokens": 10, "output_tokens": 1}}
+    if tier:
+        data["service_tier"] = tier
+    return data
+
+
+def test_flex_rejected_switches_to_standard_and_flex_unavailable_sends_only_that_call_at_standard(monkeypatch):
+    from app.protocol_v3.conditions import client as client_mod
+
+    monkeypatch.delenv(us.TIER_ENV, raising=False)
+    messages = rq.with_task(rq.prefix("p"), "TASK: EXTRACT")
+    rejected = client_mod.ResponsesClient(model="gpt-6-sol", api_key="test")
+    sent = []
+
+    def reject_flex(body, extra):
+        sent.append(body.get("service_tier"))
+        if body.get("service_tier") == "flex":
+            raise client_mod.ServiceTierRejected("service_tier 'flex' is not supported")
+        return _done("default")
+
+    monkeypatch.setattr(rejected, "_create", reject_flex)
+    assert rejected.call(messages, (1,))["serviceTier"] == "default"
+    assert rejected.call(messages, (1,))["serviceTier"] == "default"
+    assert sent == ["flex", None, None]  # nothing billed for the rejected request; Standard from then on
+    assert rejected.service_tier == "standard" and len(rejected.notes) == 1
+
+    busy = client_mod.ResponsesClient(model="gpt-6-sol", api_key="test")
+    sent.clear()
+
+    def flex_busy_once(body, extra):
+        sent.append(body.get("service_tier"))
+        if body.get("service_tier") == "flex" and sent.count("flex") == 1:
+            raise client_mod.CallError("unavailable", "429 resource unavailable")
+        return _done("flex" if body.get("service_tier") == "flex" else "default")
+
+    monkeypatch.setattr(busy, "_create", flex_busy_once)
+    first, second = busy.call(messages, (1,)), busy.call(messages, (1,))
+    assert sent == ["flex", None, "flex"]  # only the call Flex could not serve went at Standard
+    assert first["serviceTier"] == "default" and second["serviceTier"] == "flex" and busy.service_tier == "flex"
+
+    # other failures are not retried at a dearer tier
+    broke = client_mod.ResponsesClient(model="gpt-6-sol", api_key="test")
+    monkeypatch.setattr(broke, "_create", lambda b, e: (_ for _ in ()).throw(client_mod.CallError("no_credits", "x")))
+    with pytest.raises(client_mod.CallError):
+        broke.call(messages, (1,))
+
+    # a prewarm Flex refuses is sent at Standard without moving the run off Flex
+    warm = client_mod.ResponsesClient(model="gpt-6-sol", api_key="test")
+    sent.clear()
+    monkeypatch.setattr(warm, "_create", reject_flex)
+    assert warm.prewarm(rq.prefix("p"), (1,))["serviceTier"] == "default"
+    assert sent == ["flex", None] and warm.service_tier == "flex"
+
+
+def test_flex_costs_half_and_replies_saved_before_flex_keep_standard_prices(monkeypatch):
+    counts = us.normalize({"input_tokens": 50_000, "input_tokens_details": {"cached_tokens": 44_000,
+                                                                             "cache_write_tokens": 1_000},
+                           "output_tokens": 9_000})
+    standard = us.cost("gpt-6-sol", counts, "12h", tier=us.tier_of({}))  # an old saved reply: no tier recorded
+    flex = us.cost("gpt-6-sol", counts, "12h", tier=us.tier_of({"serviceTier": "flex"}))
+    assert standard["tier"] == "standard" and flex["tier"] == "flex"
+    assert flex["total"] == pytest.approx(standard["total"] / 2, rel=1e-4)
+    assert us.tier_of({"serviceTier": "default"}) == "standard"
+    monkeypatch.delenv(us.TIER_ENV, raising=False)
+    assert us.plan_rates("gpt-6-sol")[0] == "flex" and us.plan_rates("gpt-6-sol")[1]["output"] == 5.00
+    assert us.plan_rates("some-other-model") == ("standard", None)
+    monkeypatch.setenv(us.TIER_ENV, "standard")
+    assert us.plan_rates("gpt-6-sol")[0] == "standard" and us.plan_rates("gpt-6-sol")[1]["output"] == 10.00
+
+
 def test_reviews_share_one_titles_block_after_the_protocol(step1, tmp_path):
     run, client = make_run(step1, tmp_path)
     run.execute()

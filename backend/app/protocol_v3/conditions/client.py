@@ -5,6 +5,11 @@ are sent as plain request fields, so they work with SDK versions that do not typ
 breakpoint after each shared block (the protocol; for reviews also the list of all conditions), so the varying
 task after it is billed as ordinary input, not as a cache write. If the provider rejects explicit breakpoints the
 client falls back to implicit caching, then to no options, and records each step in ``notes``.
+
+Service tier (``PROTOCOL_V3_SERVICE_TIER``, default "flex"): Flex runs the same model on the same request at half
+the Standard price, only slower. If the provider rejects Flex the client switches to Standard for the rest of the
+run; if Flex stays unavailable for one call after the retries, that call alone is sent at Standard. Both are
+recorded in ``notes``, and each reply carries the tier it was billed at (``serviceTier``).
 """
 
 from __future__ import annotations
@@ -12,6 +17,8 @@ from __future__ import annotations
 import os
 import time
 from typing import Any, Callable, Protocol
+
+from .usage import service_tier as configured_tier
 
 WAITS = (10, 30, 60, 120)
 
@@ -24,6 +31,10 @@ class CallError(RuntimeError):
 
 class CacheOptionsRejected(RuntimeError):
     """The provider rejected the prompt-cache options of a request (nothing was billed)."""
+
+
+class ServiceTierRejected(RuntimeError):
+    """The provider rejected the requested service tier (nothing was billed)."""
 
 
 class Reply(dict):
@@ -40,6 +51,14 @@ class ModelClient(Protocol):
     def prewarm(self, prefix: list[dict[str, Any]], breakpoints: tuple[int, ...] = ()) -> Reply | None: ...
 
 
+def _billed_tier(data: dict[str, Any]) -> str:
+    """The tier the provider says it billed ("flex" or "default"); the tier sent when it does not say."""
+    reported = data.get("service_tier")
+    if isinstance(reported, str) and reported:
+        return reported
+    return "flex" if data.get("_tier") == "flex" else "default"
+
+
 def _output_text(data: dict[str, Any]) -> str:
     parts = []
     for item in data.get("output") or []:
@@ -53,10 +72,12 @@ def _output_text(data: dict[str, Any]) -> str:
 class ResponsesClient:
     def __init__(self, *, model: str | None = None, reasoning_effort: str | None = "medium", cache_ttl: str = "12h",
                  cache_mode: str = "explicit", max_output_tokens: int = 100_000, timeout: float = 1800,
-                 api_key: str | None = None, on_status: Callable[[str], None] | None = None):
+                 api_key: str | None = None, on_status: Callable[[str], None] | None = None,
+                 service_tier: str | None = None):
         self.model = model or os.getenv("PROTOCOL_V3_MODEL") or os.getenv("KIT_EXTRACTION_MODEL") or "gpt-6-sol"
         self.reasoning_effort = reasoning_effort
         self.cache_ttl = cache_ttl
+        self.service_tier = "flex" if (service_tier or configured_tier()) == "flex" else "standard"
         self.max_output_tokens = max_output_tokens
         self.timeout = timeout
         self.api_key = api_key or os.getenv("OPENAI_API_KEY") or ""
@@ -85,6 +106,8 @@ class ResponsesClient:
                 return raw.http_response.json()
             except openai.BadRequestError as error:
                 text = str(error).lower()
+                if body.get("service_tier") and ("service_tier" in text or "flex" in text):
+                    raise ServiceTierRejected(str(error)) from error
                 if extra.get("prompt_cache_options") and "prompt_cache" in text:
                     raise CacheOptionsRejected(str(error)) from error
                 too_large = "context" in text and ("length" in text or "window" in text) or "too many input tokens" in text
@@ -104,10 +127,11 @@ class ResponsesClient:
         raise CallError("unavailable", f"The model stayed unavailable: {last}")
 
     def body(self, messages: list[dict[str, Any]], breakpoints: tuple[int, ...] = (), *,
-             prewarm: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+             prewarm: bool = False, tier: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
         """(request body, extra body). In explicit mode each message listed in ``breakpoints`` becomes an
         ``input_text`` part carrying ``prompt_cache_breakpoint``; everything after the last breakpoint is billed
-        as uncached input with no cache-write charge (provider guide, read 2026-11-27)."""
+        as uncached input with no cache-write charge (provider guide, read 2026-11-27). ``tier`` overrides the
+        client's service tier for this one request."""
         explicit = self.cache_options and self.cache_mode == "explicit" and bool(breakpoints)
         rendered = []
         for i, message in enumerate(messages):
@@ -123,6 +147,8 @@ class ResponsesClient:
         }
         if self.reasoning_effort:
             body["reasoning"] = {"effort": self.reasoning_effort}
+        if (tier or self.service_tier) == "flex":
+            body["service_tier"] = "flex"
         options: dict[str, Any] = {}
         if self.cache_options:
             options["ttl"] = self.cache_ttl
@@ -133,11 +159,28 @@ class ResponsesClient:
         return body, ({"prompt_cache_options": options} if options else {})
 
     def _send(self, messages: list[dict[str, Any]], breakpoints: tuple[int, ...], *, prewarm: bool) -> dict[str, Any]:
-        """Send; when the provider rejects the cache options, step down explicit -> implicit -> none and say so."""
+        """Send; when the provider rejects the cache options, step down explicit -> implicit -> none and say so.
+        Flex rejected -> Standard from now on; Flex still unavailable after the retries -> this request alone at
+        Standard. The returned data carries ``_tier``, the tier the request was sent at."""
+        tier = self.service_tier
         while True:
-            body, extra = self.body(messages, breakpoints, prewarm=prewarm)
+            body, extra = self.body(messages, breakpoints, prewarm=prewarm, tier=tier)
             try:
-                return self._create(body, extra)
+                data = self._create(body, extra)
+                data["_tier"] = tier
+                return data
+            except ServiceTierRejected as error:
+                tier = "standard"
+                if not prewarm:
+                    self.service_tier = "standard"
+                self.notes.append(f"The provider rejected Flex ({error}); "
+                                  + ("the prewarm was sent at Standard." if prewarm else "Standard is used from now on."))
+            except CallError as error:
+                if error.code != "unavailable" or tier != "flex":
+                    raise
+                tier = "standard"
+                self.notes.append(f"Flex stayed unavailable after retries ({error}); this request was sent at Standard.")
+                self.on_status("Flex unavailable, sending this request at Standard")
             except CacheOptionsRejected as error:
                 if prewarm:
                     raise CallError("bad_request", str(error)) from error  # never resend a prewarm as a paid call
@@ -156,7 +199,7 @@ class ResponsesClient:
         state = "complete" if status == "completed" else ("cut_short" if reason == "max_output_tokens" else "failed")
         return Reply(text=_output_text(data), status=state, usage=data.get("usage") or {}, id=data.get("id"),
                      latency=round(time.monotonic() - started, 2), providerStatus=status, reason=reason,
-                     cacheMode=self.cache_mode if self.cache_options else "none")
+                     cacheMode=self.cache_mode if self.cache_options else "none", serviceTier=_billed_tier(data))
 
     def prewarm(self, prefix: list[dict[str, Any]], breakpoints: tuple[int, ...] = ()) -> Reply | None:
         """Write the shared prefix to the cache without generating output. None when not supported."""
@@ -172,4 +215,4 @@ class ResponsesClient:
             raise
         return Reply(text=_output_text(data), status="complete", usage=data.get("usage") or {}, id=data.get("id"),
                      latency=round(time.monotonic() - started, 2), providerStatus=data.get("status"), reason=None,
-                     cacheMode=self.cache_mode)
+                     cacheMode=self.cache_mode, serviceTier=_billed_tier(data))

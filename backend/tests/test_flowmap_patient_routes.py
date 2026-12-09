@@ -273,3 +273,11 @@ def test_a_rule_created_at_runtime_is_confirmed_on_its_map_version(setup):
     assert r.status_code == 200
     assert db.trial_flowmaps.docs[0]["map"]["arrows"][0]["confirmed"] is True
     assert client.post("/api/trials/T1/flowmap/rules/nope/confirm", json={"version": 1}).status_code == 404
+
+
+def test_the_patient_list_shows_ended_once_participation_ended():
+    schedule = {"occurrences": [{"key": "v#1", "step": "v", "kind": "VISIT", "status": "overdue", "target": "2026-01-05"},
+                                {"key": "v#2", "step": "v", "kind": "VISIT", "status": "cancelled", "ended": True,
+                                 "target": "2026-03-05"}],
+                "participation": {"ended": "2026-02-01", "reason": "death", "entry": "end1"}}
+    assert routes.schedule_summary(schedule) == {"status": "ended", "next_visit": None}

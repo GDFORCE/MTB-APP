@@ -1,0 +1,11 @@
+pydantic>=2
+llama-cloud>=2.8
+openai>=1.40
+pyyaml
+rapidfuzz
+pypdf          # dev converter only
+pytest
+fastapi        # api.py (review UI)
+httpx          # tests for api.py
+uvicorn        # server.py
+python-multipart  # PDF upload

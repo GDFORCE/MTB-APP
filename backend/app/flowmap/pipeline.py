@@ -8,6 +8,13 @@ The stages, each in its own folder and each resumable (a stage reuses every save
    (`app.protocol_v3`, `--pages-only`).
 2. **conditions** (`<out>/step1/conditions`): every "if X happens, Y changes" requirement, with page quotes
    (`app.protocol_v3.conditions`).
+2b. **visits** (`<out>/step1/visits`): the schedule rule book (vi-2): every visit, event, branch, input, if-then rule
+   and link with page quotes, questions for a person, and every complete path, computed by the program
+   (`app.protocol_v3.visits`; `--no-visits` skips it). It finds the conditions itself and does not wait for stage 2,
+   which only the flow map (3) still reads. The flow map does not read the rule book.
+2c. **schedule** (`<out>/step1/schedule`): the protocol as code: one Python program written by the AI from the rule
+   book, checked against tests a separate request writes from the protocol pages alone, with a judge deciding who is
+   wrong when they disagree (`app.protocol_v3.schedule`; `--no-schedule` skips it).
 3. **flow map** (`<out>/step1/flowmap`): the map drawn from the conditions, checked, corrected, with traceability and
    the proof report (`app.flowmap.draw`).
 4. **review** (`<out>/review`): the checker's problems, the inputs the app must collect, the flowchart, and the
@@ -61,11 +68,88 @@ def _tail(text: str, n: int = 6) -> str:
     return "\n".join(line for line in text.strip().splitlines()[-n:])
 
 
+def _visits_stage(step1: Path, logs: Path, live: bool, clients: dict[str, Any],
+                  stage: Callable[..., dict[str, Any]], begin: Callable[[str], None]) -> None:
+    from ..protocol_v3.visits.__main__ import main as visits_main
+
+    begin("visits")
+    visit_dir = step1 / "visits"
+    # The rule book (vi-2, the stage's default) finds the conditions itself: it does not wait for the condition list,
+    # which only the older flow map below still reads. Without --live: rebuilt from saved replies, or only estimated.
+    mode = [] if live else (["--no-calls"] if _has_saved_calls(visit_dir) else ["--plan"])
+    try:
+        code, text = _call(visits_main, [str(step1), *mode], logs / "2b-visits.log", client=clients.get("visits"))
+    except Exception as error:  # noqa: BLE001 - recorded on the stage; the later stages still run
+        stage("visits", "failed", f"{type(error).__name__}: {error}")
+        return
+    found = _load(visit_dir / "visits.json")
+    if mode == ["--plan"]:
+        plan = _load(visit_dir / "plan.json") or {}
+        tables = _load(visit_dir / "reports" / "tables.json") or {}
+        stage("visits", "planned", f"no calls made; estimate {(plan.get('cost') or {}).get('total')} USD; "
+                                   f"{tables.get('note') or 'tables not read'}"
+                                   + (" (estimated before the condition list)" if plan.get("beforeConditionList") else "")
+                                   + ". Rerun with --live to build it.", exitCode=code)
+    elif code == 0 and found:
+        counts = found.get("counts") or {}
+        partial = (found.get("document") or {}).get("partial")
+        rules = (f"{counts.get('inputs')} inputs, {counts.get('rules')} rules, {counts.get('questions')} questions; "
+                 if "rules" in counts else "")
+        detail = (f"{counts.get('visits')} visits, {counts.get('links')} links, {rules}{counts.get('paths')} paths, "
+                  f"{counts.get('overlays')} overlays; {counts.get('blocking')} blocking and {counts.get('review')} "
+                  "review items open" + ("; THE PDF IS ONLY PART OF THE PROTOCOL" if partial else ""))
+        calls_ok = (found.get("run") or {}).get("callsComplete", True)
+        stage("visits", ("done" if live else "rebuilt") if calls_ok else "incomplete", detail, exitCode=code,
+              blocking=counts.get("blocking"), complete=(found.get("run") or {}).get("complete"))
+    else:
+        stage("visits", "failed", _tail(text), exitCode=code)
+
+
+def _schedule_stage(step1: Path, logs: Path, live: bool, clients: dict[str, Any],
+                    stage: Callable[..., dict[str, Any]], begin: Callable[[str], None]) -> None:
+    from ..protocol_v3.schedule.__main__ import main as schedule_main
+
+    begin("schedule")
+    folder = step1 / "schedule"
+    found = _load(step1 / "visits" / "visits.json")
+    if not found or not (found.get("run") or {}).get("callsComplete", True):
+        stage("schedule", "waiting", "needs a finished rule book first")
+        return
+    if found.get("visitInventoryVersion") != "2.0":
+        stage("schedule", "waiting", "needs the schedule rule book (step 2, vi-2); this is an older visit map")
+        return
+    mode = [] if live else (["--no-calls"] if _has_saved_calls(folder) else ["--plan"])
+    try:
+        code, text = _call(schedule_main, [str(step1), *mode], logs / "2c-schedule.log", client=clients.get("schedule"))
+    except Exception as error:  # noqa: BLE001 - recorded on the stage; the later stages still run
+        stage("schedule", "failed", f"{type(error).__name__}: {error}")
+        return
+    report = _load(folder / "report.json")
+    if mode == ["--plan"]:
+        plan = _load(folder / "plan.json") or {}
+        stage("schedule", "planned", f"no calls made; {(plan.get('totals') or {}).get('calls')} calls planned; estimate "
+                                     f"{(plan.get('cost') or {}).get('total')} USD. Rerun with --live to write it.",
+              exitCode=code)
+    elif code == 0 and report:
+        tests = report.get("tests") or {}
+        detail = (f"{tests.get('passed')} of {tests.get('of')} independent tests pass "
+                  f"({(tests.get('hidden') or {}).get('passed')} of {(tests.get('hidden') or {}).get('of')} hidden); "
+                  f"{len(report.get('questions') or [])} questions for a person"
+                  + ("" if report.get("readyForUse") else "; not ready for use"))
+        status = ("done" if live else "rebuilt") if report.get("callsComplete") else "incomplete"
+        stage("schedule", status, detail, exitCode=code, complete=report.get("complete"))
+    else:
+        stage("schedule", "failed", _tail(text), exitCode=code)
+
+
 def run_pipeline(source: Path, out: Path, *, live: bool = False, no_llamaparse: bool = False,
                  llamaparse_json: Path | None = None, participants: Path | None = None,
                  instructions: str | None = None, clients: dict[str, Any] | None = None,
                  log: Callable[[str], None] = print,
-                 on_stage: Callable[[str, str, str], None] | None = None) -> dict[str, Any]:
+                 on_stage: Callable[[str, str, str], None] | None = None, visits: bool = True,
+                 schedule: bool = True, conditions: bool = True, flowmap: bool = True) -> dict[str, Any]:
+    """``conditions`` and ``flowmap`` switch off the older condition list and flow map: the protocol-as-code engine
+    (Add Trial with ADD_TRIAL_ENGINE=program) needs only pages, the rule book and the schedule program."""
     from ..protocol_v3.__main__ import main as pages_main
     from ..protocol_v3.conditions.__main__ import main as conditions_main
     from .draw.__main__ import main as draw_main
@@ -110,14 +194,17 @@ def run_pipeline(source: Path, out: Path, *, live: bool = False, no_llamaparse: 
             return _report(out, started, stages, live)
         stage("pages", "done", f"{step1 / 'pages.json'} and {step1 / 'protocol.md'}")
 
-    # 2. conditions
-    begin("conditions")
+    # 2. conditions (read by the flow map only)
     cond_dir = step1 / "conditions"
     inventory = _load(cond_dir / "inventory.json")
-    if inventory and (inventory.get("run") or {}).get("complete") is not False:
+    if not conditions:
+        pass
+    elif inventory and (inventory.get("run") or {}).get("complete") is not False:
+        begin("conditions")
         stage("conditions", "reused", f"{len(inventory.get('conditions') or {})} conditions in "
                                       f"{cond_dir / 'inventory.json'}")
     else:
+        begin("conditions")
         mode = [] if live else (["--no-calls"] if _has_saved_calls(cond_dir) else ["--plan"])
         # Resume with the instructions the saved replies were made with: a reply is reused only for the same request,
         # so a different version would quietly start the list again (and, with --live, pay for it again).
@@ -135,9 +222,19 @@ def run_pipeline(source: Path, out: Path, *, live: bool = False, no_llamaparse: 
         else:
             stage("conditions", "incomplete", _tail(text), exitCode=code)
 
+    # 2b. visits and paths (step 2, after the condition list). The flow map does not read it yet, so a failure here
+    # is reported and the later stages still run.
+    if visits:
+        _visits_stage(step1, logs, live, clients, stage, begin)
+    # 2c. the schedule program from the visit map (the new step 3; the flow map below still runs beside it).
+    if visits and schedule:
+        _schedule_stage(step1, logs, live, clients, stage, begin)
+
     # 3. flow map
-    begin("flowmap")
     map_dir = step1 / "flowmap"
+    if not flowmap:
+        return _report(out, started, stages, live)
+    begin("flowmap")
     if not inventory or (inventory.get("run") or {}).get("complete") is False:
         stage("flowmap", "waiting", "needs a finished condition list first")
     else:
@@ -178,7 +275,8 @@ def run_pipeline(source: Path, out: Path, *, live: bool = False, no_llamaparse: 
 def _report(out: Path, started: str, stages: list[dict[str, Any]], live: bool) -> dict[str, Any]:
     step1 = out / "step1"
     estimates = {name: ((_load(step1 / folder / "plan.json") or {}).get("cost") or {}).get("total")
-                 for name, folder in (("conditions", "conditions"), ("flowmap", "flowmap"))}
+                 for name, folder in (("conditions", "conditions"), ("visits", "visits"), ("schedule", "schedule"),
+                                      ("flowmap", "flowmap"))}
     proof = _load(step1 / "flowmap" / "reports" / "proof.json")
     review = next((s for s in stages if s["stage"] == "review"), None)
     ready = bool(review and review["status"] == "ready")
@@ -190,7 +288,8 @@ def _report(out: Path, started: str, stages: list[dict[str, Any]], live: bool) -
              "", "| Stage | Status | Detail |", "|---|---|---|"]
     for s in stages:
         lines.append(f"| {s['stage']} | {s['status']} | {str(s['detail']).replace(chr(10), ' ').replace('|', '/')} |")
-    lines += ["", f"Estimates (USD): condition list {estimates['conditions']}, flow map {estimates['flowmap']}."]
+    lines += ["", f"Estimates (USD): condition list {estimates['conditions']}, visits and paths {estimates['visits']}, "
+                  f"schedule program {estimates['schedule']}, flow map {estimates['flowmap']}."]
     if proof:
         lines.append(f"Proof: {json.dumps(proof)}")
     lines.append("")
@@ -210,10 +309,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--participants", type=Path, help="test participants with hand-checked expected dates")
     parser.add_argument("--instructions", help="condition-list instructions version (default: the version an "
                                                "unfinished list in --out was made with, else the stage's default)")
+    parser.add_argument("--no-visits", action="store_true", help="skip the visits-and-paths stage (step 2b)")
+    parser.add_argument("--no-schedule", action="store_true", help="skip the schedule-program stage (step 2c)")
     args = parser.parse_args(argv)
     result = run_pipeline(args.source, args.out, live=args.live, no_llamaparse=args.no_llamaparse,
                           llamaparse_json=args.llamaparse_json, participants=args.participants,
-                          instructions=args.instructions)
+                          instructions=args.instructions, visits=not args.no_visits, schedule=not args.no_schedule)
     print(f"Wrote {Path(result['out']) / 'pipeline-report.md'}")
     return 0 if result["readyForReview"] else 1
 

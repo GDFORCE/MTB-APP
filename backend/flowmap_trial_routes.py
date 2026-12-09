@@ -46,7 +46,7 @@ MAX_BYTES = 25 * 1024 * 1024
 EDIT_ROLES = ("sponsor", "cro", "pi")
 READ_ROLES = ("sponsor", "cro", "pi", "crc")
 STAGES = (("pages", "Reading every page"), ("conditions", "Listing every condition"),
-          ("flowmap", "Drawing the flow map"), ("review", "Checking the map"))
+          ("visits", "Mapping every visit and path"), ("flowmap", "Drawing the flow map"), ("review", "Checking the map"))
 FINISHED = {"done", "reused", "rebuilt", "ready", "blocked"}
 SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -205,8 +205,9 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         if no_llamaparse:
             job["warnings"].append("Read with the PDF's own text only: LlamaParse is not set up (LLAMA_CLOUD_API_KEY), "
                                    "so tables and pictures are read from the PDF text alone.")
+        # The schedule program (step 2c) is not run here yet: the app does not read it, so it would be paid for nothing.
         result = pipeline(folder / "source.pdf", folder, live=True, no_llamaparse=no_llamaparse,
-                          log=lambda message: None, on_stage=on_stage)
+                          log=lambda message: None, on_stage=on_stage, schedule=False)
         map_path = folder / "step1" / "flowmap" / "map.json"
         review = next((s for s in result.get("stages", []) if s["stage"] == "review"), None)
         if review and map_path.is_file():
@@ -322,6 +323,10 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         await trial_for(user, trial_id)
         if await db.trial_kit_models.find_one({"trial_id": trial_id}, {"_id": 0, "trial_id": 1}):
             raise HTTPException(409, "This trial already has a kit schedule; a trial uses one or the other")
+        if await db.trial_programs.find_one({"trial_id": trial_id}, {"_id": 0, "trial_id": 1}):
+            raise HTTPException(409, "This trial already has a schedule program; a trial uses one schedule only")
+        if await db.trial_briefs.find_one({"trial_id": trial_id}, {"_id": 0, "trial_id": 1}):
+            raise HTTPException(409, "This trial already has a protocol brief; a trial uses one schedule only")
         folder = _own_folder(body.fileSha256, user)
         map_path = folder / "step1" / "flowmap" / "map.json"
         if not map_path.is_file():

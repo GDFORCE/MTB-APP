@@ -1,0 +1,1591 @@
+{
+  "relations": [
+    {
+      "frm": "V1",
+      "to": "V3",
+      "rule": "baseline_date in [screening_date + 1, screening_date + 28]; later only via E4",
+      "src": {
+        "pages": [
+          51
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "frm": "V2",
+      "to": "V3",
+      "rule": "the 7 days immediately before V3",
+      "src": {
+        "pages": [
+          52
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "frm": "V3",
+      "to": "V4..V12",
+      "rule": "target = baseline_date + 7*week; window as listed",
+      "src": {
+        "pages": [
+          49
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "frm": "dose_n",
+      "to": "injection_site_monitoring",
+      "rule": "same visit, after dose",
+      "src": {
+        "pages": [
+          42
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "frm": "V7",
+      "to": "TP1",
+      "rule": "pre-dose assessments -> TP1; rerandomization before dose 4",
+      "src": {
+        "pages": [
+          50,
+          54
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "frm": "V9",
+      "to": "V12",
+      "rule": "V12 is 20 weeks after last dose (consistent with day 281)",
+      "src": {
+        "pages": [
+          32
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "frm": "last_dose_date",
+      "to": "ET",
+      "rule": "ET = last_dose_date + 28 days (+/-7)",
+      "src": {
+        "pages": [
+          56
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "frm": "E3",
+      "to": "E1",
+      "rule": "pregnancy is handled as treatment discontinuation",
+      "src": {
+        "pages": [
+          40
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    }
+  ],
+  "decisions": [
+    {
+      "id": "D1",
+      "what": "eligible_at_baseline",
+      "at": "V3",
+      "values": [
+        "true",
+        "false"
+      ],
+      "changes_dates": true,
+      "effect": "false: screen failure; optional single rescreen with new ID -> restart at V1 (E4)",
+      "src": {
+        "pages": [
+          38,
+          43
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "D2",
+      "what": "rerand_assignment",
+      "at": "V7",
+      "values": [
+        "continue_same",
+        "switch_to_BP11"
+      ],
+      "changes_dates": false,
+      "effect": "drug only, no date effect",
+      "src": {
+        "pages": [
+          32,
+          43
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": "E1",
+      "name": "treatment_discontinuation (stays in study)",
+      "trigger": "study drug stopped early",
+      "inputs": [
+        "discontinuation_date",
+        "last_dose_date"
+      ],
+      "effects": [
+        {
+          "case": "dosing",
+          "effect": "no further doses"
+        },
+        {
+          "case": "before_rerandomization",
+          "effect": "efficacy through V7; safety + immunogenicity through V12"
+        },
+        {
+          "case": "after_rerandomization",
+          "effect": "efficacy, safety, immunogenicity through V12"
+        },
+        {
+          "case": "visit_dates",
+          "effect": "unchanged (assumption C1, C2)"
+        }
+      ],
+      "changes_dates": false,
+      "note": "C1, C2",
+      "src": {
+        "pages": [
+          32,
+          38,
+          39
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "E2",
+      "name": "early_termination (leaves study)",
+      "trigger": "withdrawal from study",
+      "inputs": [
+        "withdrawal_date",
+        "last_dose_date"
+      ],
+      "effects": [
+        {
+          "case": "default",
+          "effect": "ET/EOS = last_dose_date + 28d, +/-7; cancel later visits; cannot re-enter"
+        }
+      ],
+      "changes_dates": true,
+      "note": "C3",
+      "src": {
+        "pages": [
+          39,
+          40,
+          56
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "E3",
+      "name": "pregnancy",
+      "trigger": "pregnancy confirmed",
+      "inputs": [
+        "pregnancy_date"
+      ],
+      "effects": [
+        {
+          "case": "default",
+          "effect": "stop treatment immediately -> E1; followed to term outside schedule"
+        }
+      ],
+      "changes_dates": false,
+      "note": null,
+      "src": {
+        "pages": [
+          40
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "E4",
+      "name": "screening_extension_or_rescreen",
+      "trigger": "e-diary repeat / lab retest / screen failure",
+      "inputs": [
+        "screening_extended"
+      ],
+      "effects": [
+        {
+          "case": "ediary_repeat",
+          "effect": "once; screening may exceed 4 weeks"
+        },
+        {
+          "case": "lab_retest",
+          "effect": "once; must NOT extend screening beyond 4 weeks"
+        },
+        {
+          "case": "rescreen",
+          "effect": "once; new ICF + new patient ID; restart at V1"
+        }
+      ],
+      "changes_dates": true,
+      "note": null,
+      "src": {
+        "pages": [
+          38,
+          43,
+          50,
+          51
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "E5",
+      "name": "unscheduled_visit",
+      "trigger": "investigator discretion",
+      "inputs": [],
+      "effects": [
+        {
+          "case": "default",
+          "effect": "extra visit; no effect on planned dates"
+        }
+      ],
+      "changes_dates": false,
+      "note": null,
+      "src": {
+        "pages": [
+          51
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "screening_date",
+      "type": "date",
+      "stage": "initial",
+      "choices": null,
+      "triggers": [],
+      "note": null
+    },
+    {
+      "id": "baseline_date",
+      "type": "date",
+      "stage": "initial",
+      "choices": null,
+      "triggers": [],
+      "note": "planned or actual"
+    },
+    {
+      "id": "eligible_at_baseline",
+      "type": "bool",
+      "stage": "V3",
+      "choices": null,
+      "triggers": [
+        "D1"
+      ],
+      "note": null
+    },
+    {
+      "id": "rerand_assignment",
+      "type": "choice",
+      "stage": "V7",
+      "choices": [
+        "continue_same",
+        "switch_to_BP11"
+      ],
+      "triggers": [
+        "D2"
+      ],
+      "note": "no date effect"
+    },
+    {
+      "id": "discontinuation_date",
+      "type": "date",
+      "stage": "any",
+      "choices": null,
+      "triggers": [
+        "E1"
+      ],
+      "note": null
+    },
+    {
+      "id": "withdrawal_date",
+      "type": "date",
+      "stage": "any",
+      "choices": null,
+      "triggers": [
+        "E2"
+      ],
+      "note": null
+    },
+    {
+      "id": "last_dose_date",
+      "type": "date",
+      "stage": "any",
+      "choices": null,
+      "triggers": [
+        "E1",
+        "E2"
+      ],
+      "note": null
+    },
+    {
+      "id": "pregnancy_date",
+      "type": "date",
+      "stage": "any",
+      "choices": null,
+      "triggers": [
+        "E3"
+      ],
+      "note": null
+    },
+    {
+      "id": "screening_extended",
+      "type": "bool",
+      "stage": "SCR",
+      "choices": null,
+      "triggers": [
+        "E4"
+      ],
+      "note": null
+    },
+    {
+      "id": "actual_visit_dates",
+      "type": "map",
+      "stage": "ongoing",
+      "choices": null,
+      "triggers": [],
+      "note": "visit_id -> date"
+    }
+  ],
+  "conflicts": [
+    {
+      "id": "C1",
+      "issue": "EOS timing after treatment discontinuation",
+      "side_a": {
+        "text": "EOS ... 4 weeks after the last study drug administration in case of early termination",
+        "src": {
+          "pages": [
+            56
+          ],
+          "blocks": [],
+          "rules": []
+        }
+      },
+      "side_b": {
+        "text": "followed up for safety and immunogenicity to the EOS visit",
+        "src": {
+          "pages": [
+            38
+          ],
+          "blocks": [],
+          "rules": []
+        }
+      },
+      "assumption": "E1 keeps V12 at day 281; E2 uses last_dose + 28d",
+      "needs_human": true,
+      "question": "When is the EOS visit for a patient who stops study treatment?",
+      "options": [
+        "Stays in study: EOS at Week 40 (Day 281); leaves study: EOS = last dose + 28 days",
+        "Always EOS = last dose + 28 days",
+        "Always EOS at Week 40 (Day 281)"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C2",
+      "issue": "E1 defines follow-up by assessment type, not visits",
+      "side_a": null,
+      "side_b": null,
+      "assumption": "keep remaining visits; drop dosing; drop efficacy after V7 if stopped before rerandomization",
+      "needs_human": true,
+      "question": "Which visits does a patient keep after stopping treatment but staying in the study?",
+      "options": [
+        "All remaining visits on their planned dates, without dosing (efficacy dropped after V7 if stopped before Week 12)",
+        "Only safety visits V10, V11, V12"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C3",
+      "issue": "ET target already in the past",
+      "side_a": null,
+      "side_b": null,
+      "assumption": "ET as soon as possible after withdrawal_date",
+      "needs_human": true,
+      "question": "If 'last dose + 4 weeks' is already in the past when a patient withdraws, when is the ET visit?",
+      "options": [
+        "As soon as possible after the withdrawal date",
+        "No ET visit"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C4",
+      "issue": "V2 'Day -7 to Day 0' but no Day 0",
+      "side_a": null,
+      "side_b": null,
+      "assumption": "7 days immediately before V3",
+      "needs_human": false,
+      "question": "What are the dates of the Week -1 e-diary run-in?",
+      "options": [
+        "The 7 days immediately before Baseline"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C5",
+      "issue": "targets from actual baseline vs previous visit",
+      "side_a": null,
+      "side_b": null,
+      "assumption": "from actual baseline",
+      "needs_human": true,
+      "question": "Are later visit dates calculated from the actual Baseline date or from the previous visit's actual date?",
+      "options": [
+        "From the actual Baseline date",
+        "From the previous visit's actual date"
+      ],
+      "answer": null,
+      "resolved_by": null
+    }
+  ],
+  "not_scheduling": [],
+  "protocol": {
+    "id": "BP11-301",
+    "title": "Phase 3 randomized double-blind BP11 vs Xolair in CSU",
+    "version": "2.1 Final, 14-Nov-2024",
+    "sponsor": "CuraTeQ Biologics",
+    "design": "randomized, double-blind, parallel-group, active-controlled, equivalence",
+    "max_duration_weeks": 44.0
+  },
+  "time_convention": {
+    "anchor_visit": "V3",
+    "day_zero_exists": false,
+    "week_to_day": "day = 7*week + 1",
+    "target_date": "baseline_date + (day - 1)",
+    "targets_from": "actual_anchor (assumption, C5)",
+    "src": {
+      "pages": [
+        49,
+        42,
+        51
+      ],
+      "blocks": [],
+      "rules": []
+    }
+  },
+  "schedules": [
+    {
+      "id": "main",
+      "name": "Table 3 Schedule of Assessments",
+      "table_ids": [
+        "p49_b2"
+      ],
+      "who": "all enrolled patients (arms share one schedule)",
+      "selected_by": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    }
+  ],
+  "periods": [
+    {
+      "id": "SCR",
+      "name": "Screening",
+      "from_visit": "V1",
+      "to_visit": "V2",
+      "max_weeks": 4.0,
+      "extendable_by": "E4",
+      "src": {
+        "pages": [
+          31
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "TP1",
+      "name": "Treatment Period 1",
+      "from_visit": "V3",
+      "to_visit": "V7 pre-dose",
+      "max_weeks": null,
+      "extendable_by": null,
+      "src": {
+        "pages": [
+          31
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "TP2",
+      "name": "Treatment Period 2",
+      "from_visit": "V7 dosing",
+      "to_visit": "V12",
+      "max_weeks": null,
+      "extendable_by": null,
+      "src": {
+        "pages": [
+          32
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    }
+  ],
+  "arms": [
+    {
+      "id": "randomization",
+      "at_visit": "V3",
+      "ratio": "2:2:1:1",
+      "arms": [
+        "BP11_300",
+        "XOL_300",
+        "BP11_150",
+        "XOL_150"
+      ],
+      "rule": null,
+      "changes_dates": false,
+      "src": {
+        "pages": [
+          31,
+          43
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "rerandomization",
+      "at_visit": "V7",
+      "ratio": "1:1 (Xolair arms)",
+      "arms": [
+        "continue_same",
+        "switch_to_BP11"
+      ],
+      "rule": "XOL_x -> 1:1 {XOL_x, BP11_x}; BP11_x -> BP11_x (sham for blinding); before dose 4",
+      "changes_dates": false,
+      "src": {
+        "pages": [
+          32,
+          43
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    }
+  ],
+  "dosing": {
+    "route": "SC",
+    "every": "4w",
+    "total_doses": 6,
+    "at_visits": [
+      "V3",
+      "V5",
+      "V6",
+      "V7",
+      "V8",
+      "V9"
+    ],
+    "rules": [
+      "all assessments before dose except injection-site/hypersensitivity",
+      "PK/PD sample within 2 h before dose",
+      "observe >= 60 min after dose",
+      "no dose modifications"
+    ],
+    "src": {
+      "pages": [
+        42,
+        44,
+        50,
+        51
+      ],
+      "blocks": [],
+      "rules": []
+    }
+  },
+  "visits": [
+    {
+      "id": "V1",
+      "name": "Screening",
+      "schedule": "main",
+      "period": "SCR",
+      "week": "<=-4",
+      "day": null,
+      "day_from": -28,
+      "day_to": -1,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          51
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V2",
+      "name": "Week -1",
+      "schedule": "main",
+      "period": "SCR",
+      "week": "-1",
+      "day": null,
+      "day_from": -7,
+      "day_to": -1,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "V3",
+      "mode": "e-diary run-in",
+      "dose": null,
+      "last_dose": false,
+      "note": "C4",
+      "src": {
+        "pages": [
+          49,
+          50,
+          52
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V3",
+      "name": "Baseline",
+      "schedule": "main",
+      "period": "TP1",
+      "week": "0",
+      "day": 1,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "baseline_date",
+      "mode": "onsite",
+      "dose": 1,
+      "last_dose": false,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          52
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V4",
+      "name": "Week 2",
+      "schedule": "main",
+      "period": "TP1",
+      "week": "2",
+      "day": 15,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 3,
+      "window_after": 3,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          53
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V5",
+      "name": "Week 4",
+      "schedule": "main",
+      "period": "TP1",
+      "week": "4",
+      "day": 29,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 3,
+      "window_after": 3,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": 2,
+      "last_dose": false,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          53
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V6",
+      "name": "Week 8",
+      "schedule": "main",
+      "period": "TP1",
+      "week": "8",
+      "day": 57,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 3,
+      "window_after": 3,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": 3,
+      "last_dose": false,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          53
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V7",
+      "name": "Week 12",
+      "schedule": "main",
+      "period": "TP1/TP2",
+      "week": "12",
+      "day": 85,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 3,
+      "window_after": 3,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": 4,
+      "last_dose": false,
+      "note": "pre-dose assessments attributed to TP1; rerandomization before dosing",
+      "src": {
+        "pages": [
+          49,
+          54
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V8",
+      "name": "Week 16",
+      "schedule": "main",
+      "period": "TP2",
+      "week": "16",
+      "day": 113,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 5,
+      "window_after": 5,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": 5,
+      "last_dose": false,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          55
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V9",
+      "name": "Week 20",
+      "schedule": "main",
+      "period": "TP2",
+      "week": "20",
+      "day": 141,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 5,
+      "window_after": 5,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": 6,
+      "last_dose": true,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          55
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V10",
+      "name": "Week 24",
+      "schedule": "main",
+      "period": "TP2",
+      "week": "24",
+      "day": 169,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 5,
+      "window_after": 5,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          55
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V11",
+      "name": "Week 32",
+      "schedule": "main",
+      "period": "TP2",
+      "week": "32",
+      "day": 225,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 7,
+      "window_after": 7,
+      "anchor": "V3",
+      "mode": "telephone",
+      "dose": null,
+      "last_dose": false,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          56
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "id": "V12",
+      "name": "EOS",
+      "schedule": "main",
+      "period": "TP2",
+      "week": "40",
+      "day": 281,
+      "day_from": null,
+      "day_to": null,
+      "window_before": 7,
+      "window_after": 7,
+      "anchor": "V3",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "= 20 weeks after last dose",
+      "src": {
+        "pages": [
+          49,
+          56
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    }
+  ],
+  "activities": [
+    {
+      "schedule": "main",
+      "activity": "informed_consent",
+      "variant": null,
+      "visits": [
+        "V1"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "inclusion_exclusion",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V3"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "demographics",
+      "variant": null,
+      "visits": [
+        "V1"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "medical_history",
+      "variant": null,
+      "visits": [
+        "V1"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "height",
+      "variant": null,
+      "visits": [
+        "V1"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "body_weight",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V3",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "physical_exam",
+      "variant": "full",
+      "visits": [
+        "V1"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "physical_exam",
+      "variant": "abbreviated",
+      "visits": [
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10",
+        "V12"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "vital_signs",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10",
+        "V12"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "ecg_12_lead",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V3",
+        "V7",
+        "V10",
+        "V12"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "viral_serology",
+      "variant": null,
+      "visits": [
+        "V1"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "hematology",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V3",
+        "V5",
+        "V7",
+        "V10"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "serum_chemistry",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V3",
+        "V5",
+        "V7",
+        "V10"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "urinalysis",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V3",
+        "V5",
+        "V7",
+        "V10"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "coagulation",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V7",
+        "V10"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "stool_ova_parasite",
+      "variant": null,
+      "visits": [
+        "V1"
+      ],
+      "condition": "eosinophils > 2xULN AND parasitic risk factor",
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "pregnancy_test",
+      "variant": "serum",
+      "visits": [
+        "V1"
+      ],
+      "condition": "female of childbearing potential",
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "pregnancy_test",
+      "variant": "urine",
+      "visits": [
+        "V3",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10"
+      ],
+      "condition": "female of childbearing potential",
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "covid_19_test",
+      "variant": null,
+      "visits": [
+        "V1"
+      ],
+      "condition": "if locally required or investigator discretion",
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "randomization",
+      "variant": null,
+      "visits": [
+        "V3"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "rerandomization",
+      "variant": null,
+      "visits": [
+        "V7"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "study_treatment",
+      "variant": null,
+      "visits": [
+        "V3",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "injection_site_monitoring",
+      "variant": null,
+      "visits": [
+        "V3",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9"
+      ],
+      "condition": null,
+      "note": "after dose, >= 60 min",
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "e_diary",
+      "variant": null,
+      "visits": [
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10"
+      ],
+      "condition": null,
+      "note": "twice daily at home; reviewed at visits",
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "dlqi",
+      "variant": null,
+      "visits": [
+        "V3",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "pk_pd_sampling",
+      "variant": null,
+      "visits": [
+        "V3",
+        "V5",
+        "V7",
+        "V9",
+        "V10",
+        "V12"
+      ],
+      "condition": null,
+      "note": "pre-dose, within 2 h",
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "immunogenicity",
+      "variant": null,
+      "visits": [
+        "V3",
+        "V5",
+        "V7",
+        "V9",
+        "V10",
+        "V12"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "ae_sae",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10",
+        "V11",
+        "V12"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "concomitant_meds",
+      "variant": null,
+      "visits": [
+        "V1",
+        "V2",
+        "V3",
+        "V4",
+        "V5",
+        "V6",
+        "V7",
+        "V8",
+        "V9",
+        "V10",
+        "V11",
+        "V12"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    },
+    {
+      "schedule": "main",
+      "activity": "telephone_contact",
+      "variant": null,
+      "visits": [
+        "V11"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          49,
+          50
+        ],
+        "blocks": [],
+        "rules": []
+      }
+    }
+  ]
+}

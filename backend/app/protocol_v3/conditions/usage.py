@@ -7,15 +7,53 @@ from __future__ import annotations
 
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 PRICES_PATH = Path(__file__).with_name("prices.json")
+TIER_ENV = "PROTOCOL_V3_SERVICE_TIER"
 
 
 @lru_cache(maxsize=1)
 def prices() -> dict[str, Any]:
     return json.loads(PRICES_PATH.read_text(encoding="utf-8"))
+
+
+def service_tier(env: Mapping[str, str] | None = None) -> str:
+    """The tier model calls ask for: "flex" (default: half price, same model and answers, slower) or "standard"
+    (``PROTOCOL_V3_SERVICE_TIER=standard``, also "default"/"auto"/"off")."""
+    value = ((os.environ if env is None else env).get(TIER_ENV) or "flex").strip().lower()
+    return "flex" if value == "flex" else "standard"
+
+
+def tier_of(reply: Mapping[str, Any] | None) -> str:
+    """The tier a reply was billed at, from what the provider reported. Replies saved before Flex existed carry no
+    tier and were billed at Standard."""
+    return "flex" if (reply or {}).get("serviceTier") == "flex" else "standard"
+
+
+def rates(model: str, *, long: bool = False, tier: str = "standard",
+          table: dict[str, Any] | None = None) -> dict[str, float] | None:
+    """Per-1M-token rates for a model, context size and tier, or None when the price table does not have them."""
+    by_model = ((table or prices()).get("models") or {}).get(model)
+    if not by_model:
+        return None
+    if tier == "flex":
+        by_model = by_model.get("flex")
+        if not by_model:
+            return None
+    return by_model.get("long" if long else "standard")
+
+
+def plan_rates(model: str, *, long: bool = False) -> tuple[str, dict[str, float] | None]:
+    """(tier, rates) for a cost estimate: the tier calls will ask for, or Standard (an upper bound) when the price
+    table has no Flex prices for the model."""
+    tier = service_tier()
+    found = rates(model, long=long, tier=tier)
+    if found is None and tier == "flex":
+        return "standard", rates(model, long=long)
+    return tier, found
 
 
 def normalize(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -38,23 +76,27 @@ def normalize(raw: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def cost(model: str, counts: dict[str, Any], cache_ttl: str, table: dict[str, Any] | None = None) -> dict[str, Any] | None:
-    """USD cost of one call, or None when the model is not in the price table or a count is missing."""
+def cost(model: str, counts: dict[str, Any], cache_ttl: str, table: dict[str, Any] | None = None,
+         tier: str = "standard") -> dict[str, Any] | None:
+    """USD cost of one call at the tier it was billed at, or None when the model (or that tier) is not in the price
+    table or a count is missing."""
     table = table or prices()
-    rates_by_tier = (table.get("models") or {}).get(model)
-    if not rates_by_tier or not isinstance(counts.get("input"), int) or not isinstance(counts.get("output"), int):
+    by_model = (table.get("models") or {}).get(model)
+    if not by_model or not isinstance(counts.get("input"), int) or not isinstance(counts.get("output"), int):
         return None
-    long_tier = counts["input"] > rates_by_tier["long_context_above"]
-    rates = rates_by_tier["long" if long_tier else "standard"]
-    write_rate = rates["cache_write_12h" if cache_ttl == "12h" else "cache_write_30m"]
+    long_tier = counts["input"] > by_model["long_context_above"]
+    r = rates(model, long=long_tier, tier=tier, table=table)
+    if not r:
+        return None
+    write_rate = r["cache_write_12h" if cache_ttl == "12h" else "cache_write_30m"]
     parts = {
-        "uncached": (counts["uncached"] or 0) * rates["input"] / 1e6,
-        "cached": (counts["cached"] or 0) * rates["cached_input"] / 1e6,
+        "uncached": (counts["uncached"] or 0) * r["input"] / 1e6,
+        "cached": (counts["cached"] or 0) * r["cached_input"] / 1e6,
         "cacheWrite": (counts["cacheWrite"] or 0) * write_rate / 1e6,
-        "output": counts["output"] * rates["output"] / 1e6,  # reasoning tokens are part of output
+        "output": counts["output"] * r["output"] / 1e6,  # reasoning tokens are part of output
     }
     parts = {k: round(v, 6) for k, v in parts.items()}
-    return {**parts, "total": round(sum(parts.values()), 6), "longContext": long_tier}
+    return {**parts, "total": round(sum(parts.values()), 6), "longContext": long_tier, "tier": tier}
 
 
 def summarize(records: list[dict[str, Any]], hit_rate_floor: float) -> dict[str, Any]:
@@ -87,6 +129,8 @@ def summarize(records: list[dict[str, Any]], hit_rate_floor: float) -> dict[str,
             "output": round(sum(c["output"] for c in known), 6),
             "callsWithUnknownCost": len(costs) - len(known),
         },
+        "callsByTier": {t: sum(1 for c in known if c.get("tier", "standard") == t)
+                        for t in sorted({c.get("tier", "standard") for c in known})},
         "cacheWrites": sum(1 for r in made if (r["usage"].get("cacheWrite") or 0) > 0),
         "cacheHitRate": hit_rate,
         "cacheHitRateBelowFloor": hit_rate is not None and hit_rate < hit_rate_floor,

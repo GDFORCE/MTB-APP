@@ -22,9 +22,14 @@ from typing import Any
 
 from ..keywords import KEYWORDS
 from ..library import load_library
+from ..shapes import SHAPES_TEXT
 
-VERSION = "fm-3"  # fm-2: repeat.until on CYCLE lanes, COMPARE "which"; fm-3: steps name their schedule-table columns
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "cycles_toxicity.map.json"
+VERSION = "fm-5"  # fm-2: repeat.until on CYCLE lanes, COMPARE "which"; fm-3: steps name their schedule-table columns;
+# fm-4: every case is its own path (rule 8), steps take appliesTo, BRANCH forks, one target per arrow, linked conditions;
+# fm-5: ITEM SHAPES (the fields the program reads, app roles, conditions as objects) and a second example map with
+# the patterns the first real drawing got wrong (NCT02365467, 30 November 2026: 569 problems, mostly invented fields)
+EXAMPLES = [Path(__file__).resolve().parents[1] / "examples" / name
+            for name in ("cycles_toxicity.map.json", "patterns.map.json")]
 
 COMMON = """You draw one clinical-trial protocol as a FLOW MAP: lanes, steps (boxes), arrows and conditions, built ONLY
 from the keywords listed in the KEYWORD REFERENCE. A deterministic program follows the map for each participant and
@@ -68,9 +73,42 @@ THE RULES
    give either "implements" (requirement id -> the map items that carry it, as "steps.<id>", "arrows.<id>",
    "lanes.<id>", "inputs.<id>", "asks.<id>", "formulas.<id>", "codeTools.<id>", "conventions.<name>") or a
    "disposition":
-   - {"as": "not_scheduling", "why"} for a requirement that changes no participant's schedule or tasks;
+   - {"as": "not_scheduling", "why"} for a requirement that gives no participant a dated visit, procedure, contact or
+     task (see NOT DRAWN below);
    - {"as": "same_as", "id"} for a duplicate;
    - {"as": "unclear", "question": "Q<n>"} only for a real doubt.
+   A requirement is implemented only by items that really carry it: an item whose change you send but may not make
+   (it belongs to another task) does not count. When a condition has a trigger, say how it is drawn:
+   {"items": [...], "case": "inputs.<id>" | "asks.<id>"} (the input or ask that records the case, read by those
+   items), or {"items": [...], "case": "schedule"} only when the trigger is a fixed point of every participant's
+   schedule ("Month 23 visit", "at baseline"). "Pregnancy", "withdrawal", "AST > 3 × ULN", "MRI sub-study" are cases,
+   never "schedule"; the reviewer sees every "schedule" rule in a list.
+8. Every case is its own path. A condition is WHEN <trigger> THEN <actions>; its branches (C###.B##, with their
+   actions) and exceptions (C###.X##) apply only in some cases. Draw each such case so the follower can tell it apart:
+   - the case is recorded by an INPUT (an event, a finding, a value) or an ASK (a judgment or a choice);
+   - its effect is an arrow from that input or ask, with the case's "condition" (ADD a step, STOP, PAUSE,
+     SUBSTITUTE, SWITCH to another lane, MOVE, CHANGE-INTERVAL, SET-ANCHOR, RE-ENTER, DOSE-STEP), or a lane or step
+     with "appliesTo" (who or when it applies: "only for women of childbearing potential", "if the centre does the
+     optional tests"), or a step started by each recorded event;
+   - one trigger with several outcomes is a BRANCH arrow: {"kind": "BRANCH", "id", "from", "branches": [{"id",
+     "condition", "then": {"kind": "ADD"|"STOP"|..., "to": ...}}], "otherwise": {...}} (one case per branch); in
+     "implements" a case is "arrows.<branch id>__<case id>" (or "__otherwise");
+   - never point a case at a visit every participant gets: that loses the case;
+   - two branches that point at the same items are one path: draw each, or dispose of one as same_as the other when
+     the protocol schedules both the same way; a case that changes nothing in the schedule is not_scheduling (why).
+   The end of participation is built in: every map has the input "participation_ended" (its date, a "reason":
+   death, consent_withdrawn, lost_to_follow_up, investigator_decision, sponsor_or_study_stopped, screen_failure or
+   other, and "details"). From its date the follower cancels everything not yet recorded. Never draw your own input
+   for it. Draw only what the protocol says happens because of it (an early-termination visit, vital status from
+   registries) as arrows from it with a condition on "reason", or steps started by each entry of it; those are kept.
+   Stopping study treatment while follow-up continues is NOT the end of participation: draw it as its own event.
+   An arrow changes exactly one step {"step": id} or one lane {"lane": id}; for several, stop their lane or draw one
+   arrow each. A step's or lane's condition goes in "appliesTo" ("condition" is for arrows and CHECK steps only;
+   "when" only filters a step started by each recorded event).
+9. Write every item in the ITEM SHAPES below, as in the EXAMPLE MAPS. THE MAP SO FAR in a task is a summary that
+   leaves fields out; copy shapes from ITEM SHAPES and the examples, never from the summary.
+
+""" + SHAPES_TEXT + """
 
 FORMULA LANGUAGE (JSON, evaluated with a step budget)
 literals: numbers, true, false, null, {"str": "x"}, {"date": "YYYY-MM-DD"}
@@ -124,11 +162,11 @@ def library_text() -> str:
 
 
 def prefix(protocol_markdown: str) -> list[dict[str, Any]]:
-    example = json.loads(EXAMPLE.read_text(encoding="utf-8"))
+    examples = "\n".join(json.dumps(json.loads(path.read_text(encoding="utf-8")), ensure_ascii=False,
+                                    separators=(",", ":")) for path in EXAMPLES)
     shared = ("KEYWORD REFERENCE (name [group; where it may appear]: note)\n" + reference()
               + "\n\nLIBRARY PIECES\n" + library_text()
-              + "\n\nEXAMPLE MAP (format only; a synthetic protocol)\n"
-              + json.dumps(example, ensure_ascii=False, separators=(",", ":"))
+              + "\n\nEXAMPLE MAPS (format only; synthetic protocols; both pass the checker)\n" + examples
               + "\n\nTHE PROTOCOL (page-marked text)\n" + protocol_markdown)
     return [{"role": "developer", "content": COMMON}, {"role": "user", "content": shared}]
 
@@ -149,26 +187,40 @@ def task_frame(sections: list[dict[str, Any]]) -> str:
 
 
 def task_group(group: dict[str, Any], entries: list[dict[str, Any]], evidence: dict[str, Any],
-               current: dict[str, Any], yours: list[str]) -> str:
-    return "\n".join([
+               current: dict[str, Any], yours: list[str], linked: list[dict[str, Any]] | None = None) -> str:
+    parts = [
         f"TASK: GROUP\nGROUP {group['id']} (section {group['section']}): {len(entries)} conditions. Draw what each "
-        "requirement id changes for a participant, and give 'implements' or a 'disposition' for every one.",
+        "requirement id changes for a participant, and give 'implements' or a 'disposition' for every one. Each "
+        "branch, branch action and exception is its own path (rule 8).",
         "CONDITIONS:\n" + "\n".join(_j(e) for e in entries),
         "EVIDENCE:\n" + _j(evidence),
-        "THE MAP SO FAR (read it; refer to its ids):\n" + _j(current),
+        "THE MAP SO FAR (read it; refer to its ids; wire your cases to the inputs, steps and lanes that exist):\n"
+        + _j(current),
         "ITEMS YOU MAY CHANGE (ids): " + (", ".join(yours) or "none; add new items"),
-    ])
+    ]
+    if linked:
+        parts.append("LINKED CONDITIONS IN OTHER GROUPS (read only; reuse their inputs and items, do not redraw "
+                     "them):\n" + "\n".join(_j(c) for c in linked))
+    return "\n".join(parts)
+
+
+def map_so_far(index: dict[str, Any]) -> str:
+    """The map summary shared by every correction of one round, sent once as its own cached block."""
+    return ("THE MAP SO FAR at the start of this correction round (read only; a summary that leaves fields out: copy "
+            "shapes from ITEM SHAPES and the examples, never from it):\n" + _j(index))
 
 
 def task_correct(batch_id: str, problems: list[dict[str, Any]], objects: dict[str, Any],
-                 entries: list[dict[str, Any]], current: dict[str, Any]) -> str:
+                 entries: list[dict[str, Any]], current: dict[str, Any] | None = None) -> str:
     return "\n".join([
         f"TASK: CORRECT\nBATCH {batch_id}: fix every problem below. Change only the items listed; keep "
-        "'implements' and 'dispositions' complete for the requirement ids involved.",
+        "'implements' and 'dispositions' complete for the requirement ids involved. Write every item you change in "
+        "the ITEM SHAPES.",
         "PROBLEMS:\n" + "\n".join(_j(p) for p in problems),
         "ITEMS YOU MAY CHANGE:\n" + _j(objects),
         "REQUIREMENTS INVOLVED:\n" + "\n".join(_j(e) for e in entries),
-        "THE MAP SO FAR (read only):\n" + _j(current),
+        ("THE MAP SO FAR (read only):\n" + _j(current)) if current is not None
+        else "THE MAP SO FAR: the block before this task (read only).",
     ])
 
 

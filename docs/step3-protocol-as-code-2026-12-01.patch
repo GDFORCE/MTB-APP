@@ -1,0 +1,2538 @@
+--- a/backend/app/protocol_v3/schedule/__init__.py
++++ b/backend/app/protocol_v3/schedule/__init__.py
+@@ -1,10 +1,12 @@
+-"""Step 3, the schedule (2026-12-01): a protocol's dates come from one program written by the AI from the step-2b
+-visit map, and accepted when it passes every case made from that map. General for every protocol; each protocol gets
+-its own program, generated on upload.
++"""Step 3, the protocol as code (rebuilt 2026-12-01): one Python program per protocol, written by the AI from the
++step-2 schedule rule book, checked against tests written independently from the protocol pages.
+ 
+-- ``cases``: the cases, made by the program from the visit map (every path, every any-time event), no AI;
+-- ``requests``: the AI instructions (sp-1) and the WRITE / FIX tasks;
+-- ``program``: taking the program out of a reply, running it on a record in the sandbox, the result's shape;
+-- ``checks``: running the program on every case and saying what does not match;
+-- ``run``: the stage (write, check, fix up to 3 times, save) and ``dates_for`` (one participant's dates).
++- ``contract``: the record the program reads, the result it returns, and the date arithmetic for expected dates;
++- ``cases``: the independent tests: cleaned, quotations and numbers checked, dates worked out, a quarter hidden;
++- ``requests``: the instructions (sc-1) and the TESTS, COVER, WRITE, FIX and JUDGE tasks;
++- ``program``: taking the program and its settings out of a reply, running it in the sandbox, one participant's dates;
++- ``checks``: every test, and the checks that hold for every protocol (same input, same output; entered facts kept;
++  an entry never changes the past), and rule coverage;
++- ``run``: the stage (tests, write, check, cover, judge, fix, save), ``check_saved`` and ``dates_for``;
++- ``report``: report.md.
+ """
+--- a/backend/app/protocol_v3/schedule/contract.py
++++ b/backend/app/protocol_v3/schedule/contract.py
+@@ -0,0 +1,170 @@
++"""Step 3's contract: the record a protocol's program reads, the result it returns, and the date arithmetic the program
++(never an AI) uses to work out a test's expected dates.
++
++Record (what the site has entered so far; it grows during the study)::
++
++    {"asOf": "2027-03-01",
++     "inputs": {"I01": [{"value": "yes", "date": "2027-01-04"}],
++                "I03": [{"value": "2027-03-01", "date": "2027-03-01"}]},
++     "visits": {"V03": [{"n": 1, "date": "2027-02-11", "time": "09:00", "status": "done"}]}}
++
++- ``inputs``: the rule book's inputs (I##), each a list of entries in the order they were entered. ``value`` is what was
++  entered (a date for a date input, one of the choices, true/false or "yes"/"no", a number); ``date`` is the day it
++  happened or was decided.
++- ``visits``: the visits that took place (``done``) or were ``missed``, each occurrence with its actual date.
++
++Result::
++
++    {"visits": [{"visit": "V05", "n": 1, "status": "planned", "date": "2027-01-18", "earliest": null, "latest": null,
++                 "time": null, "waiting": null, "because": "Day 0 + 14 days (p27)", "rules": ["R004"],
++                 "activities": ["Physical exam"]}],
++     "ended": null or {"date": "2027-03-01", "why": "withdrawal", "rules": ["R003"]},
++     "notes": []}
++
++A test's expected date is never computed by an AI: it is written as ``{"from": <anchor in the record>, "add": {...}}``
++and worked out here, with the counting rules the project uses everywhere (calendar days; a calendar month keeps the day
++of the month; a day that does not exist in the target month, or a fraction of a month, is not guessed).
++"""
++
++from __future__ import annotations
++
++import calendar
++from datetime import date, datetime, timedelta
++import re
++from typing import Any
++
++STATUSES = {"done", "planned", "waiting", "cancelled", "not_applicable", "missed"}
++#: On the participant's schedule.
++LIVE = {"done", "planned", "waiting", "missed"}
++#: What a test may expect of a visit.
++EXPECT = {"dated", "waiting", "present", "absent", "cancelled"}
++UNITS = {"day": "days", "days": "days", "week": "weeks", "weeks": "weeks", "month": "months", "months": "months",
++         "year": "years", "years": "years", "hour": "hours", "hours": "hours"}
++ISO = re.compile(r"^\d{4}-\d{2}-\d{2}$")
++REF = re.compile(r"^(?P<id>[VI]\d+)(?:#(?P<n>\d+))?$")
++
++
++def parse_day(value: Any) -> date | None:
++    if isinstance(value, str) and ISO.match(value[:10]):
++        try:
++            return date.fromisoformat(value[:10])
++        except ValueError:
++            return None
++    return None
++
++
++def add(day: date, amounts: dict[str, Any], time: str | None = None) -> tuple[date | None, str | None]:
++    """``day`` plus the amounts ({"days": 14}, {"months": 1}, {"hours": 24}...); (None, why) when it cannot be known
++    without a rule the protocol must give."""
++    total = {"days": 0.0, "weeks": 0.0, "months": 0.0, "years": 0.0, "hours": 0.0}
++    for key, value in (amounts or {}).items():
++        unit = UNITS.get(str(key).lower())
++        if unit is None:
++            return None, f"unknown unit {key!r}"
++        try:
++            total[unit] += float(value)
++        except (TypeError, ValueError):
++            return None, f"{key}: {value!r} is not a number"
++    months = total["months"] + 12 * total["years"]
++    if months != int(months):
++        return None, "a fraction of a month needs the protocol's definition of a month"
++    result = day
++    if months:
++        m = result.month - 1 + int(months)
++        y, m = result.year + m // 12, m % 12 + 1
++        if result.day > calendar.monthrange(y, m)[1]:
++            return None, f"{y}-{m:02d} has no day {result.day}: the protocol's month-end rule is needed"
++        result = result.replace(year=y, month=m)
++    days = total["days"] + 7 * total["weeks"]
++    if days != int(days):
++        return None, "a fraction of a day is not a date"
++    result = result + timedelta(days=int(days))
++    hours = total["hours"]
++    if hours:
++        if hours % 24 == 0:
++            result = result + timedelta(days=int(hours // 24))
++        elif time and re.match(r"^\d{1,2}:\d{2}$", time):
++            h, mnt = (int(x) for x in time.split(":"))
++            moment = datetime(result.year, result.month, result.day, h, mnt) + timedelta(hours=hours)
++            result = moment.date()
++        else:
++            return None, "hours need an entered time"
++    return result, None
++
++
++def anchor(record: dict[str, Any], ref: Any) -> tuple[date | None, str | None, str | None]:
++    """(date, time, why not) of an anchor in the record: "V03" (its first occurrence), "V03#2", "I03" (its first entry:
++    the value when it is a date, else the entry's date), "I03#2"."""
++    m = REF.match(str(ref or ""))
++    if not m:
++        return None, None, f"{ref!r} is not a visit or input id"
++    n = int(m.group("n") or 1)
++    if m.group("id").startswith("V"):
++        entries = (record.get("visits") or {}).get(m.group("id")) or []
++        chosen = next((e for e in entries if isinstance(e, dict) and int(e.get("n") or 0) == n), None)
++        if chosen is None and len(entries) >= n:
++            chosen = entries[n - 1]
++        if not isinstance(chosen, dict):
++            return None, None, f"{ref} is not in the record"
++        return parse_day(chosen.get("date")), chosen.get("time"), None if parse_day(chosen.get("date")) else \
++            f"{ref} has no date in the record"
++    entries = (record.get("inputs") or {}).get(m.group("id")) or []
++    if len(entries) < n or not isinstance(entries[n - 1], dict):
++        return None, None, f"{ref} is not in the record"
++    entry = entries[n - 1]
++    day = parse_day(entry.get("value")) or parse_day(entry.get("date"))
++    return day, entry.get("time"), None if day else f"{ref} has no date in the record"
++
++
++def resolve(expr: Any, record: dict[str, Any]) -> tuple[str | None, str | None]:
++    """An expected date: a literal "YYYY-MM-DD", or {"from": anchor, "add": {...}}. (iso date, why not)."""
++    if isinstance(expr, str):
++        day = parse_day(expr)
++        return (day.isoformat(), None) if day else (None, f"{expr!r} is not a date")
++    if not isinstance(expr, dict):
++        return None, "an expected date is a 'YYYY-MM-DD' or {\"from\": ..., \"add\": {...}}"
++    if expr.get("date"):
++        return resolve(expr["date"], record)
++    start, time, problem = anchor(record, expr.get("from"))
++    if problem:
++        return None, problem
++    day, problem = add(start, expr.get("add") or {}, time)  # type: ignore[arg-type]
++    return (day.isoformat(), None) if day else (None, problem)
++
++
++def live(value: dict[str, Any], visit: str) -> list[dict[str, Any]]:
++    """The entries of a visit that are on the participant's schedule."""
++    return [e for e in value.get("visits") or [] if isinstance(e, dict) and e.get("visit") == visit
++            and e.get("status") in LIVE]
++
++
++def result_problems(value: Any, visit_ids: set[str] | None = None, rule_ids: set[str] | None = None) -> list[str]:
++    """What is wrong with a result's shape; empty when it is right."""
++    if not isinstance(value, dict) or not isinstance(value.get("visits"), list):
++        return ['the result must be {"visits": [...], "ended": ..., "notes": [...]}']
++    problems: list[str] = []
++    for i, e in enumerate(value["visits"]):
++        if not isinstance(e, dict) or not isinstance(e.get("visit"), str):
++            problems.append(f"visits[{i}] must be an object with a visit id")
++            continue
++        where = f"visits[{i}] ({e.get('visit')})"
++        if visit_ids is not None and e["visit"] not in visit_ids:
++            problems.append(f"{where}: {e['visit']} is not a visit of the rule book")
++        if e.get("status") not in STATUSES:
++            problems.append(f"{where}: status must be one of {sorted(STATUSES)}")
++        if e.get("status") == "waiting" and not e.get("waiting"):
++            problems.append(f"{where}: a waiting visit must say what it waits for")
++        if e.get("status") == "cancelled" and not e.get("because"):
++            problems.append(f"{where}: a cancelled visit must say why in 'because'")
++        for key in ("date", "earliest", "latest"):
++            if e.get(key) is not None and not parse_day(e.get(key)):
++                problems.append(f"{where}: {key} must be YYYY-MM-DD or null")
++        rules = e.get("rules") or []
++        if not isinstance(rules, list):
++            problems.append(f"{where}: rules must be a list of rule ids")
++        elif rule_ids is not None:
++            problems += [f"{where}: {r!r} is not a rule of the rule book" for r in rules if r not in rule_ids]
++    ended = value.get("ended")
++    if ended is not None and not (isinstance(ended, dict) and (ended.get("date") is None or parse_day(ended.get("date")))):
++        problems.append('"ended" must be null or {"date": "YYYY-MM-DD", "why": ..., "rules": [...]}')
++    return problems[:20]
+--- a/backend/app/protocol_v3/schedule/cases.py
++++ b/backend/app/protocol_v3/schedule/cases.py
+@@ -1,251 +1,167 @@
+-"""Test cases for a protocol's schedule program, made by the program from the step-2b visit map (no AI).
++"""The tests of a protocol's program: written by a separate AI request from the protocol pages alone (it never sees the
++rule book or the program), then checked and resolved here, by the program.
+ 
+-One case per complete path, and one per thing that can happen at any time (an overlay option: withdrawal, pregnancy,
+-an adverse event...), applied in the middle of the longest path it can reach. Each case is a participant record (what
+-staff would have recorded) and what must come out:
+-- ``present``: visits that must be on the participant's schedule, with their dates where the map states them plainly;
+-- ``absent``: visits that must not be (other routes, or cancelled by the event).
+-
+-A date is expected only when the map's wording can be read without any assumption: "14 days", "6 months",
+-"24 hours" (count forms), "Month 3" or "Months 3, 6, 9" (numbered months), and "Day 14" only when the visit it is
+-counted from is itself named "Day 0" or "Day 1" (the day numbering is then stated). Anything else ("one to three
+-weeks prior", "within 30 days", "annual until 3 years", "Week 2", "29.5 months") is checked for presence only; the
+-schedule program decides its date and the reviewer reads it. Nothing here guesses a convention.
+-
+-The first visit of a route is recorded on ``REFERENCE_DAY``. A visit whose date cannot be read from the map but that
+-other visits are counted from is recorded as done 7 days after the latest date so far, so the visits counted from it
+-can still be checked.
++A test is a participant's record and what must come out, with the quotations that state it. Before a test is used:
++- its quotations must be found on their pages (checked by the run, with one repair call);
++- every id it uses must be a visit or input of the rule book (an unknown one is reported: the rule book may lack it);
++- every expected date is worked out here from an anchor in the record (``contract.resolve``); the AI never does date
++  arithmetic;
++- every number it states ("written", or the amounts when nothing is written) must be in its quotations.
++A test that fails any of these is kept, marked ``unusable`` with the reasons, and not run.
++
++About a quarter of the usable tests are **hidden**: the program writer never sees them, so passing them shows the
++program follows the protocol and not just the tests it was shown. Which ones is fixed by the test's id.
+ """
+ 
+ from __future__ import annotations
+ 
+-import calendar
+-from datetime import date, timedelta
++import hashlib
++import json
+ import re
+ from typing import Any
+ 
+-#: A Monday, day 4: every month has a 4th, so the cases never need a month-end rule.
+-REFERENCE_DAY = date(2027, 1, 4)
+-GAP_FOR_RECORDED = 7
+-NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+-                "ten": 10, "eleven": 11, "twelve": 12, "fourteen": 14, "twenty": 20, "thirty": 30}
+-#: Wording that makes an offset a range, a bound or an approximation: not a single date.
+-NOT_EXACT = ("up to", "within", "approximately", "approx", "about", "±", "+/-", " to ", "between", "at least",
+-             "no more than", "no later than", "no earlier than", " or ", "around", "roughly", "until", "every",
+-             "annual", "quarterly", "monthly", "weekly", "daily", "end of", "following", "next")
+-UNIT = re.compile(r"\b(hour|hr|day|week|month|year)s?\b")
+-
+-
+-def _seq(visit: dict[str, Any]) -> float:
+-    try:
+-        return float(visit.get("seq"))  # type: ignore[arg-type]
+-    except (TypeError, ValueError):
+-        return float("inf")
+-
+-
+-def _value(field: Any) -> str:
+-    if isinstance(field, dict):
+-        return str(field.get("v") or "") if field.get("s") == "stated" else ""
+-    return str(field or "")
+-
+-
+-def _numbers(text: str) -> list[float]:
+-    found = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", text)]
+-    found += [float(NUMBER_WORDS[w]) for w in re.findall(r"[a-z]+", text) if w in NUMBER_WORDS]
+-    return found
+-
+-
+-def day_numbering(anchor: dict[str, Any]) -> int | None:
+-    """0 or 1 when the anchor visit is itself named "Day 0" or "Day 1" (its numbering is then stated), else None."""
+-    names = " ".join([str(anchor.get("name") or "")] + [str(a) for a in anchor.get("aliases") or []]).lower()
+-    if re.search(r"\bday\s*0\b", names):
+-        return 0
+-    if re.search(r"\bday\s*1\b", names):
+-        return 1
+-    return None
+-
+-
+-def parse_offset(text: str, anchor: dict[str, Any] | None = None) -> dict[str, Any] | None:
+-    """{"unit", "values", "sign"} when the offset is one or more exact amounts; None when it is not."""
+-    t = " ".join(str(text or "").lower().split())
+-    if not t or any(word in f" {t} " for word in NOT_EXACT):
+-        return None
+-    units = {u.replace("hr", "hour") for u in UNIT.findall(t)}
+-    if len(units) != 1:
+-        return None
+-    unit = units.pop()
+-    values = _numbers(t)
+-    if not values:
+-        return None
+-    sign = -1 if re.search(r"\b(before|prior|preceding|earlier)\b", t) else 1
+-    numbered = re.search(rf"\b{unit}s?\s+\d", t) is not None and not re.search(rf"\d+(?:\.\d+)?\s*{unit}", t)
+-    if numbered:
+-        if unit == "month" or unit == "year":
+-            pass  # "Month 3" is 3 months after the anchor
+-        elif unit == "day" and anchor is not None and day_numbering(anchor) is not None:
+-            values = [v - day_numbering(anchor) for v in values]  # type: ignore[operator]
+-        else:
+-            return None  # "Day 14" or "Week 2" without a stated numbering
+-    if unit in ("month", "year") and any(v != int(v) for v in values):
+-        return None  # "29.5 months": half a calendar month is not defined
+-    return {"unit": unit, "values": values, "sign": sign}
+-
+-
+-def add(day: date, unit: str, amount: float) -> date | None:
+-    if unit == "day":
+-        return day + timedelta(days=amount)
+-    if unit == "week":
+-        return day + timedelta(days=7 * amount)
+-    if unit in ("month", "year"):
+-        months = int(amount) * (12 if unit == "year" else 1)
+-        y, m = divmod(day.month - 1 + months, 12)
+-        y, m = day.year + y, m + 1
+-        if day.day > calendar.monthrange(y, m)[1]:
+-            return None  # would need the protocol's month-end rule
+-        return day.replace(year=y, month=m)
+-    return None  # hours need a recorded time; the cases record dates only
+-
+-
+-def _anchor(visit: dict[str, Any]) -> str | None:
+-    source = (visit.get("timing") or {}).get("from")
+-    value = _value(source)
+-    return value.split("/")[0] if value else None
+-
+-
+-def dated_route(route: list[str], visits: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, date]]:
+-    """(recorded visits, present expectations, every known date) for one route."""
+-    order = sorted(route, key=lambda v: (_seq(visits[v]), v))
+-    anchors_used = {_anchor(visits[v]) for v in order}
+-    known: dict[str, date] = {}
+-    recorded: dict[str, Any] = {}
+-    present: dict[str, Any] = {}
+-    for i, vid in enumerate(order):
+-        visit = visits[vid]
+-        timing = visit.get("timing") or {}
+-        if i == 0:
+-            known[vid] = REFERENCE_DAY
+-            recorded[vid] = [{"n": 1, "date": REFERENCE_DAY.isoformat(), "status": "done"}]
+-            present[vid] = {"dates": [REFERENCE_DAY.isoformat()], "why": "recorded as done (the route's first visit)"}
+-            continue
+-        source = _anchor(visit)
+-        offset = parse_offset(_value(timing.get("offset")), visits.get(source or "")) \
+-            if source in known and not _value(timing.get("repeat")) else None
+-        if offset:
+-            dates = [add(known[source], offset["unit"], offset["sign"] * v) for v in offset["values"]]  # type: ignore[index]
+-            if all(dates):
+-                present[vid] = {"dates": [d.isoformat() for d in dates],  # type: ignore[union-attr]
+-                                "why": f"counted from {source} ({known[source].isoformat()}): "  # type: ignore[index]
+-                                       f"{_value(timing.get('offset'))}"}
+-                known[vid] = dates[0]  # type: ignore[assignment]
+-                continue
+-        if vid in anchors_used:
+-            day = max(known.values()) + timedelta(days=GAP_FOR_RECORDED)
+-            known[vid] = day
+-            recorded[vid] = [{"n": 1, "date": day.isoformat(), "status": "done"}]
+-            present[vid] = {"dates": [day.isoformat()], "why": "recorded as done (other visits are counted from it)"}
+-            continue
+-        present[vid] = {"dates": None, "why": "on this route; its date is not stated plainly in the map"}
+-    return recorded, present, known
+-
++from ..checks import normalize as norm_text
++from ..visits.paths import number_in
++from . import contract as ct
+ 
+-def _way(path: dict[str, Any]) -> list[dict[str, Any]]:
+-    return list(path.get("choices") or [])
++#: One test in this many is hidden from the program writer.
++HIDDEN_ONE_IN = 4
+ 
+ 
+-def _choices(way: list[dict[str, Any]]) -> dict[str, Any]:
+-    return {c["branch"]: {"option": c["option"].split(".", 1)[1]} for c in way}
++def _strings(value: Any) -> list[str]:
++    if isinstance(value, list):
++        return [str(v) for v in value if v not in (None, "")]
++    return [str(value)] if value not in (None, "") else []
+ 
+ 
+-def build_cases(vmap: dict[str, Any]) -> list[dict[str, Any]]:
+-    visits = {k: v for k, v in (vmap.get("visits") or {}).items() if not v.get("removed")}
+-    branches = {k: v for k, v in (vmap.get("branches") or {}).items() if not v.get("removed")}
+-    paths = vmap.get("paths") or []
+-    cases: list[dict[str, Any]] = []
+-    for path in paths:
+-        route = [v for v in path["visits"] if v in visits]
+-        if not route:
++def clean(parsed: Any, start: int, source: str) -> list[dict[str, Any]]:
++    """The tests of one reply, numbered T001.. from ``start``; the AI's own id is kept as "given"."""
++    out = []
++    for i, raw in enumerate((parsed or {}).get("tests") or [] if isinstance(parsed, dict) else []):
++        if not isinstance(raw, dict):
+             continue
+-        recorded, present, _ = dated_route(route, visits)
+-        cases.append({
+-            "id": f"path-{path['id']}",
+-            "about": f"Path {path['id']}: " + (", ".join(c.get("label") or c["option"] for c in _way(path)) or "everyone"),
+-            "record": {"asOf": max(r[0]["date"] for r in recorded.values()), "visits": recorded,
+-                       "choices": _choices(_way(path)), "events": {}},
+-            "expect": {"present": present, "absent": sorted(set(visits) - set(route))},
+-        })
+-    for overlay in vmap.get("overlays") or []:
+-        if overlay["option"].endswith(".otherwise"):
++        test = dict(raw)
++        test["given"] = raw.get("id")
++        test["id"] = f"T{start + len(out):03d}"
++        test["ev"] = _strings(raw.get("ev"))
++        test["source"] = source
++        out.append(test)
++    return out
++
++
++def hidden(test_id: str) -> bool:
++    return int(hashlib.sha256(test_id.encode("utf-8")).hexdigest(), 16) % HIDDEN_ONE_IN == 0
++
++
++def _numbers_ok(spec: Any, quotes: str) -> list[str]:
++    """Numbers an expectation states must be in the test's quotations: those of "written" when given (the protocol's
++    words, e.g. "Day 14" for 13 days after Day 1), else those of the amounts."""
++    problems = []
++    for expr in spec if isinstance(spec, list) else [spec]:
++        if not isinstance(expr, dict):
+             continue
+-        reach = [p for p in paths if overlay["option"] in (p.get("overlays") or [])]
+-        if not reach:
++        written = expr.get("written")
++        values = re.findall(r"\d+(?:\.\d+)?", str(written)) if written else \
++            [str(abs(float(v))) for v in (expr.get("add") or {}).values() if isinstance(v, (int, float))]
++        for value in values:
++            if float(value) and not number_in(quotes, value):
++                problems.append(f"{value} ({written or expr.get('add')}) is in none of the test's quotations")
++    return problems
++
++
++def validate(test: dict[str, Any], visit_ids: set[str], input_ids: set[str],
++             evidence: dict[str, Any]) -> dict[str, Any]:
++    """The test with "resolved" expectations, or marked "unusable" with "problems"."""
++    problems: list[str] = []
++    unknown: list[str] = []
++    record = test.get("record")
++    if not isinstance(record, dict):
++        return {**test, "unusable": True, "problems": ["the test has no record"]}
++    if not ct.parse_day(record.get("asOf")):
++        problems.append("the record has no asOf date")
++    for iid in (record.get("inputs") or {}):
++        if iid not in input_ids:
++            unknown.append(iid)
++    for vid, entries in (record.get("visits") or {}).items():
++        if vid not in visit_ids:
++            unknown.append(vid)
++        for e in entries if isinstance(entries, list) else []:
++            if not isinstance(e, dict) or not ct.parse_day(e.get("date")):
++                problems.append(f"record visit {vid} has an entry with no date")
++    quotes = " ".join(norm_text(str((evidence.get(e) or {}).get("quote") or "")) for e in test.get("ev") or [])
++    if not test.get("ev"):
++        problems.append("the test cites no quotation")
++    resolved: dict[str, Any] = {}
++    for vid, spec in (test.get("expect") or {}).items():
++        if vid not in visit_ids:
++            unknown.append(vid)
+             continue
+-        path = max(reach, key=lambda p: (len(p["visits"]), p["id"]))
+-        route = [v for v in path["visits"] if v in visits]
+-        recorded, present, known = dated_route(route, visits)
+-        dated = sorted(known.values())
+-        when = dated[len(dated) // 2] + timedelta(days=1) if dated else REFERENCE_DAY + timedelta(days=30)
+-        then = overlay.get("then") or {}
+-        branch_id, option = overlay["option"].split(".", 1)
+-        choices = _choices(_way(path))
+-        choices[branch_id] = {"option": option, "date": when.isoformat()}
+-        events: dict[str, Any] = {}
+-        event = ((branches.get(branch_id) or {}).get("decided") or {}).get("event") \
+-            if isinstance((branches.get(branch_id) or {}).get("decided"), dict) else None
+-        if isinstance(event, str):
+-            events[event] = [{"date": when.isoformat()}]
+-        expect_present = dict(present)
+-        absent = set(visits) - set(route)
+-        if then.get("ends"):
+-            last_before = max((_seq(visits[v]) for v, d in known.items() if d <= when), default=float("-inf"))
+-            for vid in route:
+-                after = known[vid] > when if vid in known else _seq(visits[vid]) > last_before
+-                if after:
+-                    expect_present.pop(vid, None)
+-                    absent.add(vid)
+-        for vid in then.get("removes") or []:
+-            expect_present.pop(vid, None)
+-            absent.add(vid)
+-        for vid in list(then.get("adds") or []) + list(then.get("keeps") or []):
+-            if vid in visits:
+-                absent.discard(vid)
+-                expect_present.setdefault(vid, {"dates": None, "why": f"added by {overlay['option']}"})
+-        cases.append({
+-            "id": f"event-{overlay['option']}-on-{path['id']}",
+-            "about": f"{overlay.get('name')}: {overlay.get('label')} on {when.isoformat()}, on path {path['id']}",
+-            "record": {"asOf": when.isoformat(), "visits": {v: r for v, r in recorded.items()
+-                                                            if date.fromisoformat(r[0]["date"]) <= when},
+-                       "choices": choices, "events": events},
+-            "expect": {"present": expect_present, "absent": sorted(absent)},
+-        })
+-    return cases
+-
+-
+-def coverage(vmap: dict[str, Any], cases: list[dict[str, Any]]) -> dict[str, Any]:
+-    """Which conditions on the map the cases exercise: through a visit that must be present, or a branch option a
+-    case chooses. Conditions only on links or activities change what is done, not dates: listed apart."""
+-    used_visits = {v for c in cases for v in c["expect"]["present"]}
+-    used_options = {f"{b}.{o['option']}" for c in cases for b, o in c["record"]["choices"].items()}
+-    by_condition: dict[str, set[str]] = {}
+-
+-    def note(ids: Any, where: str) -> None:
+-        for cid in ids or []:
+-            by_condition.setdefault(str(cid), set()).add(where)
+-
+-    for vid, v in (vmap.get("visits") or {}).items():
+-        note(v.get("conditions"), vid)
+-    for bid, b in (vmap.get("branches") or {}).items():
+-        for o in (b.get("options") or []) + ([b["otherwise"]] if isinstance(b.get("otherwise"), dict) else []):
+-            note(o.get("conditions") or b.get("conditions"), f"{bid}.{o.get('id')}")
+-    exercised = sorted(c for c, places in by_condition.items() if places & (used_visits | used_options))
+-    not_by_dates: dict[str, list[str]] = {}
+-    for lid, link in (vmap.get("links") or {}).items():
+-        for cid in link.get("conditions") or []:
+-            if cid not in exercised:
+-                not_by_dates.setdefault(str(cid), []).append(lid)
+-    for vid, v in (vmap.get("visits") or {}).items():
+-        for a in v.get("activities") or []:
+-            for cid in a.get("conditions") or []:
+-                if cid not in exercised:
+-                    not_by_dates.setdefault(str(cid), []).append(f"{vid}/{a.get('name')}")
+-    missing = sorted(c for c in by_condition if c not in exercised)
+-    return {"exercised": exercised, "notExercised": missing, "onlyOnLinksOrActivities": not_by_dates}
++        if isinstance(spec, str):
++            spec = {"status": spec}
++        if not isinstance(spec, dict) or spec.get("status") not in ct.EXPECT:
++            problems.append(f"{vid}: status must be one of {sorted(ct.EXPECT)}")
++            continue
++        out: dict[str, Any] = {"status": spec["status"]}
++        dates = spec.get("dates") if isinstance(spec.get("dates"), list) else [spec["date"]] if spec.get("date") else []
++        out["dates"] = []
++        for expr in dates:
++            day, why = ct.resolve(expr, record)
++            if why:
++                problems.append(f"{vid}: {why}")
++            out["dates"].append(day)
++        for key in ("earliest", "latest"):
++            if spec.get(key):
++                out[key], why = ct.resolve(spec[key], record)
++                if why:
++                    problems.append(f"{vid}.{key}: {why}")
++        if spec.get("count") is not None:
++            try:
++                out["count"] = int(spec["count"])
++            except (TypeError, ValueError):
++                problems.append(f"{vid}: count must be a whole number")
++        for key in ("activities", "notActivities"):
++            if spec.get(key):
++                out[key] = _strings(spec[key])
++        if out["status"] == "dated" and not (out["dates"] or out.get("earliest") or out.get("latest")):
++            problems.append(f"{vid}: 'dated' needs a date, dates, earliest or latest")
++        problems += [f"{vid}: {p}" for p in _numbers_ok(dates + [spec.get(k) for k in ("earliest", "latest")], quotes)]
++        resolved[vid] = out
++    ended = test.get("ended")
++    if isinstance(ended, dict):
++        day, why = ct.resolve(ended.get("date"), record) if ended.get("date") else (None, None)
++        if why:
++            problems.append(f"ended: {why}")
++        resolved_ended: Any = {"date": day}
++    else:
++        resolved_ended = False if ended is False else None  # None: not checked
++    if unknown:
++        problems.append(f"uses ids the rule book does not have: {', '.join(sorted(set(unknown)))}")
++    if not resolved and resolved_ended is None:
++        problems.append("the test expects nothing")
++    out_test = {**test, "resolved": resolved, "endedExpected": resolved_ended, "hidden": hidden(test["id"])}
++    if problems:
++        out_test.update({"unusable": True, "problems": problems, "unknownIds": sorted(set(unknown))})
++    return out_test
++
++
++def uncovered_passages(vmap: dict[str, Any], cited: set[str]) -> list[dict[str, Any]]:
++    """The rules no test result cites, as protocol passages (the rule's own quotations, never its rule-book wording):
++    what the COVER request is asked to write tests for."""
++    evidence = vmap.get("evidence") or {}
++    out = []
++    for rid, rule in sorted((vmap.get("rules") or {}).items()):
++        if rule.get("removed") or rid in cited:
++            continue
++        ev = rule.get("ev") or {}
++        ids = [ev.get("primary"), *(ev.get("supporting") or [])] if isinstance(ev, dict) else list(ev)
++        quotes = [{"page": evidence[q].get("page"), "quote": evidence[q].get("quote")} for q in ids if q in evidence]
++        if quotes:
++            out.append({"rule": rid, "passages": quotes})
++    return out
++
++
++def compact(test: dict[str, Any]) -> str:
++    """A test as the program writer sees it: id, what it tests, record, what must come out."""
++    return json.dumps({"id": test["id"], "about": test.get("about"), "record": test.get("record"),
++                       "expect": test.get("expect"), "ended": test.get("ended")}, ensure_ascii=False,
++                      separators=(",", ":"))
+--- a/backend/app/protocol_v3/schedule/requests.py
++++ b/backend/app/protocol_v3/schedule/requests.py
+@@ -1,65 +1,137 @@
+-"""Requests for the schedule program (sp-1): the AI writes one program per protocol from its visit map and fixes it
+-until every case passes. Every request starts with the same two messages (instructions, then the complete protocol)
+-so the provider serves them from its cache; only the task differs."""
++"""Requests for step 3 (instructions sc-1): the protocol as code, written from the step-2 rule book.
++
++Every request starts with the same two messages (the instructions, then the complete protocol), so the provider serves
++them from its cache. What differs is kept apart on purpose:
++- TESTS and COVER get only the visit and input ids and names, never the rule book or the program, so the tests are a
++  second, independent reading of the protocol;
++- WRITE, FIX and JUDGE get the rule book as a second cached block, and their own task.
++"""
+ 
+ from __future__ import annotations
+ 
+ import json
+ from typing import Any
+ 
+-INSTRUCTIONS_VERSION = "sp-1"
+-VERSIONS = ("sp-1",)
++INSTRUCTIONS_VERSION = "sc-1"
++VERSIONS = ("sc-1",)
+ 
+ COMMON = """\
+-You write the SCHEDULE PROGRAM of the clinical trial protocol in the next message: one Python function that takes one
+-participant's record and returns every visit of that participant with its date, or why its date is not known yet.
+-
+-THE VISIT MAP is given with the task. It was read from this protocol and checked: every visit (what it is counted
+-from, offset, window, repeat, until), event, branch point with its options (what each adds, removes or ends), link,
+-and every complete path. Follow it, and read the protocol for anything the map summarises. Use the map's ids.
++You work on the SCHEDULE PROGRAM of the clinical trial protocol given in the next message: one Python program that
++works out every participant's visits and their dates from what the site enters, at the start or at any time during the
++study. Different requests do different tasks and must stay independent: a TESTS or COVER request never sees the rule
++book or the program; a WRITE or FIX request writes the program; a JUDGE request decides who is wrong when a test fails.
++Use only the protocol. Never guess.
++
++WHAT THE SITE ENTERS (the record)
++{"asOf":"YYYY-MM-DD",
++ "inputs":{"I01":[{"value":"yes","date":"2027-01-04"}],"I03":[{"value":"2027-02-12","date":"2027-02-12"}]},
++ "visits":{"V03":[{"n":1,"date":"YYYY-MM-DD","time":"HH:MM" or null,"status":"done" or "missed"}]}}
++- "inputs": the rule book's inputs by id, each a list of entries in the order they were entered. "value" is what was
++  entered (a date for a date input, one of the choices for a choice, "yes"/"no" or true/false, a number); "date" is
++  the day it happened or was decided.
++- "visits": the visits that took place ("done") or were "missed", each occurrence with its actual date.
++- Anything may be missing: a participant's record grows during the study, and the program is run again on it each
++  time something is entered.
++
++WHAT THE PROGRAM RETURNS (the result)
++{"visits":[{"visit":"V05","n":1,"status":"done|planned|waiting|cancelled|not_applicable|missed",
++  "date":"YYYY-MM-DD" or null,"earliest":"YYYY-MM-DD" or null,"latest":"YYYY-MM-DD" or null,"time":"HH:MM" or null,
++  "waiting":"what it needs" or null,"because":"the reason in a few words, with the page",
++  "rules":["R003"],"activities":["Physical exam"]}],
++ "ended":null or {"date":"YYYY-MM-DD","why":"...","rules":["R003"]},
++ "notes":["anything a person should know"]}
++- Every visit on the participant's route, as far as it is known. Each occurrence of a repeating visit is its own entry
++  (n = 1, 2, ...). When a repeat's end depends on something not entered yet, list the occurrences up to "asOf" and the
++  next 6, and say so in "notes".
++- "done"/"missed": as entered, with the entered date. "planned": its date (or its window) is worked out. "waiting":
++  its date cannot be worked out yet, and "waiting" says what it needs. "cancelled": something entered means it no longer
++  happens; "because" says what. "not_applicable": it belongs to another route (or leave such visits out).
++- "rules": the rule book's rules (R###) that decided this entry: its date, whether it happens, its activities.
++- "activities": what is done at this occurrence; a conditional activity only when its condition holds.
+ 
+ THE PROGRAM
+-- Define def compute(facts, this): facts is the participant's record, this is {}. Return the result below.
+-- Python with only: import datetime, calendar, math. No other import, no print, no file or network access, no
+-  eval/exec/getattr/format, no names starting with "_", no global/nonlocal, no generators or async.
+-- Put helper functions at the top level; a top-level constant is fine. Keep it readable.
+-- Never guess. A date that depends on something not recorded yet is "waiting" and says what it needs. A value the
+-  protocol does not state stays unknown ("waiting: the protocol does not state ...").
+-- Counting: days are calendar days. A month is a calendar month that keeps the day of the month, unless the protocol
+-  defines a month as a number of days; a day that does not exist in the target month (31 April) follows the
+-  protocol's month-end rule and is "waiting" when the protocol gives none. Day numbering (is the first day Day 0 or
+-  Day 1) follows the protocol and the visit names. Hours count from a recorded time. Weekends and holidays are not
+-  skipped unless the protocol says so. A stated window gives "earliest" and "latest" around the date.
+-- Recorded facts win: a visit recorded as done keeps its recorded date, and later visits counted from it use that date.
+-- Branch points decided at a point (cohort, eligibility, arm, sub-study) are in facts["choices"][branch] once
+-  recorded; visits that depend on a decision not recorded yet are "waiting" for it. Things that can happen at any time
+-  (withdrawal, pregnancy, an adverse event) appear in facts["choices"] with their date once they happen; until then
+-  they have not happened. An option that ends participation cancels the visits after its date, except those it keeps
+-  or adds.
+-
+-THE RECORD (facts)
+-{"asOf": "YYYY-MM-DD",
+- "visits":  {"V03": [{"n": 1, "date": "YYYY-MM-DD", "time": "HH:MM" or null, "status": "done", "answers": {}}]},
+- "choices": {"B01": {"option": "o1"}, "B07": {"option": "o1", "date": "YYYY-MM-DD", "answers": {}}},
+- "events":  {"E11": [{"date": "YYYY-MM-DD", "answers": {}}]},
+- "answers": {}}
+-Any key may be missing or empty.
+-
+-THE RESULT
+-{"visits": [{"visit": "V05", "n": 1, "status": "done|planned|waiting|cancelled|not_applicable",
+-             "date": "YYYY-MM-DD" or null, "earliest": ... or null, "latest": ... or null, "time": "HH:MM" or null,
+-             "waiting": "what it needs" or null, "because": "the rule in a few words, with the page"}],
+- "ended": null or {"date": "YYYY-MM-DD", "why": "..."},
+- "notes": ["anything a reviewer should know"]}
+-- List every visit on this participant's route as far as it is known; each occurrence of a repeating visit is its own
+-  entry (n = 1, 2, ...). Leave out visits of other routes (or give them status "not_applicable").
+-- A visit no longer happening because of something recorded is "cancelled" and says why in "because".
++- One Python program with a function compute(facts, this): facts is the record; this is {"settings": {...}}.
++- Only import datetime, calendar, math. No other import, no print, no file or network access, no classes, no eval,
++  exec, getattr, type, format, no names starting with "_", no global or nonlocal, no generators or async. Helper
++  functions and constants at the top level. Keep it readable: a helper per rule where you can, named after the rule
++  (def rule_r003_withdrawal), with the rule id and page in a comment.
++- Follow the rule book: its visits, timings, inputs and rules are the protocol read with quotations. Read the protocol
++  where the rule book summarises it. Use the rule book's ids.
++- Never guess. A date that depends on something not entered yet is "waiting" and says what it needs. A value the
++  protocol does not state (Day 0 or Day 1, what Week 2 means, a month-end rule) is a SETTING: declare it, read it from
++  this["settings"], and while it has no value the dates that need it are "waiting" for it. Never put a usual value in
++  its place.
++- Counting: days are calendar days; a month is a calendar month that keeps the day of the month, unless the protocol
++  defines a month in days; a day that does not exist in the target month (31 April) follows the protocol's month-end
++  rule or waits for that setting; weekends and holidays are not skipped unless the protocol says so; hours count from
++  an entered time.
++- Entered facts win: a visit entered as done keeps its date, and what is counted from it uses that date (or the planned
++  date, when the protocol or a setting says so).
++- An entry changes only what comes after it, never what came before.
++- After the program, reply with one ```json block: {"settings":[{"name":"day_numbering","question":"the question a
++  person answers","choices":[0,1] or null,"why":"which dates need it","rules":["R004"],"ask":"ASK01" (the rule book's
++  question it answers, if any)}]}, or {"settings":[]} when there is none.
++
++TESTS
++A test is a participant's record and what must come out, written from the protocol alone:
++{"id":"t1","about":"what it tests, in words","typical":true (a participant who completes this route with nothing
++ unusual; one per route),"record":{...},
++ "expect":{"V05":{"status":"dated","date":{"from":"V03","add":{"days":14},"written":"Day 14"}},
++  "V08":{"status":"dated","dates":[{"from":"V03","add":{"months":3},"written":"Month 3"},
++                                    {"from":"V03","add":{"months":6},"written":"Month 6"}],"count":7},
++  "V04":{"status":"dated","date":{...},"earliest":{"from":"V03","add":{"days":-7},"written":"±7 days"},
++         "latest":{"from":"V03","add":{"days":7},"written":"±7 days"},"activities":["CT scan"],
++         "notActivities":["Neurological exam"]},
++  "V06":{"status":"absent"},"V07":{"status":"waiting"},"V09":{"status":"cancelled"},"V10":{"status":"present"}},
++ "ended":false or {"date":{"from":"I03","add":{"days":0}}},
++ "ev":["e1","e2"]}
++- Never compute a date yourself: give it as {"from": an anchor in the record, "add": {...}, "written": the protocol's
++  words}. An anchor is a visit occurrence in the record ("V03", or "V03#2" for its second occurrence) or an input entry
++  ("I03": its first entry's date; "I03#2": its second). "add" holds days, weeks, months, years or hours (negative for
++  before), exactly as the protocol counts: "Month 1" is {"months":1}; "Day 14" is {"days":13} after a Day 1 and
++  {"days":14} after a Day 0. A literal "YYYY-MM-DD" is allowed only for a date that is in the record.
++- "status": "dated" (on that date, or with that window; with "dates", on every one of them), "waiting" (its date
++  cannot be known yet: it depends on something not entered, or on something the protocol does not state), "present"
++  (on the schedule; use it only where the protocol leaves the date open), "absent" (not on this participant's
++  schedule), "cancelled" (it was on the schedule and something entered cancels it). "count": how many times it happens,
++  only where the protocol states it.
++- Every test cites the quotations that state what it expects. Every number in "written" (or in "add" when there is no
++  "written") appears in its quotations.
++- Records start on a Monday early in a month (for example 2027-01-04), so no month-end rule is needed unless the test
++  is about month ends. Visits that have happened are in the record with their dates.
++- Cover the whole protocol: every route (each cohort, arm, eligibility outcome), every visit, every window, every
++  repeat and its end, every activity that depends on a condition, every event that adds, cancels, moves or ends
++  visits (entered early, in the middle and late in the study), late and missed visits, and decisions entered during
++  the study. Prefer many small tests to a few large ones.
++- A test says what the protocol requires, not what a program might do.
+ 
+ TASKS (the last message names one)
+-WRITE: the visit map and the test cases (records, and what must come out) are given. Reply with the whole program in
+- one ```python block and nothing else.
+-FIX: your program and the cases it failed are given. Reply with the whole corrected program in one ```python block
+- and nothing else.
++TESTS: the visit and input ids and names are given. Write the tests. If the protocol has a visit or something the
++ site enters that the lists lack, report it in "missing" with its quotation and do not use it in a test.
++ Reply {"tests":[...],"missing":[{"text":"...","ev":["e3"]}],"evidence":{"e1":{"page":12,"part":"pdf_text",
++ "quote":"..."}}}.
++COVER: passages of the protocol that no test exercises yet are given. Write tests for what they require, as in TESTS.
++ Reply as TESTS.
++WRITE: the rule book and the tests are given. Reply with the whole program in one ```python block, then the settings
++ in one ```json block, and nothing else.
++FIX: your program, its settings and what is wrong with it are given (a failed test comes with the judge's reason).
++ Reply with the whole corrected program and its settings, as in WRITE.
++JUDGE: failed tests are given, each with the test, its quotations, what the program returned and the rule book's
++ items involved. For each, decide from the protocol who is wrong: "program_wrong" (the program does not do what the
++ protocol says), "test_wrong" (the test does not follow the protocol), "rule_book_wrong" (the rule book misreads the
++ protocol and the program followed it), or "unclear" (the protocol does not settle it; give the one question a person
++ must answer). Reply {"verdicts":[{"failure":"F01","verdict":"...","why":"one or two sentences","question":"... (only
++ for unclear)","ev":["e1"]}],"evidence":{...}}.
++REPAIR: the listed quotations were not found on their stated pages. For each, give the quotation copied exactly from
++ the protocol with its page and part, or {"drop":true} when no passage supports it.
++ Reply {"evidence":{"e3":{"page":..,"part":"..","quote":".."}}}.
++
++QUOTATIONS AND REPLIES
++- A quotation is copied character for character from ONE page: the shortest passage that supports the point, at most
++  300 characters; join pieces of the same page with "..." only when needed (at most 3 pieces of at least 4 words).
++  "page" is the physical page number from the '<!-- Page N -->' marker, never a printed page number. "part":
++  "pdf_text", "table" (a table as read by LlamaParse), "diagram", "picture_text" or "page_image_text".
++- A JSON reply is one object, written compact on one line with no indentation.
+ """
+ 
+ 
+@@ -74,11 +146,17 @@
+             {"role": "user", "content": "PROTOCOL\n" + markdown}]
+ 
+ 
++def _j(value: Any) -> str:
++    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
++
++
++def _active(vmap: dict[str, Any], kind: str) -> dict[str, Any]:
++    return {k: v for k, v in (vmap.get(kind) or {}).items() if not v.get("removed")}
++
++
+ def _v(field: Any) -> Any:
+-    if isinstance(field, dict):
+-        if field.get("s") == "stated":
+-            return field.get("v")
+-        return f"({field.get('s')}{': ' + str(field.get('v')) if field.get('v') else ''})"
++    if isinstance(field, dict) and "s" in field:
++        return field.get("v") if field.get("s") == "stated" else f"({field.get('s')}{': ' + str(field['v']) if field.get('v') else ''})"
+     return field
+ 
+ 
+@@ -88,54 +166,83 @@
+     return (evidence.get(primary) or {}).get("page") if primary else None
+ 
+ 
+-def map_for_program(vmap: dict[str, Any]) -> dict[str, Any]:
+-    """The visit map without its evidence store and bookkeeping: what the program needs, with page numbers."""
+-    evidence = vmap.get("evidence") or {}
++def _keep(d: dict[str, Any]) -> dict[str, Any]:
++    return {k: v for k, v in d.items() if v not in (None, "", [], {})}
+ 
+-    def keep(d: dict[str, Any]) -> dict[str, Any]:
+-        return {k: v for k, v in d.items() if v not in (None, "", [], {})}
+ 
+-    def active(kind: str) -> dict[str, Any]:
+-        return {k: v for k, v in (vmap.get(kind) or {}).items() if not v.get("removed")}
++BOOKKEEPING = {"ev", "section", "sections", "provenance", "removed"}
+ 
+-    visits = [keep({"id": vid, "name": v.get("name"), "aliases": v.get("aliases"), "label": v.get("label"),
+-                    "seq": v.get("seq"), "forEveryone": v.get("forEveryone"), "entry": v.get("entry"), "end": v.get("end"),
+-                    "timing": {k: _v(f) for k, f in (v.get("timing") or {}).items() if k != "more"} or None,
+-                    "timingMore": (v.get("timing") or {}).get("more"), "mode": _v(v.get("mode")),
+-                    "activities": [a.get("name") + (f" (if {a['if']})" if a.get("if") else "") for a in v.get("activities") or []],
+-                    "unresolved": v.get("unresolved"), "more": v.get("more"), "page": _page(v, evidence)})
+-              for vid, v in active("visits").items()]
+-    events = [keep({"id": eid, "name": e.get("name"), "label": e.get("label"), "canHappen": e.get("canHappen"),
+-                    "recorded": e.get("recorded"), "page": _page(e, evidence)}) for eid, e in active("events").items()]
+-    branches = [keep({"id": bid, "name": b.get("name"), "decided": b.get("decided"), "exclusive": b.get("exclusive"),
+-                      "options": [keep({k: o.get(k) for k in ("id", "label", "if", "requires", "requiresAny", "then")})
+-                                  for o in b.get("options") or []],
+-                      "otherwise": keep({k: b["otherwise"].get(k) for k in ("label", "then")})
+-                      if isinstance(b.get("otherwise"), dict) else None, "page": _page(b, evidence)})
+-                for bid, b in active("branches").items()]
+-    links = [keep({"id": lid, "name": l.get("name"), "from": l.get("from"), "to": l.get("to"), "changes": l.get("changes"),
+-                   "rule": l.get("rule"), "plain": l.get("plain"), "numbers": l.get("numbers"), "if": l.get("if"),
+-                   "more": l.get("more"), "page": _page(l, evidence)}) for lid, l in active("links").items()]
+-    paths = [keep({"id": p["id"], "visits": p["visits"], "decisions": [c.get("label") or c["option"] for c in p.get("choices") or []],
+-                   "end": p.get("end"), "canAlsoHappen": p.get("overlays")}) for p in vmap.get("paths") or []]
+-    open_items = [p["message"] for p in vmap.get("problems") or [] if p.get("level") in ("blocking", "review")]
+-    return {"visits": sorted(visits, key=lambda v: (v.get("seq") if isinstance(v.get("seq"), (int, float)) else 1e9, v["id"])),
+-            "events": events, "branches": branches, "links": links, "paths": paths,
+-            "overlays": vmap.get("overlays") or [], "unplaced": [u.get("text") for u in vmap.get("unplaced") or []],
+-            "openItems": open_items[:80]}
+ 
++def vocabulary(vmap: dict[str, Any]) -> dict[str, Any]:
++    """What the test writer may see: the ids and names it needs to write records and expectations, nothing else (no
++    timing, no rule, no route)."""
++    visits = [_keep({"id": vid, "name": v.get("name"), "aliases": v.get("aliases")})
++              for vid, v in sorted(_active(vmap, "visits").items())]
++    inputs = [_keep({"id": iid, "name": i.get("name"), "type": i.get("type"), "choices": i.get("choices"),
++                     "unit": i.get("unit")}) for iid, i in sorted(_active(vmap, "inputs").items())]
++    return {"visits": visits, "inputs": inputs}
+ 
+-def _j(value: Any) -> str:
+-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+ 
++def rule_book(vmap: dict[str, Any]) -> dict[str, Any]:
++    """The rule book in the form the program writer and the judge need: every item without its evidence store and
++    bookkeeping, with the page of its main quotation."""
++    evidence = vmap.get("evidence") or {}
+ 
+-def task_write(program_map: dict[str, Any], cases: list[dict[str, Any]]) -> str:
+-    return "\n\n".join(["TASK: WRITE", "VISIT MAP:\n" + _j(program_map),
+-                        "TEST CASES (record, and what must come out):\n" + "\n".join(_j(c) for c in cases)])
++    def clean(item: dict[str, Any]) -> dict[str, Any]:
++        out = {k: v for k, v in item.items() if k not in BOOKKEEPING}
++        if isinstance(out.get("timing"), dict):
++            out["timing"] = {k: (_v(f) if k not in ("amounts", "more") else f) for k, f in out["timing"].items()}
++        for key in ("mode",):
++            if key in out:
++                out[key] = _v(out[key])
++        return _keep({**out, "page": _page(item, evidence)})
++
++    def sort_key(kv: tuple[str, dict[str, Any]]) -> Any:
++        seq = kv[1].get("seq")
++        return (seq if isinstance(seq, (int, float)) else 1e9, kv[0])
++
++    return _keep({
++        "visits": [clean(v) for _, v in sorted(_active(vmap, "visits").items(), key=sort_key)],
++        "events": [clean(e) for _, e in sorted(_active(vmap, "events").items())],
++        "branches": [clean(b) for _, b in sorted(_active(vmap, "branches").items())],
++        "inputs": [clean(i) for _, i in sorted(_active(vmap, "inputs").items())],
++        "rules": [clean(r) for _, r in sorted(_active(vmap, "rules").items())],
++        "links": [clean(link) for _, link in sorted(_active(vmap, "links").items())],
++        "paths": [_keep({"id": p.get("id"), "visits": p.get("visits"), "end": p.get("end"),
++                         "decisions": [c.get("label") or c.get("option") for c in p.get("choices") or []],
++                         "canAlsoHappen": p.get("overlays")}) for p in vmap.get("paths") or []],
++        "conventions": {k: _v(f) for k, f in (vmap.get("conventions") or {}).items()},
++        "questions": [_keep({"id": q.get("id"), "question": q.get("question"), "about": q.get("about")})
++                      for q in vmap.get("questions") or []],
++    })
++
++
++def shared_rule_book(vmap: dict[str, Any]) -> dict[str, Any]:
++    """The second cached block of WRITE, FIX and JUDGE (never of TESTS or COVER)."""
++    return {"role": "user", "content": "RULE BOOK (step 2, read from this protocol with quotations):\n" + _j(rule_book(vmap))}
++
++
++def task_tests(vocab: dict[str, Any]) -> str:
++    return "\n\n".join(["TASK: TESTS", "VISITS AND INPUTS (ids and names only):\n" + _j(vocab)])
++
++
++def task_cover(vocab: dict[str, Any], passages: list[dict[str, Any]], have: list[str]) -> str:
++    lines = [f"P{n}: " + " | ".join(f"(page {q['page']}) {q['quote']}" for q in p["passages"])
++             for n, p in enumerate(passages, 1)]
++    return "\n\n".join(["TASK: COVER", "VISITS AND INPUTS (ids and names only):\n" + _j(vocab),
++                        "PASSAGES NO TEST EXERCISES YET:\n" + "\n".join(lines),
++                        "TESTS ALREADY WRITTEN (do not repeat them):\n" + ("\n".join(have) or "(none)")])
++
++
++def task_write(tests: list[str]) -> str:
++    return "\n\n".join(["TASK: WRITE", "TESTS (record, and what must come out):\n" + "\n".join(tests)])
++
++
++def task_fix(code: str | None, settings: list[dict[str, Any]], failures: list[str]) -> str:
++    return "\n\n".join(["TASK: FIX", "YOUR PROGRAM:\n```python\n" + (code or "(no program was found)") + "```",
++                        "YOUR SETTINGS:\n" + _j({"settings": settings}),
++                        f"WHAT IS WRONG ({len(failures)}):\n" + "\n".join(f"- {f}" for f in failures)])
+ 
+ 
+-def task_fix(program_map: dict[str, Any], cases: list[dict[str, Any]], code: str | None, failures: list[str]) -> str:
+-    return "\n\n".join(["TASK: FIX", "VISIT MAP:\n" + _j(program_map),
+-                        "TEST CASES (record, and what must come out):\n" + "\n".join(_j(c) for c in cases),
+-                        "YOUR PROGRAM:\n```python\n" + (code or "(no program was found in your reply)") + "```",
+-                        f"FAILED ({len(failures)}):\n" + "\n".join(f"- {f}" for f in failures)])
++def task_judge(cases: list[dict[str, Any]]) -> str:
++    return "\n\n".join(["TASK: JUDGE", "FAILED TESTS:\n" + "\n".join(_j(c) for c in cases)])
+--- a/backend/app/protocol_v3/schedule/program.py
++++ b/backend/app/protocol_v3/schedule/program.py
+@@ -1,80 +1,87 @@
+-"""A protocol's schedule program: taking it out of the AI's reply, and running it on one participant's record.
++"""A protocol's program: taken out of the AI's reply, run on one participant's record in the sandbox.
+ 
+-The program is one Python function, ``compute(facts, this)``: ``facts`` is the participant's record, ``this`` is
+-empty. It runs in the existing sandbox (``app/flowmap/sandbox.py``: checked source, separate process, standard
+-library datetime/calendar/math only, time limit), because it is code an AI wrote from an uploaded PDF and it runs on
+-the server. Its result must have the shape below; ``result_problems`` says what is wrong with one that does not.
+-
+-Record (``facts``)::
+-
+-    {"asOf": "2027-03-01",
+-     "visits":  {"V03": [{"n": 1, "date": "2027-01-04", "time": "09:00", "status": "done", "answers": {...}}]},
+-     "choices": {"B01": {"option": "o1"}, "B07": {"option": "o1", "date": "2027-06-10", "answers": {...}}},
+-     "events":  {"E11": [{"date": "2027-06-10", "answers": {...}}]},
+-     "answers": {...}}
+-
+-Result::
+-
+-    {"visits": [{"visit": "V05", "n": 1, "status": "planned", "date": "2027-01-18", "earliest": null,
+-                 "latest": null, "time": null, "waiting": null, "because": "Day 0 + 14 days (p27)"}],
+-     "ended": null or {"date": "...", "why": "..."},
+-     "notes": []}
++The program is one Python function ``compute(facts, this)``: ``facts`` is the record (``contract``), ``this`` is
++``{"settings": {...}}``. It runs in the existing sandbox (``app/flowmap/sandbox.py``: checked source, a separate
++isolated process, only datetime/calendar/math, a time limit), because it is code an AI wrote from an uploaded PDF and
++it runs on the server.
++
++**Settings** are what the protocol does not state and a person must answer (is the first day Day 0 or Day 1?). The
++program declares them; their answers live in ``settings.json`` next to the program, so answering one never needs a new
++AI call: the same program reads the answer and the waiting dates get their dates.
+ """
+ 
+ from __future__ import annotations
+ 
++import json
++from pathlib import Path
+ import re
+ from typing import Any
+ 
+ from ...flowmap import sandbox
++from . import contract as ct
+ 
+-#: A whole protocol's schedule is longer than a single code tool.
++#: A whole protocol's program is longer than a single code tool.
+ MAX_PROGRAM = 150_000
+-STATUSES = {"done", "planned", "waiting", "cancelled", "not_applicable"}
+-LIVE = {"done", "planned", "waiting"}
+ 
+ 
+-def extract(text: str | None) -> str | None:
+-    """The program in a reply: the first ```python block, or the whole reply when it is bare code."""
++def extract(text: str | None) -> tuple[str | None, list[dict[str, Any]], list[str]]:
++    """(program, declared settings, problems) from a reply: the first ```python block and the ```json settings."""
+     if not text:
+-        return None
+-    block = re.search(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
+-    if block:
+-        return block.group(1).strip() + "\n"
+-    return text.strip() + "\n" if "def compute" in text else None
++        return None, [], ["the reply was empty"]
++    problems: list[str] = []
++    block = re.search(r"```(?:python|py)\s*\n(.*?)```", text, re.S)
++    code = block.group(1).strip() + "\n" if block else (text.strip() + "\n" if "def compute" in text and "```" not in text
++                                                        else None)
++    if code is None:
++        problems.append("the reply had no ```python block with the program")
++    settings: list[dict[str, Any]] = []
++    found = re.search(r"```json\s*\n(.*?)```", text, re.S)
++    if found:
++        try:
++            given = json.loads(found.group(1))
++            items = given.get("settings") if isinstance(given, dict) else None
++            if not isinstance(items, list):
++                problems.append('the ```json block must be {"settings": [...]}')
++            else:
++                settings = [s for s in items if isinstance(s, dict) and s.get("name")]
++        except json.JSONDecodeError as error:
++            problems.append(f"the ```json settings block is not valid JSON: {error}")
++    else:
++        problems.append('the reply had no ```json block with {"settings": [...]} (give {"settings": []} when none)')
++    return code, settings, problems
+ 
+ 
+ def source_problems(code: str | None) -> list[str]:
+     if not code:
+-        return ["The reply had no ```python block with the program."]
++        return ["there is no program"]
+     return sandbox.validate(code, MAX_PROGRAM)
+ 
+ 
+-def run(code: str, record: dict[str, Any]) -> dict[str, Any]:
+-    """{"ok": True, "value": result} or {"ok": False, "error": ...}; never raises."""
+-    return sandbox.run(code, record, {}, MAX_PROGRAM)
+-
+-
+-def result_problems(value: Any) -> list[str]:
+-    if not isinstance(value, dict) or not isinstance(value.get("visits"), list):
+-        return ['the result must be {"visits": [...], "ended": ..., "notes": [...]}']
+-    problems = []
+-    for i, entry in enumerate(value["visits"]):
+-        if not isinstance(entry, dict) or not isinstance(entry.get("visit"), str):
+-            problems.append(f"visits[{i}] must be an object with a visit id")
+-            continue
+-        if entry.get("status") not in STATUSES:
+-            problems.append(f"visits[{i}] ({entry.get('visit')}): status must be one of {sorted(STATUSES)}")
+-        if entry.get("status") == "waiting" and not entry.get("waiting"):
+-            problems.append(f"visits[{i}] ({entry.get('visit')}): a waiting visit must say what it waits for")
+-        for key in ("date", "earliest", "latest"):
+-            day = entry.get(key)
+-            if day is not None and not (isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day[:10])):
+-                problems.append(f"visits[{i}] ({entry.get('visit')}): {key} must be YYYY-MM-DD or null")
+-    return problems[:20]
+-
+-
+-def live_entries(value: dict[str, Any], visit: str) -> list[dict[str, Any]]:
+-    """The entries of a visit that is on the participant's schedule (not cancelled or not applicable)."""
+-    return [e for e in value.get("visits") or [] if isinstance(e, dict) and e.get("visit") == visit
+-            and e.get("status") in LIVE]
++def run(code: str, record: dict[str, Any], settings: dict[str, Any] | None = None, *, nonce: int = 0) -> dict[str, Any]:
++    """{"ok": True, "value": result} or {"ok": False, "error": ...}; never raises. ``nonce`` makes the sandbox run the
++    code again instead of answering from its cache (the determinism check)."""
++    this: dict[str, Any] = {"settings": settings or {}}
++    if nonce:
++        this["run"] = nonce
++    return sandbox.run(code, record, this, MAX_PROGRAM)
++
++
++def load_settings(folder: Path) -> dict[str, Any]:
++    """The answered settings ({"day_numbering": 1, ...}); empty when none has been answered."""
++    path = Path(folder) / "settings.json"
++    if not path.is_file():
++        return {}
++    data = json.loads(path.read_text(encoding="utf-8"))
++    return {k: v for k, v in (data.get("answers") or {}).items()} if isinstance(data, dict) else {}
++
++
++def dates_for(folder: Path, record: dict[str, Any], visit_ids: set[str] | None = None,
++              rule_ids: set[str] | None = None) -> dict[str, Any]:
++    """One participant's dates from a protocol's saved program and its answered settings."""
++    folder = Path(folder)
++    code = (folder / "schedule.py").read_text(encoding="utf-8")
++    ran = run(code, record, load_settings(folder))
++    if not ran.get("ok"):
++        return {"ok": False, "error": ran.get("error")}
++    problems = ct.result_problems(ran["value"], visit_ids, rule_ids)
++    return {"ok": not problems, "problems": problems, "result": ran["value"]}
+--- a/backend/app/protocol_v3/schedule/checks.py
++++ b/backend/app/protocol_v3/schedule/checks.py
+@@ -1,58 +1,203 @@
+-"""Run a schedule program on every case and say, in plain words, what does not match."""
++"""Running a protocol's program on every test, and the checks that hold for every protocol (no AI).
++
++Per test: the result's shape, then every expectation ("dated", "waiting", "present", "absent", "cancelled", windows,
++counts, activities, the end of participation). A failure is one plain sentence.
++
++For every protocol, on every usable test's record:
++- **same input, same output**: the program run twice gives the same result;
++- **entered facts are kept**: a visit entered as done or missed is in the result with its date and status;
++- **an entry never changes the past**: removing the latest-dated entry from the record changes nothing dated before
++  it (an event cancels or adds what comes after it, never what came before).
++
++**Rule coverage**: every rule of the rule book must be cited ("rules") by some result of some test; a rule no result
++cites is either not applied by the program or not exercised by any test.
++"""
+ 
+ from __future__ import annotations
+ 
++import copy
++import json
++import re
+ from typing import Any
+ 
++from ..checks import normalize as norm_text
++from . import contract as ct
+ from . import program as prog
+ 
+ 
+-def check_case(code: str, case: dict[str, Any], names: dict[str, str]) -> tuple[list[str], dict[str, Any] | None]:
+-    """(failures, the program's result) for one case."""
+-    label = f"Case {case['id']} ({case['about']})"
+-    ran = prog.run(code, case["record"])
++def _tokens(text: Any) -> set[str]:
++    return {t for t in re.findall(r"[a-z0-9]+", norm_text(str(text or ""))) if len(t) > 2 or t.isdigit()}
++
++
++def _same_activity(a: str, b: str) -> bool:
++    x, y = _tokens(a), _tokens(b)
++    return bool(x and y) and len(x & y) / min(len(x), len(y)) >= 0.6
++
++
++def _has(activities: list[Any], name: str) -> bool:
++    return any(_same_activity(str(a), name) for a in activities or [])
++
++
++def check_test(code: str, settings: dict[str, Any], test: dict[str, Any], names: dict[str, str],
++               visit_ids: set[str], rule_ids: set[str]) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
++    """(failures, the program's result) for one usable test."""
++    label = f"{test['id']} ({test.get('about') or 'no description'})"
++
++    def fail(message: str, visit: str | None = None, kind: str = "expect") -> dict[str, Any]:
++        return {"test": test["id"], "visit": visit, "kind": kind, "message": f"{label}: {message}"}
++
++    ran = prog.run(code, test["record"], settings)
+     if not ran.get("ok"):
+-        return [f"{label}: the program failed: {ran.get('error')}"], None
++        return [fail(f"the program failed: {ran.get('error')}", kind="crash")], None
+     value = ran["value"]
+-    shape = prog.result_problems(value)
++    shape = ct.result_problems(value, visit_ids, rule_ids)
+     if shape:
+-        return [f"{label}: {p}" for p in shape], value
+-    failures: list[str] = []
+-    for vid, want in case["expect"]["present"].items():
++        return [fail(p, kind="shape") for p in shape], value
++    failures: list[dict[str, Any]] = []
++    for vid, want in (test.get("resolved") or {}).items():
+         name = f"{vid} ({names.get(vid, '?')})"
+-        entries = prog.live_entries(value, vid)
++        entries = ct.live(value, vid)
++        everything = [e for e in value["visits"] if e.get("visit") == vid]
++        status = want["status"]
++        if status == "absent":
++            if entries:
++                failures.append(fail(f"{name} must not be on this schedule but is {entries[0].get('status')}"
++                                     f"{' on ' + str(entries[0].get('date')) if entries[0].get('date') else ''}.", vid))
++            continue
++        if status == "cancelled":
++            if entries or not any(e.get("status") == "cancelled" for e in everything):
++                got = ", ".join(sorted({str(e.get("status")) for e in everything})) or "not listed"
++                failures.append(fail(f"{name} must be cancelled by what was entered; the program gives: {got}.", vid))
++            continue
+         if not entries:
+-            failures.append(f"{label}: {name} must be on this schedule ({want['why']}) but is missing, cancelled or "
+-                            "not applicable.")
++            failures.append(fail(f"{name} must be on this schedule but is missing, cancelled or not applicable.", vid))
++            continue
++        if status == "waiting":
++            if not any(e.get("status") == "waiting" for e in entries):
++                failures.append(fail(f"{name} must be waiting (its date cannot be known yet); the program gives "
++                                     f"{', '.join(str(e.get('date') or e.get('status')) for e in entries)}.", vid))
+             continue
+-        if want.get("dates"):
+-            got = sorted(e.get("date") for e in entries if e.get("date"))
+-            missing = [d for d in want["dates"] if d not in got]
++        if status == "dated":
++            got = [e.get("date") for e in entries if e.get("date")]
++            missing = [d for d in want.get("dates") or [] if d not in got]
+             if missing:
+-                waiting = [e.get("waiting") for e in entries if e.get("status") == "waiting"]
+-                failures.append(f"{label}: {name} must be on {', '.join(missing)} ({want['why']}); the program gives "
+-                                f"{', '.join(got) or 'no date'}" + (f" and says it waits for: {waiting[0]}" if waiting else "")
+-                                + ".")
+-    for vid in case["expect"]["absent"]:
+-        entries = prog.live_entries(value, vid)
+-        if entries:
+-            failures.append(f"{label}: {vid} ({names.get(vid, '?')}) must not be on this schedule (another route, or "
+-                            f"ended by what was recorded) but is listed as {entries[0].get('status')}"
+-                            f"{' on ' + str(entries[0].get('date')) if entries[0].get('date') else ''}.")
++                waits = [e.get("waiting") for e in entries if e.get("status") == "waiting"]
++                failures.append(fail(f"{name} must be on {', '.join(str(d) for d in missing)}; the program gives "
++                                     f"{', '.join(got) or 'no date'}" + (f" and says it waits for: {waits[0]}" if waits else "")
++                                     + ".", vid))
++            for key in ("earliest", "latest"):
++                if want.get(key) and not any(e.get(key) == want[key] for e in entries):
++                    failures.append(fail(f"{name}'s window must have {key} {want[key]}; the program gives "
++                                         f"{', '.join(str(e.get(key)) for e in entries)}.", vid))
++        if want.get("count") is not None and len(entries) != want["count"]:
++            failures.append(fail(f"{name} must happen {want['count']} times; the program lists {len(entries)}.", vid))
++        for activity in want.get("activities") or []:
++            if not any(_has(e.get("activities"), activity) for e in entries):
++                failures.append(fail(f"{name} must include {activity!r}; the program lists "
++                                     f"{entries[0].get('activities') or 'no activities'}.", vid))
++        for activity in want.get("notActivities") or []:
++            if any(_has(e.get("activities"), activity) for e in entries):
++                failures.append(fail(f"{name} must not include {activity!r} in this case.", vid))
++    ended_want = test.get("endedExpected")
++    ended = value.get("ended")
++    if ended_want is False and ended:
++        failures.append(fail(f"participation must not have ended; the program ends it on {ended.get('date')} "
++                             f"({ended.get('why')})."))
++    elif isinstance(ended_want, dict):
++        if not ended:
++            failures.append(fail("participation must have ended; the program does not end it."))
++        elif ended_want.get("date") and ended.get("date") != ended_want["date"]:
++            failures.append(fail(f"participation must end on {ended_want['date']}; the program says {ended.get('date')}."))
+     return failures, value
+ 
+ 
+-def check_all(code: str | None, cases: list[dict[str, Any]], names: dict[str, str]) -> dict[str, Any]:
++def _latest_entry(record: dict[str, Any]) -> tuple[str, int, Any] | None:
++    """(input id, index, date) of the latest-dated input entry in the record."""
++    best = None
++    for iid, entries in (record.get("inputs") or {}).items():
++        for i, e in enumerate(entries if isinstance(entries, list) else []):
++            day = ct.parse_day((e or {}).get("date")) or ct.parse_day((e or {}).get("value"))
++            if day and (best is None or day > best[2]):
++                best = (iid, i, day)
++    return best
++
++
++def invariants(code: str, settings: dict[str, Any], test: dict[str, Any], value: dict[str, Any]) -> list[dict[str, Any]]:
++    record = test["record"]
++    label = f"{test['id']} ({test.get('about') or 'no description'})"
++    out: list[dict[str, Any]] = []
++
++    def fail(message: str) -> None:
++        out.append({"test": test["id"], "visit": None, "kind": "invariant", "message": f"{label}: {message}"})
++
++    again = prog.run(code, record, settings, nonce=2)
++    if not again.get("ok") or again["value"] != value:
++        fail("the same record gave a different result on a second run; the program must depend on the record only.")
++    for vid, entries in (record.get("visits") or {}).items():
++        for e in entries if isinstance(entries, list) else []:
++            if not isinstance(e, dict) or not e.get("date"):
++                continue
++            status = e.get("status") or "done"
++            if not any(r.get("visit") == vid and r.get("date") == e["date"] and r.get("status") == status
++                       for r in value.get("visits") or []):
++                fail(f"{vid} was entered as {status} on {e['date']}, but the result does not keep it.")
++    latest = _latest_entry(record)
++    if latest:
++        iid, index, day = latest
++        before = copy.deepcopy(record)
++        del before["inputs"][iid][index]
++        if not before["inputs"][iid]:
++            del before["inputs"][iid]
++        earlier = prog.run(code, before, settings)
++        if earlier.get("ok"):
++            after_entries = {(r.get("visit"), r.get("date"), r.get("status")) for r in value.get("visits") or []}
++            for r in earlier["value"].get("visits") or []:
++                d = ct.parse_day(r.get("date"))
++                if d and d < day and r.get("status") in ("done", "planned") \
++                        and (r.get("visit"), r.get("date"), r.get("status")) not in after_entries:
++                    fail(f"entering {iid} on {day.isoformat()} changed {r.get('visit')} on {r.get('date')}, which comes "
++                         "before it: an entry may change only what comes after it.")
++    return out
++
++
++def cited_rules(results: dict[str, Any]) -> set[str]:
++    cited: set[str] = set()
++    for result in results.values():
++        value = result.get("result") or {}
++        for e in value.get("visits") or []:
++            if isinstance(e, dict):
++                cited.update(str(r) for r in e.get("rules") or [])
++        if isinstance(value.get("ended"), dict):
++            cited.update(str(r) for r in value["ended"].get("rules") or [])
++    return cited
++
++
++def check_all(code: str | None, settings: dict[str, Any], tests: list[dict[str, Any]], names: dict[str, str],
++              visit_ids: set[str], rule_ids: set[str]) -> dict[str, Any]:
++    """Every usable, not rejected test: failures, invariant failures, results, and the rules the results cite."""
++    usable = [t for t in tests if not t.get("unusable") and not t.get("rejected") and not t.get("onHold")]
+     problems = prog.source_problems(code)
+     if problems:
+-        return {"passed": 0, "of": len(cases), "failures": [f"The program cannot run: {p}" for p in problems],
+-                "results": {}}
+-    failures: list[str] = []
++        return {"passed": 0, "of": len(usable), "failures": [
++            {"test": None, "visit": None, "kind": "source", "message": f"The program cannot run: {p}"} for p in problems],
++            "results": {}, "cited": set(), "hidden": {"passed": 0, "of": sum(t["hidden"] for t in usable)}}
++    failures: list[dict[str, Any]] = []
+     results: dict[str, Any] = {}
+-    passed = 0
+-    for case in cases:
+-        case_failures, value = check_case(code, case, names)  # type: ignore[arg-type]
+-        results[case["id"]] = {"passed": not case_failures, "failures": case_failures, "result": value}
+-        failures += case_failures
+-        passed += not case_failures
+-    return {"passed": passed, "of": len(cases), "failures": failures, "results": results}
++    passed = hidden_passed = 0
++    for test in usable:
++        found, value = check_test(code, settings, test, names, visit_ids, rule_ids)  # type: ignore[arg-type]
++        if value is not None and not any(f["kind"] in ("crash", "shape") for f in found):
++            found += invariants(code, settings, test, value)  # type: ignore[arg-type]
++        results[test["id"]] = {"passed": not found, "failures": [f["message"] for f in found], "result": value,
++                               "hidden": test["hidden"]}
++        failures += found
++        passed += not found
++        hidden_passed += (not found) and test["hidden"]
++    return {"passed": passed, "of": len(usable), "failures": failures, "results": results,
++            "cited": cited_rules(results),
++            "hidden": {"passed": hidden_passed, "of": sum(t["hidden"] for t in usable)}}
++
++
++def failure_key(failure: dict[str, Any]) -> str:
++    """What a judged failure is remembered by: the test, the visit and the sentence (dates included)."""
++    return json.dumps([failure.get("test"), failure.get("visit"), failure.get("message")], ensure_ascii=False)
+--- a/backend/app/protocol_v3/schedule/run.py
++++ b/backend/app/protocol_v3/schedule/run.py
+@@ -1,19 +1,31 @@
+-"""Step 3: a protocol's schedule program, written by the AI from the step-2b visit map, accepted when it passes every
+-case made from that map.
++"""Step 3: the protocol as code, written from the step-2 rule book and checked against an independent reading.
+ 
+-Order: cases (program, from visits.json) -> WRITE (one call) -> run every case -> FIX with the failures, at most
+-``max_rounds`` times -> save. Each request carries the complete protocol as a cached prefix and the visit map, the
+-cases and (for FIX) the program and its failures as the task. Every call is saved under calls/ and reused on a later
+-run with the same request, so ``--no-calls`` rebuilds the result for free. The client, cache keys and cost accounting
+-are the condition list's.
+-
+-Output (<step-1>/schedule): schedule.py (the program), cases.json (every case with the program's result), report.json
+-and report.md (cases passed, rounds, failures left, conditions exercised), plan.json, calls/.
++Order:
++1. **TESTS** (one call): a request that sees the protocol and only the visit and input ids and names writes the tests.
++   The program checks their quotations (one repair call), their ids and their numbers, and works out every expected
++   date itself. About a quarter are hidden from the program writer.
++2. **WRITE** (one call): with the protocol, the rule book and the shown tests, the AI writes the program and declares
++   its settings (what the protocol does not state).
++3. **Check** (program, free): every test (shown and hidden), and the checks that hold for every protocol: the same
++   record gives the same result, entered facts are kept, an entry never changes what came before it.
++4. **COVER** (once, one call): the rules no result cites are given back to the test writer as protocol passages (never
++   as rule-book wording), for more tests.
++5. **JUDGE** (one call per round): each failed expectation goes to a judge, which decides from the protocol who is wrong:
++   the program, the test (the test is rejected), the rule book (the program must follow the protocol; the rule book is
++   reported) or nobody can tell (the test is put on hold and its question goes to a person). The program is never
++   pushed to agree with a test the judge found wrong.
++6. **FIX** (at most ``max_rounds`` calls): what the judge put on the program, every failed check that holds for every
++   protocol, and every rule still cited by no result. Then back to 3.
++
++Output (``<step-1>/schedule``): schedule.py (the program), settings.json (what it needs a person to answer, and the
++answers), tests.json (every test, its status and outcome), report.json and report.md, plan.json, calls/. Every call is
++saved and reused, so ``--no-calls`` rebuilds everything for free, and ``--check`` reruns the tests after a setting is
++answered, with no AI at all.
+ """
+ 
+ from __future__ import annotations
+ 
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ import json
+ from pathlib import Path
+ import threading
+@@ -21,10 +33,12 @@
+ from typing import Any, Callable
+ 
+ from ..conditions import requests as crq
++from ..conditions import sections as sec_mod
+ from ..conditions import usage as us
++from ..conditions import verify
+ from ..conditions.client import CallError
+-from ..conditions.run import Run, Settings, StopRun, token_counter
+-from . import cases as case_mod
++from ..conditions.run import VERIFIED, Run, Settings, StopRun, token_counter
++from . import cases as cs
+ from . import checks
+ from . import program as prog
+ from . import requests as srq
+@@ -33,23 +47,32 @@
+ @dataclass
+ class ScheduleSettings(Settings):
+     instructions: str = srq.INSTRUCTIONS_VERSION
++    #: FIX calls after the first program.
+     max_rounds: int = 3
+-    #: Not measured yet: the first live run's usage report gives the real sizes.
+-    est_program_tokens: int = 12_000
+     max_failures_sent: int = 60
++    max_judged: int = 40
++    #: Not measured yet: the first live run's usage report gives the real sizes.
++    est_output: dict[str, int] = field(default_factory=lambda: {
++        "tests": 16000, "cover": 6000, "write": 14000, "fix": 14000, "judge": 4000, "repair": 1500})
+ 
+ 
+ class ScheduleRun(Run):
+     def __init__(self, step1: Path, out: Path, client: Any, settings: ScheduleSettings,
+                  visits_path: Path | None = None, log: Callable[[str], None] = print):
+         self.step1, self.out, self.client, self.s, self.log = Path(step1), Path(out), client, settings, log
++        self.pages_doc = json.loads((self.step1 / "pages.json").read_text(encoding="utf-8"))
+         self.markdown = (self.step1 / "protocol.md").read_text(encoding="utf-8")
++        self.records = {r["page"]: r for r in self.pages_doc["pages"]}
++        self.index = verify.PageIndex(self.pages_doc)
+         self.visits_path = Path(visits_path) if visits_path else self.step1 / "visits" / "visits.json"
+         if not self.visits_path.is_file():
+-            raise StopRun(f"No visit map at {self.visits_path}: build it first (python -m app.protocol_v3.visits).")
++            raise StopRun(f"No rule book at {self.visits_path}: build it first (python -m app.protocol_v3.visits).")
+         self.vmap = json.loads(self.visits_path.read_text(encoding="utf-8"))
++        if self.vmap.get("visitInventoryVersion") != "2.0" or "rules" not in self.vmap:
++            raise StopRun("Step 3 reads the schedule rule book (step 2, instructions vi-2); this is an older visit map. "
++                          "Rebuild it: python -m app.protocol_v3.visits <step-1 folder>.")
+         if not (self.vmap.get("run") or {}).get("callsComplete", True):
+-            raise StopRun("The visit map is unfinished (some of its calls failed); finish it first.")
++            raise StopRun("The rule book is unfinished (some of its calls failed); finish it first.")
+         self.prefix = srq.prefix(self.markdown, settings.instructions)
+         self.prefix_sha = crq.prefix_sha(self.prefix)
+         self.instructions_id = settings.instructions
+@@ -60,41 +83,167 @@
+         self.halted: CallError | None = None
+         self.failures: list[dict[str, Any]] = []
+         self.no_calls = False
+-        self.program_map = srq.map_for_program(self.vmap)
+-        self.cases = case_mod.build_cases(self.vmap)
++
++        def ids(kind: str) -> set[str]:
++            return {k for k, v in (self.vmap.get(kind) or {}).items() if not v.get("removed")}
++        self.visit_ids, self.input_ids, self.rule_ids = ids("visits"), ids("inputs"), ids("rules")
+         self.names = {vid: v.get("name") or "" for vid, v in (self.vmap.get("visits") or {}).items()}
++        self.vocab = srq.vocabulary(self.vmap)
++        self.shared = srq.shared_rule_book(self.vmap)
++        self.tests: list[dict[str, Any]] = []
++        self.evidence: dict[str, Any] = {}
++        self.missing: list[dict[str, Any]] = []
++        self.verdicts: list[dict[str, Any]] = []
++        self.asked_uncited: set[str] = set()
+         (self.out / "calls").mkdir(parents=True, exist_ok=True)
+ 
+     # ------------------------------------------------------------------------------------------------
++    def whole(self) -> sec_mod.Section:
++        pages = sorted(self.records)
++        return sec_mod.Section("all", "Whole protocol", ["whole protocol"],
++                               [{"page": pages[0], "start": 0, "end": 0}, {"page": pages[-1], "start": 0, "end": 0}])
++
+     def plan(self) -> dict[str, Any]:
++        """Every planned call with locally counted input tokens and the assumed output (no call is made)."""
+         prefix_tokens = self.count(self.prefix[0]["content"]) + self.count(self.prefix[1]["content"])
+-        write = self.count(srq.task_write(self.program_map, self.cases))
+-        fix = write + self.s.est_program_tokens + 3_000
+-        calls = [{"stage": "write", "task": write, "input": prefix_tokens + write, "output": self.s.est_program_tokens}]
+-        calls += [{"stage": "fix", "task": fix, "input": prefix_tokens + fix, "output": self.s.est_program_tokens}
+-                  for _ in range(min(2, self.s.max_rounds))]
+-        table = us.prices()["models"].get(self.s.model)
++        shared = self.count(self.shared["content"])
++        tests_task = self.count(srq.task_tests(self.vocab))
++        est = self.s.est_output
++        shown_tests = round(0.75 * est["tests"])
++        fixes = min(2, self.s.max_rounds)
++        calls = [{"stage": "tests", "task": tests_task, "shared": 0, "output": est["tests"]},
++                 {"stage": "cover", "task": tests_task + 3000, "shared": 0, "output": est["cover"]},
++                 {"stage": "write", "task": shown_tests, "shared": shared, "output": est["write"]}]
++        calls += [{"stage": "judge", "task": 6000, "shared": shared, "output": est["judge"]} for _ in range(fixes)]
++        calls += [{"stage": "fix", "task": est["write"] + 3000, "shared": shared, "output": est["fix"]}
++                  for _ in range(fixes)]
++        for c in calls:
++            c["input"] = prefix_tokens + c["shared"] + c["task"]
++        with_shared = [c for c in calls if c["shared"]]
+         explicit = self.s.cache_mode == "explicit"
++        task_tokens = sum(c["task"] for c in calls)
+         total = {"calls": len(calls), "inputTokens": sum(c["input"] for c in calls),
+-                 "cacheWriteTokens": prefix_tokens + (0 if explicit else sum(c["task"] for c in calls)),
+-                 "cachedTokens": prefix_tokens * (len(calls) - 1),
+-                 "uncachedTokens": sum(c["task"] for c in calls) if explicit else 0,
++                 "cacheWriteTokens": prefix_tokens + (shared if with_shared else 0) + (0 if explicit else task_tokens),
++                 "cachedTokens": prefix_tokens * (len(calls) - 1) + shared * max(0, len(with_shared) - 1),
++                 "uncachedTokens": task_tokens if explicit else 0,
+                  "outputTokens": sum(c["output"] for c in calls)}
+         cost = None
++        table = us.prices()["models"].get(self.s.model)
+         if table:
+             long_tier = max(c["input"] for c in calls) > table["long_context_above"]
+             tier, rates = us.plan_rates(self.s.model, long=long_tier)
+             rates = rates or table["long" if long_tier else "standard"]
+-            write_rate = rates["cache_write_12h" if self.s.cache_ttl == "12h" else "cache_write_30m"]
+-            cost = {"cacheWrite": round(total["cacheWriteTokens"] * write_rate / 1e6, 4),
++            write = rates["cache_write_12h" if self.s.cache_ttl == "12h" else "cache_write_30m"]
++            cost = {"cacheWrite": round(total["cacheWriteTokens"] * write / 1e6, 4),
+                     "cached": round(total["cachedTokens"] * rates["cached_input"] / 1e6, 4),
+                     "uncached": round(total["uncachedTokens"] * rates["input"] / 1e6, 4),
+                     "output": round(total["outputTokens"] * rates["output"] / 1e6, 4), "tier": tier}
+             cost["total"] = round(sum(v for k, v in cost.items() if k != "tier"), 4)
+-        return {"tokenCounter": self.counter_name, "prefixTokens": prefix_tokens, "cases": len(self.cases),
++            cost["outputIfReasoningDoublesIt"] = round(cost["total"] + cost["output"], 4)
++        return {"tokenCounter": self.counter_name, "prefixTokens": prefix_tokens, "ruleBookTokens": shared,
+                 "totals": total, "cost": cost, "calls": calls,
+-                "assumptions": {"programTokens": self.s.est_program_tokens, "fixRounds": "2 of at most "
+-                                f"{self.s.max_rounds}", "note": "sizes are not measured yet"}}
++                "assumptions": {"outputPerCall": est, "fixRounds": f"{fixes} of at most {self.s.max_rounds}",
++                                "judgeRounds": fixes, "note": "sizes are not measured yet",
++                                "instructions": self.instructions_id}}
++
++    # ------------------------------------------------------------------------------------------------
++    # The calls
++
++    def _json(self, stage: str, task: str, shared: dict[str, Any] | None = None) -> Any:
++        """A JSON reply, asked again once when it is not one object; None when the call failed."""
++        try:
++            parsed, reply = self.call(stage, "all", 0, task, shared)
++            if not isinstance(parsed, dict):
++                self.log(f"  {stage}: the reply was not one JSON object ({reply.get('status')}); asking again")
++                parsed, reply = self.call(stage, "all", 1, task + "\nYOUR PREVIOUS REPLY WAS NOT ONE COMPLETE JSON "
++                                          "OBJECT; REPLY AGAIN IN FULL.", shared)
++        except CallError:
++            return None
++        if not isinstance(parsed, dict):
++            self.failures.append({"key": f"{stage}.all", "code": "unusable_reply", "error": "not one JSON object"})
++            return None
++        return parsed
++
++    def _get_tests(self, stage: str, task: str) -> list[dict[str, Any]]:
++        """New tests from a TESTS or COVER reply: quotations checked (one repair call), then each test validated."""
++        parsed = self._json(stage, task)
++        if parsed is None:
++            return []
++        evidence = {f"{stage}:{k}": {kk: v[kk] for kk in ("page", "part", "quote") if kk in v}
++                    for k, v in (parsed.get("evidence") or {}).items() if isinstance(v, dict)}
++        new = cs.clean(parsed, len(self.tests) + 1, stage)
++        for test in new:
++            test["ev"] = [f"{stage}:{e}" for e in test["ev"]]
++        missing = [{**m, "ev": [f"{stage}:{e}" for e in m.get("ev") or []]} for m in parsed.get("missing") or []
++                   if isinstance(m, dict)]
++        holder = {t["id"]: {"ev": {"primary": None, "supporting": t["ev"]}} for t in new}
++        for i, m in enumerate(missing):
++            holder[f"missing{i}"] = {"ev": {"primary": None, "supporting": m["ev"]}}
++        try:
++            self.verify_and_repair(self.whole(), holder, evidence, f"{stage}_repair")
++        except CallError:
++            pass  # the quotations stay unverified; the tests that rely on them are unusable
++        self.evidence.update(evidence)
++        verified = {k for k, v in evidence.items() if (v.get("check") or {}).get("state") in VERIFIED}
++        out = []
++        for test in new:
++            bad = [e for e in test["ev"] if e not in verified]
++            test["ev"] = [e for e in test["ev"] if e in verified]
++            checked = cs.validate(test, self.visit_ids, self.input_ids, self.evidence)
++            if bad:
++                checked = {**checked, "unusable": True,
++                           "problems": (checked.get("problems") or []) + [f"quotation(s) {', '.join(bad)} not found on "
++                                                                         "their page"]}
++            out.append(checked)
++        self.missing += [{**m, "source": stage, "verified": all(e in verified for e in m["ev"])} for m in missing]
++        return out
++
++    def _program(self, stage: str, task: str, attempt: int) -> tuple[str | None, list[dict[str, Any]], list[str]]:
++        try:
++            _, reply = self.call(stage, "all", attempt, task, self.shared)
++        except CallError as error:
++            return None, [], [f"{error.code}: {error}"]
++        if reply.get("status") != "complete":
++            return None, [], [f"the reply was {reply.get('status')}"]
++        return prog.extract(reply.get("text"))
++
++    def _judge(self, rnd: int, failures: list[dict[str, Any]], results: dict[str, Any]) -> dict[str, dict[str, Any]]:
++        """Verdicts by failure key. A failure the judge did not answer stays the program's."""
++        by_test = {t["id"]: t for t in self.tests}
++        book = srq.rule_book(self.vmap)
++        visits = {v["id"]: v for v in book.get("visits") or []}
++        rules = {r["id"]: r for r in book.get("rules") or []}
++        cases, keys = [], {}
++        for n, f in enumerate(failures, 1):
++            fid = f"F{n:02d}"
++            keys[fid] = checks.failure_key(f)
++            test = by_test.get(f["test"]) or {}
++            value = (results.get(f["test"]) or {}).get("result") or {}
++            entries = [e for e in value.get("visits") or [] if e.get("visit") == f.get("visit")] if f.get("visit") \
++                else [value.get("ended")]
++            cited = {r for e in entries if isinstance(e, dict) for r in e.get("rules") or []}
++            cases.append({"failure": fid, "problem": f["message"], "test": test.get("id"), "about": test.get("about"),
++                          "record": test.get("record"),
++                          "expect": (test.get("expect") or {}).get(f["visit"]) if f.get("visit") else
++                          {"ended": test.get("ended")},
++                          "quotations": [{"page": (self.evidence.get(e) or {}).get("page"),
++                                          "quote": (self.evidence.get(e) or {}).get("quote")} for e in test.get("ev") or []],
++                          "programGave": entries,
++                          "ruleBook": {"visit": visits.get(f.get("visit")),
++                                       "rules": [rules[r] for r in sorted(cited) if r in rules]}})
++        try:
++            parsed, _ = self.call("judge", "all", rnd, srq.task_judge(cases), self.shared)
++        except CallError:
++            return {}
++        out: dict[str, dict[str, Any]] = {}
++        for v in (parsed or {}).get("verdicts") or [] if isinstance(parsed, dict) else []:
++            if isinstance(v, dict) and v.get("failure") in keys:
++                verdict = {**v, "round": rnd, "key": keys[v["failure"]],
++                           "test": failures[int(v["failure"][1:]) - 1]["test"],
++                           "message": failures[int(v["failure"][1:]) - 1]["message"]}
++                out[keys[v["failure"]]] = verdict
++                self.verdicts.append(verdict)
++        return out
+ 
+     # ------------------------------------------------------------------------------------------------
+     def execute(self) -> dict[str, Any]:
+@@ -102,94 +251,162 @@
+         self.check_size()
+         plan = self.plan()
+         (self.out / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+-        self.log(f"{len(self.cases)} cases; estimate {plan['totals']['calls']} calls, "
+-                 f"{(plan['cost'] or {}).get('total', 'unknown')} USD")
+-        code: str | None = None
+-        check: dict[str, Any] = {"passed": 0, "of": len(self.cases), "failures": ["no program yet"], "results": {}}
+-        rounds: list[dict[str, Any]] = []
+-        for attempt in range(self.s.max_rounds + 1):
+-            stage = "write" if attempt == 0 else "fix"
+-            task = srq.task_write(self.program_map, self.cases) if attempt == 0 else \
+-                srq.task_fix(self.program_map, self.cases, code, check["failures"][:self.s.max_failures_sent])
+-            try:
+-                _, reply = self.call(stage, "all", attempt, task)
+-            except CallError as error:
+-                rounds.append({"round": attempt, "stage": stage, "failed": f"{error.code}: {error}"})
+-                break
+-            if reply.get("status") != "complete":
+-                rounds.append({"round": attempt, "stage": stage, "failed": f"reply {reply.get('status')}"})
+-                break
+-            code = prog.extract(reply.get("text")) or code
+-            check = checks.check_all(prog.extract(reply.get("text")), self.cases, self.names)
+-            rounds.append({"round": attempt, "stage": stage, "passed": check["passed"], "of": check["of"],
+-                           "failures": len(check["failures"])})
+-            self.log(f"  {stage} {attempt}: {check['passed']}/{check['of']} cases pass")
+-            if not check["failures"]:
++        self.log(f"estimate {plan['totals']['calls']} calls, {(plan['cost'] or {}).get('total', 'unknown')} USD")
++        answers = prog.load_settings(self.out)
++
++        # 1. Independent tests.
++        self.tests = self._get_tests("tests", srq.task_tests(self.vocab))
++        usable = [t for t in self.tests if not t.get("unusable")]
++        self.log(f"  tests: {len(usable)} usable of {len(self.tests)} ({sum(t['hidden'] for t in usable)} hidden)")
++
++        # 2. The program, from the rule book and the shown tests.
++        def shown() -> list[str]:
++            return [cs.compact(t) for t in self.tests if not t.get("unusable") and not t.get("rejected")
++                    and not t.get("onHold") and not t["hidden"]]
++        code, declared, problems = self._program("write", srq.task_write(shown()), 0)
++        rounds: list[dict[str, Any]] = [{"round": 0, "stage": "write", "replyProblems": problems}]
++        judged: dict[str, dict[str, Any]] = {}
++        covered = False
++        result: dict[str, Any] = {}
++        for rnd in range(self.s.max_rounds + 1):
++            result = checks.check_all(code, answers, self.tests, self.names, self.visit_ids, self.rule_ids)
++            # 4. Once: tests for the rules no result cites, from their protocol passages.
++            if not covered and code and not prog.source_problems(code) and self.rule_ids - result["cited"]:
++                covered = True
++                passages = cs.uncovered_passages(self.vmap, result["cited"])
++                if passages:
++                    have = [f"{t['id']}: {t.get('about')}" for t in self.tests]
++                    self.tests += self._get_tests("cover", srq.task_cover(self.vocab, passages, have))
++                    result = checks.check_all(code, answers, self.tests, self.names, self.visit_ids, self.rule_ids)
++            # 5. The judge: who is wrong, for each failed expectation not judged before.
++            open_failures = [f for f in result["failures"] if f["kind"] == "expect"
++                             and checks.failure_key(f) not in judged]
++            if open_failures:
++                judged.update(self._judge(rnd, open_failures[:self.s.max_judged], result["results"]))
++                self._apply_verdicts(judged)
++            fix = self._what_to_fix(result, judged)
++            rounds[-1].update({"passed": result["passed"], "of": result["of"], "hidden": result["hidden"],
++                               "toFix": len(fix)})
++            self.log(f"  round {rnd}: {result['passed']}/{result['of']} tests pass; {len(fix)} things to fix")
++            if not fix or rnd == self.s.max_rounds or self.halted:
+                 break
+-        return self._write(code, check, rounds, plan, started)
++            # 6. Fix what is the program's.
++            new_code, new_declared, problems = self._program(
++                "fix", srq.task_fix(code, declared, fix[:self.s.max_failures_sent]), rnd + 1)
++            rounds.append({"round": rnd + 1, "stage": "fix", "replyProblems": problems})
++            if new_code:
++                code, declared = new_code, new_declared or declared
++        final = checks.check_all(code, answers, self.tests, self.names, self.visit_ids, self.rule_ids)
++        return self._write(code, declared, answers, final, rounds, plan, started)
++
++    def _apply_verdicts(self, judged: dict[str, dict[str, Any]]) -> None:
++        by_test = {t["id"]: t for t in self.tests}
++        for verdict in judged.values():
++            test = by_test.get(verdict.get("test"))
++            if not test:
++                continue
++            if verdict.get("verdict") == "test_wrong":
++                test["rejected"] = {"why": verdict.get("why"), "round": verdict.get("round")}
++            elif verdict.get("verdict") == "unclear":
++                test["onHold"] = {"question": verdict.get("question") or verdict.get("why"), "round": verdict.get("round")}
++
++    def _what_to_fix(self, result: dict[str, Any], judged: dict[str, dict[str, Any]]) -> list[str]:
++        """Everything the program must change: every failed check that holds for every protocol, every failed
++        expectation the judge put on the program (or did not answer), and every rule no result cites."""
++        out: list[str] = []
++        held = {t["id"] for t in self.tests if t.get("rejected") or t.get("onHold")}
++        for f in result["failures"]:
++            if f.get("test") in held:
++                continue
++            verdict = judged.get(checks.failure_key(f))
++            if f["kind"] != "expect" or verdict is None:
++                out.append(f["message"])
++            elif verdict.get("verdict") in ("program_wrong", "rule_book_wrong"):
++                note = " (the rule book misreads the protocol here: follow the protocol)" \
++                    if verdict["verdict"] == "rule_book_wrong" else ""
++                out.append(f"{f['message']} Judge: {verdict.get('why')}{note}")
++        if result.get("of"):
++            # Asked once per rule: if the tests never trigger it, asking again would only repeat a paid call. A rule
++            # still cited by no result at the end is reported as not exercised (the run is not complete).
++            for rid in sorted(self.rule_ids - result["cited"] - self.asked_uncited):
++                rule = (self.vmap.get("rules") or {}).get(rid) or {}
++                self.asked_uncited.add(rid)
++                out.append(f"{rid} ({rule.get('name')}) is cited by no result of any test: check that the program "
++                           "applies it, and list it in \"rules\" on every entry it decides.")
++        return out
++
++    # ------------------------------------------------------------------------------------------------
++    def _write(self, code, declared, answers, final, rounds, plan, started) -> dict[str, Any]:
++        from .report import report_markdown
+ 
+-    def _write(self, code, check, rounds, plan, started) -> dict[str, Any]:
+-        summary = us.summarize(self.usage_records, self.s.hit_rate_floor)
+-        saved = []
++        all_saved = []
+         for path in sorted((self.out / "calls").glob("*.json")):
+             reply = (json.loads(path.read_text(encoding="utf-8")).get("reply") or {})
+             counts = us.normalize(reply.get("usage"))
+-            saved.append({"key": path.stem, "stage": path.stem.split(".")[0], "usage": counts, "reused": False,
+-                          "status": reply.get("status"),
+-                          "cost": us.cost(self.s.model, counts, self.s.cache_ttl, tier=us.tier_of(reply))})
+-        calls_ok = not self.failures and not any(r.get("failed") for r in rounds)
+-        complete = calls_ok and not check["failures"]
+-        cover = case_mod.coverage(self.vmap, self.cases)
+-        report = {"scheduleVersion": "1.0", "instructions": self.instructions_id, "model": self.s.model,
+-                  "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%S"),
+-                  "visitMap": str(self.visits_path), "complete": complete, "callsComplete": calls_ok,
+-                  "cases": {"passed": check["passed"], "of": check["of"]}, "rounds": rounds,
+-                  "failuresLeft": check["failures"], "conditions": cover,
+-                  "visitMapOpenItems": (self.vmap.get("counts") or {}).get("blocking"),
+-                  "usage": {"estimated": plan, "actual": us.summarize(saved, self.s.hit_rate_floor),
+-                            "thisInvocation": summary}, "failedCalls": self.failures}
++            all_saved.append({"key": path.stem, "stage": path.stem.split(".")[0], "usage": counts, "reused": False,
++                              "status": reply.get("status"),
++                              "cost": us.cost(self.s.model, counts, self.s.cache_ttl, tier=us.tier_of(reply))})
++        calls_ok = not self.failures
++        uncited = sorted(self.rule_ids - final["cited"]) if final.get("of") else sorted(self.rule_ids)
++        unanswered = [s for s in declared if s.get("name") not in answers]
++        rejected = [t for t in self.tests if t.get("rejected")]
++        on_hold = [t for t in self.tests if t.get("onHold")]
++        book_wrong = [v for v in self.verdicts if v.get("verdict") == "rule_book_wrong"]
++        complete = bool(calls_ok and code and final["of"] and not final["failures"] and not uncited)
++        questions = [{"from": "setting", "name": s.get("name"), "question": s.get("question"), "choices": s.get("choices"),
++                      "why": s.get("why"), "ask": s.get("ask")} for s in unanswered]
++        questions += [{"from": "judge", "test": t["id"], "question": t["onHold"].get("question")} for t in on_hold]
++        report = {
++            "scheduleVersion": "2.0", "instructions": self.instructions_id, "model": self.s.model, "started": started,
++            "finished": time.strftime("%Y-%m-%dT%H:%M:%S"), "ruleBook": str(self.visits_path),
++            "complete": complete, "readyForUse": complete and not unanswered and not on_hold and not book_wrong,
++            "callsComplete": calls_ok, "failedCalls": self.failures,
++            "tests": {"passed": final["passed"], "of": final["of"], "hidden": final["hidden"],
++                      "written": len(self.tests), "unusable": sum(bool(t.get("unusable")) for t in self.tests),
++                      "rejected": len(rejected), "onHold": len(on_hold)},
++            "rounds": rounds, "failuresLeft": [f["message"] for f in final["failures"]],
++            "rulesNotExercised": uncited, "ruleBookWrong": book_wrong, "verdicts": self.verdicts,
++            "settings": {"declared": declared, "answered": answers, "unanswered": [s.get("name") for s in unanswered]},
++            "questions": questions, "missingFromRuleBook": self.missing,
++            "usage": {"estimated": plan, "actual": us.summarize(all_saved, self.s.hit_rate_floor),
++                      "thisInvocation": us.summarize(self.usage_records, self.s.hit_rate_floor)},
++        }
+         if code:
+             (self.out / "schedule.py").write_text(code, encoding="utf-8")
+-        cases_out = [{**c, "outcome": check["results"].get(c["id"])} for c in self.cases]
+-        (self.out / "cases.json").write_text(json.dumps(cases_out, ensure_ascii=False, indent=1), encoding="utf-8")
++        (self.out / "settings.json").write_text(json.dumps({"declared": declared, "answers": answers},
++                                                           ensure_ascii=False, indent=1), encoding="utf-8")
++        tests_out = [{**t, "outcome": final["results"].get(t["id"])} for t in self.tests]
++        (self.out / "tests.json").write_text(json.dumps({"tests": tests_out, "evidence": self.evidence},
++                                                        ensure_ascii=False, indent=1), encoding="utf-8")
+         (self.out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+-        (self.out / "report.md").write_text(report_markdown(report, cases_out, self.names), encoding="utf-8")
++        (self.out / "report.md").write_text(report_markdown(report, tests_out, self.names), encoding="utf-8")
+         return {**report, "out": str(self.out)}
+ 
+ 
+-def report_markdown(report: dict[str, Any], cases: list[dict[str, Any]], names: dict[str, str]) -> str:
+-    lines = ["# Schedule program", "",
+-             f"**{'Complete' if report['complete'] else 'Not complete'}:** {report['cases']['passed']} of "
+-             f"{report['cases']['of']} cases pass. Model {report['model']}, instructions {report['instructions']}.", "",
+-             "| Round | Stage | Cases passing | Failures |", "|---|---|---|---|"]
+-    for r in report["rounds"]:
+-        lines.append(f"| {r['round']} | {r['stage']} | {r.get('passed', '—')}/{r.get('of', '—')} | "
+-                     f"{r.get('failures', r.get('failed'))} |")
+-    if report["failuresLeft"]:
+-        lines += ["", "## Failures left", ""] + [f"- {f}" for f in report["failuresLeft"][:100]]
+-    cover = report["conditions"]
+-    lines += ["", "## Conditions", "",
+-              f"{len(cover['exercised'])} conditions are exercised by the cases; not exercised: "
+-              f"{', '.join(cover['notExercised']) or 'none'}; on links or activities only (they change what is done, "
+-              f"not dates): {len(cover['onlyOnLinksOrActivities'])}."]
+-    first = next((c for c in cases if c["id"].startswith("path-") and (c.get("outcome") or {}).get("result")), None)
+-    if first:
+-        lines += ["", f"## Example: {first['about']}", "", "| Visit | n | Status | Date | Window | Waiting for | Because |",
+-                  "|---|---|---|---|---|---|---|"]
+-        for e in first["outcome"]["result"].get("visits") or []:
+-            window = f"{e.get('earliest') or ''}–{e.get('latest') or ''}" if e.get("earliest") or e.get("latest") else ""
+-            lines.append(f"| {e.get('visit')} {names.get(e.get('visit'), '')} | {e.get('n', '')} | {e.get('status')} | "
+-                         f"{e.get('date') or ''} | {window} | {e.get('waiting') or ''} | "
+-                         f"{str(e.get('because') or '').replace('|', '/')} |")
+-    return "\n".join(lines) + "\n"
+-
+-
+-def dates_for(schedule_dir: Path, record: dict[str, Any]) -> dict[str, Any]:
+-    """One participant's dates from a protocol's saved schedule program."""
+-    code = (Path(schedule_dir) / "schedule.py").read_text(encoding="utf-8")
+-    ran = prog.run(code, record)
+-    if not ran.get("ok"):
+-        return {"ok": False, "error": ran.get("error")}
+-    problems = prog.result_problems(ran["value"])
+-    return {"ok": not problems, "problems": problems, "result": ran["value"]}
+-
++def check_saved(step1: Path, out: Path | None = None) -> dict[str, Any]:
++    """Run every saved test on the saved program with the current answers: no AI, no cost. Use it after a person has
++    answered a setting in settings.json."""
++    step1 = Path(step1)
++    out = Path(out) if out else step1 / "schedule"
++    vmap = json.loads((step1 / "visits" / "visits.json").read_text(encoding="utf-8"))
++    code = (out / "schedule.py").read_text(encoding="utf-8") if (out / "schedule.py").is_file() else None
++    saved = json.loads((out / "tests.json").read_text(encoding="utf-8"))
++    tests = [{k: v for k, v in t.items() if k != "outcome"} for t in saved["tests"]]
++
++    def ids(kind: str) -> set[str]:
++        return {k for k, v in (vmap.get(kind) or {}).items() if not v.get("removed")}
++    names = {vid: v.get("name") or "" for vid, v in (vmap.get("visits") or {}).items()}
++    result = checks.check_all(code, prog.load_settings(out), tests, names, ids("visits"), ids("rules"))
++    return {"passed": result["passed"], "of": result["of"], "hidden": result["hidden"],
++            "failures": [f["message"] for f in result["failures"]],
++            "rulesNotExercised": sorted(ids("rules") - result["cited"])}
++
++
++def dates_for(step1: Path, record: dict[str, Any], out: Path | None = None) -> dict[str, Any]:
++    """One participant's dates from the protocol's saved program and its answered settings."""
++    step1 = Path(step1)
++    vmap = json.loads((step1 / "visits" / "visits.json").read_text(encoding="utf-8"))
++
++    def ids(kind: str) -> set[str]:
++        return {k for k, v in (vmap.get(kind) or {}).items() if not v.get("removed")}
++    return prog.dates_for(Path(out) if out else step1 / "schedule", record, ids("visits"), ids("rules"))
+--- a/backend/app/protocol_v3/schedule/report.py
++++ b/backend/app/protocol_v3/schedule/report.py
+@@ -0,0 +1,78 @@
++"""report.md: step 3 for a person to read. Whether the program is complete and ready, the questions to answer, what
++the judge decided, what is left, and the dated calendar of each typical participant (the part a person glances at)."""
++
++from __future__ import annotations
++
++from typing import Any
++
++
++def _cell(value: Any) -> str:
++    return str(value if value not in (None, "") else "").replace("|", "/").replace("\n", " ")
++
++
++def calendar_rows(result: dict[str, Any], names: dict[str, str]) -> list[str]:
++    lines = ["| Visit | n | Status | Date | Window | Waiting for | Because | Rules |", "|---|---|---|---|---|---|---|---|"]
++    for e in result.get("visits") or []:
++        window = f"{e.get('earliest') or ''} – {e.get('latest') or ''}" if e.get("earliest") or e.get("latest") else ""
++        lines.append(f"| {_cell(e.get('visit'))} {_cell(names.get(e.get('visit'), ''))} | {_cell(e.get('n'))} | "
++                     f"{_cell(e.get('status'))} | {_cell(e.get('date'))} | {_cell(window)} | {_cell(e.get('waiting'))} | "
++                     f"{_cell(e.get('because'))} | {_cell(', '.join(e.get('rules') or []))} |")
++    ended = result.get("ended")
++    if ended:
++        lines.append(f"\nParticipation ends on {ended.get('date')}: {_cell(ended.get('why'))}.")
++    return lines
++
++
++def report_markdown(report: dict[str, Any], tests: list[dict[str, Any]], names: dict[str, str]) -> str:
++    t = report["tests"]
++    status = "Complete" if report["complete"] else "Not complete"
++    ready = "ready for use" if report["readyForUse"] else "not ready for use yet"
++    out = ["# Schedule program", "",
++           f"**{status}, {ready}.** {t['passed']} of {t['of']} tests pass ({t['hidden']['passed']} of "
++           f"{t['hidden']['of']} hidden tests the program writer never saw). Tests written {t['written']}: unusable "
++           f"{t['unusable']}, rejected by the judge {t['rejected']}, on hold {t['onHold']}. Model {report['model']}, "
++           f"instructions {report['instructions']}.", ""]
++    if not report["callsComplete"]:
++        out += ["**Some calls failed:** " + "; ".join(f"{f.get('key')}: {str(f.get('error'))[:120]}"
++                                                     for f in report["failedCalls"][:5]), ""]
++    out += ["## Questions for a person", ""]
++    for q in report["questions"]:
++        choices = f" (choices: {', '.join(str(c) for c in q['choices'])})" if q.get("choices") else ""
++        where = f"setting `{q['name']}`" if q["from"] == "setting" else f"test {q.get('test')}"
++        out.append(f"- **{where}**: {_cell(q.get('question'))}{choices} {_cell(q.get('why'))}")
++    if not report["questions"]:
++        out.append("None.")
++    out += ["", "Answer a setting in `settings.json` (`\"answers\": {\"name\": value}`) and run "
++                "`python -m app.protocol_v3.schedule <step-1 folder> --check`: no AI, no cost."]
++    out += ["", "## Rounds", "", "| Round | Stage | Tests passing | Hidden passing | Things to fix |", "|---|---|---|---|---|"]
++    for r in report["rounds"]:
++        hidden = r.get("hidden") or {}
++        out.append(f"| {r['round']} | {r['stage']} | {r.get('passed', '—')}/{r.get('of', '—')} | "
++                   f"{hidden.get('passed', '—')}/{hidden.get('of', '—')} | {r.get('toFix', '—')} |")
++    if report["failuresLeft"]:
++        out += ["", "## Failures left", ""] + [f"- {_cell(f)}" for f in report["failuresLeft"][:100]]
++    if report["rulesNotExercised"]:
++        out += ["", "## Rules no test result cites", "",
++                ", ".join(report["rulesNotExercised"]) + ": either the program does not apply them or no test triggers "
++                                                          "them."]
++    if report["verdicts"]:
++        out += ["", "## What the judge decided", "", "| Test | Verdict | Why | Failures |", "|---|---|---|---|"]
++        rows: dict[tuple[Any, Any, Any], int] = {}
++        for v in report["verdicts"]:  # one row per test, verdict and reason (a test can fail on several values)
++            key = (v.get("test"), v.get("verdict"), v.get("why"))
++            rows[key] = rows.get(key, 0) + 1
++        for (test, verdict, why), n in rows.items():
++            out.append(f"| {_cell(test)} | {_cell(verdict)} | {_cell(why)} | {n} |")
++    if report["ruleBookWrong"]:
++        out += ["", "**The judge found the rule book (step 2) misreading the protocol** in "
++                f"{len(report['ruleBookWrong'])} place(s); the program follows the protocol. Fix step 2 before use."]
++    if report["missingFromRuleBook"]:
++        out += ["", "## Found by the test writer but not in the rule book", ""]
++        out += [f"- {_cell(m.get('text'))}{'' if m.get('verified') else ' (its quotation was not found)'}"
++                for m in report["missingFromRuleBook"]]
++    typical = [x for x in tests if x.get("typical") and (x.get("outcome") or {}).get("result")]
++    if typical:
++        out += ["", "## Typical participants (what a person checks at a glance)"]
++        for x in typical:
++            out += ["", f"### {x['id']}: {_cell(x.get('about'))}", ""] + calendar_rows(x["outcome"]["result"], names)
++    return "\n".join(out) + "\n"
+--- a/backend/app/protocol_v3/schedule/__main__.py
++++ b/backend/app/protocol_v3/schedule/__main__.py
+@@ -1,11 +1,14 @@
+-"""python -m app.protocol_v3.schedule <step-1 folder> [--out <folder>] [--plan | --no-calls] [--record <record.json>]
++"""python -m app.protocol_v3.schedule <step-1 folder> [--out <folder>] [--plan | --no-calls | --check | --record r.json]
+ 
+-Writes a protocol's schedule program from its visit map (<step-1>/visits/visits.json) and checks it on every case made
+-from that map, fixing it up to --rounds times. Writes to <out> (default <step-1>/schedule): schedule.py, cases.json,
+-report.json, report.md, plan.json, calls/.
+-
+---plan prints the estimate with no call; --no-calls rebuilds from saved replies; --record runs the saved program on one
+-participant's record and prints their dates (no AI).
++Writes the protocol's program from its schedule rule book (<step-1>/visits/visits.json, step 2 with instructions vi-2)
++and checks it against tests written independently from the protocol. Writes to <out> (default <step-1>/schedule):
++schedule.py, settings.json, tests.json, report.json, report.md, plan.json, calls/.
++
++--plan     the estimate, no call
++--no-calls rebuild from saved replies, no call
++--check    rerun every saved test on the saved program with the answers in settings.json (no AI): after a person
++           answers a setting
++--record   one participant's dates from the saved program (no AI)
+ """
+ 
+ from __future__ import annotations
+@@ -17,7 +20,7 @@
+ 
+ from ..conditions.run import StopRun
+ from . import requests as srq
+-from .run import ScheduleRun, ScheduleSettings, dates_for
++from .run import ScheduleRun, ScheduleSettings, check_saved, dates_for
+ 
+ BACKEND = Path(__file__).resolve().parents[3]
+ 
+@@ -27,10 +30,11 @@
+                                      formatter_class=argparse.RawDescriptionHelpFormatter)
+     parser.add_argument("step1", type=Path)
+     parser.add_argument("--out", type=Path)
+-    parser.add_argument("--visits", type=Path, help="the visit map (default <step-1>/visits/visits.json)")
++    parser.add_argument("--visits", type=Path, help="the rule book (default <step-1>/visits/visits.json)")
+     parser.add_argument("--plan", action="store_true")
+     parser.add_argument("--no-calls", action="store_true")
+-    parser.add_argument("--record", type=Path, help="a participant record: print their dates from the saved program")
++    parser.add_argument("--check", action="store_true", help="rerun the saved tests with the current answers; no AI")
++    parser.add_argument("--record", type=Path, help="a participant's record: print their dates (no AI)")
+     parser.add_argument("--rounds", type=int, default=3, help="fix rounds after the first program (default 3)")
+     parser.add_argument("--model")
+     parser.add_argument("--reasoning-effort", default="medium")
+@@ -41,9 +45,16 @@
+     out = args.out or (args.step1 / "schedule")
+ 
+     if args.record:
+-        result = dates_for(out, json.loads(args.record.read_text(encoding="utf-8")))
++        result = dates_for(args.step1, json.loads(args.record.read_text(encoding="utf-8")), out)
+         print(json.dumps(result, ensure_ascii=False, indent=1))
+         return 0 if result.get("ok") else 1
++    if args.check:
++        result = check_saved(args.step1, out)
++        print(f"Tests passing: {result['passed']} of {result['of']} (hidden {result['hidden']['passed']} of "
++              f"{result['hidden']['of']}); rules no result cites: {', '.join(result['rulesNotExercised']) or 'none'}")
++        for failure in result["failures"][:20]:
++            print(f"  - {failure}")
++        return 0 if not result["failures"] else 1
+ 
+     try:
+         from dotenv import load_dotenv
+@@ -68,19 +79,24 @@
+             run.check_size()
+             plan = run.plan()
+             (out / "plan.json").write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+-            (out / "cases.json").write_text(json.dumps(run.cases, ensure_ascii=False, indent=1), encoding="utf-8")
+-            print(f"Cases made from the visit map: {len(run.cases)}; planned calls {plan['totals']['calls']}; "
+-                  f"estimated cost USD {(plan['cost'] or {}).get('total')} (sizes not measured yet)")
+-            print(f"Wrote {out / 'plan.json'} and {out / 'cases.json'}")
++            print(f"Planned calls {plan['totals']['calls']}; rule book {plan['ruleBookTokens']:,} tokens; estimated "
++                  f"cost USD {(plan['cost'] or {}).get('total')} (if reasoning doubles output "
++                  f"{(plan['cost'] or {}).get('outputIfReasoningDoublesIt')}); sizes not measured yet")
++            print(f"Wrote {out / 'plan.json'}")
+             return 0
+         result = run.execute()
+     except StopRun as error:
+         print(f"Stopped: {error}")
+         return 2
+-    print(f"Cases passing: {result['cases']['passed']} of {result['cases']['of']}; "
+-          f"{'COMPLETE' if result['complete'] else 'NOT COMPLETE'}")
++    t = result["tests"]
++    print(f"Tests passing: {t['passed']} of {t['of']} (hidden {t['hidden']['passed']} of {t['hidden']['of']}); "
++          f"written {t['written']}, unusable {t['unusable']}, rejected by the judge {t['rejected']}, on hold "
++          f"{t['onHold']}. {'COMPLETE' if result['complete'] else 'NOT COMPLETE'}; "
++          f"{'ready for use' if result['readyForUse'] else 'not ready for use'}.")
+     for failure in result["failuresLeft"][:10]:
+         print(f"  - {failure}")
++    if result["questions"]:
++        print(f"Questions for a person: {len(result['questions'])} (report.md)")
+     print(f"Wrote {result['out']}")
+     return 0
+ 
+--- a/backend/app/flowmap/pipeline.py
++++ b/backend/app/flowmap/pipeline.py
+@@ -12,8 +12,9 @@
+    and link with page quotes, questions for a person, and every complete path, computed by the program
+    (`app.protocol_v3.visits`; `--no-visits` skips it). It finds the conditions itself and does not wait for stage 2,
+    which only the flow map (3) still reads. The flow map does not read the rule book.
+-2c. **schedule** (`<out>/step1/schedule`): the protocol's schedule program, written by the AI from the visit map and
+-   accepted when it passes every case made from that map (`app.protocol_v3.schedule`; `--no-schedule` skips it).
++2c. **schedule** (`<out>/step1/schedule`): the protocol as code: one Python program written by the AI from the rule
++   book, checked against tests a separate request writes from the protocol pages alone, with a judge deciding who is
++   wrong when they disagree (`app.protocol_v3.schedule`; `--no-schedule` skips it).
+ 3. **flow map** (`<out>/step1/flowmap`): the map drawn from the conditions, checked, corrected, with traceability and
+    the proof report (`app.flowmap.draw`).
+ 4. **review** (`<out>/review`): the checker's problems, the inputs the app must collect, the flowchart, and the
+@@ -112,7 +113,10 @@
+     folder = step1 / "schedule"
+     found = _load(step1 / "visits" / "visits.json")
+     if not found or not (found.get("run") or {}).get("callsComplete", True):
+-        stage("schedule", "waiting", "needs a finished visit map first")
++        stage("schedule", "waiting", "needs a finished rule book first")
++        return
++    if found.get("visitInventoryVersion") != "2.0":
++        stage("schedule", "waiting", "needs the schedule rule book (step 2, vi-2); this is an older visit map")
+         return
+     mode = [] if live else (["--no-calls"] if _has_saved_calls(folder) else ["--plan"])
+     try:
+@@ -123,11 +127,15 @@
+     report = _load(folder / "report.json")
+     if mode == ["--plan"]:
+         plan = _load(folder / "plan.json") or {}
+-        stage("schedule", "planned", f"no calls made; {plan.get('cases')} cases from the visit map; estimate "
++        stage("schedule", "planned", f"no calls made; {(plan.get('totals') or {}).get('calls')} calls planned; estimate "
+                                      f"{(plan.get('cost') or {}).get('total')} USD. Rerun with --live to write it.",
+               exitCode=code)
+     elif code == 0 and report:
+-        detail = f"{report['cases']['passed']} of {report['cases']['of']} cases pass"
++        tests = report.get("tests") or {}
++        detail = (f"{tests.get('passed')} of {tests.get('of')} independent tests pass "
++                  f"({(tests.get('hidden') or {}).get('passed')} of {(tests.get('hidden') or {}).get('of')} hidden); "
++                  f"{len(report.get('questions') or [])} questions for a person"
++                  + ("" if report.get("readyForUse") else "; not ready for use"))
+         status = ("done" if live else "rebuilt") if report.get("callsComplete") else "incomplete"
+         stage("schedule", status, detail, exitCode=code, complete=report.get("complete"))
+     else:
+--- a/backend/tests/test_protocol_v3_schedule.py
++++ b/backend/tests/test_protocol_v3_schedule.py
+@@ -0,0 +1,459 @@
++"""Step 3, the protocol as code (app/protocol_v3/schedule), on the test protocol's rule book, with a scripted model.
++
++No network and no cost. The scripted model plays every role:
++- an independent test writer, which writes one wrong test on purpose;
++- a first program with a bug (Month 1 counted as two months);
++- a judge;
++- a corrected program.
++These tests prove the plumbing and the program's own checks:
++- the test writer never sees the rule book;
++- the program writer never sees the hidden tests;
++- expected dates are worked out by the program;
++- the judge rejects the wrong test and the program is fixed, never bent to it;
++- untested rules are covered;
++- the checks that hold for every protocol catch a program that rewrites the past;
++- answering a setting needs no AI.
++They do not prove the model's judgement.
++"""
++
++import copy
++import json
++
++import pytest
++
++from app.protocol_v3.conditions.run import StopRun
++from app.protocol_v3.schedule import cases as cs
++from app.protocol_v3.schedule import checks
++from app.protocol_v3.schedule import contract as ct
++from app.protocol_v3.schedule import program as prog
++from app.protocol_v3.schedule.run import ScheduleRun, ScheduleSettings, check_saved, dates_for
++from app.protocol_v3.visits.run import VisitRun, VisitSettings
++
++import test_protocol_v3_rulebook as rb
++from test_protocol_v3_visits import ANNUAL, FAIL, FOLLOW, NEURO, WITHDRAW, Scripted, build_step1, ev, protocol_pdf
++
++
++class Client(Scripted):
++    """The scripted model, answering with plain text when the answer is text (a program), JSON otherwise."""
++
++    def call(self, messages, breakpoints=()):
++        self.requests.append(messages)
++        self.breakpoints.append(tuple(breakpoints))
++        answer = self.respond(messages[-1]["content"])
++        return {"text": answer if isinstance(answer, str) else json.dumps(answer), "status": "complete",
++                "usage": self._usage(messages, cached=len(self.requests) > 1), "latency": 0.01}
++
++
++@pytest.fixture
++def step1(tmp_path):
++    """A step-1 folder with its schedule rule book (step 2, vi-2), built by the visits stage with its scripted model."""
++    folder = build_step1(tmp_path / "step1", protocol_pdf())
++    VisitRun(folder, folder / "visits", Scripted(rb.responder()), VisitSettings(parallel=2, per_minute=6000),
++             log=lambda m: None).execute()
++    book = json.loads((folder / "visits" / "visits.json").read_text(encoding="utf-8"))
++    names = {r["name"]: rid for rid, r in book["rules"].items()}
++    # The programs below use these ids.
++    assert names == {"Screen failure leaves the study": "R001",
++                     "Neurological exam after a neurological change": "R002",
++                     "Early termination visit after withdrawal": "R003"}
++    return folder
++
++
++# ------------------------------------------------------------------------------------------------
++# The protocol's program, as the scripted model writes it
++
++CORRECT = '''import datetime
++import calendar
++
++MONTH_ONE = 1
++
++
++def day(text):
++    if not text:
++        return None
++    return datetime.date.fromisoformat(str(text)[:10])
++
++
++def add_months(start, months):
++    # a calendar month keeps the day of the month (the project's counting rule)
++    total = start.month - 1 + months
++    year = start.year + total // 12
++    month = total % 12 + 1
++    if start.day > calendar.monthrange(year, month)[1]:
++        return None
++    return start.replace(year=year, month=month)
++
++
++def first(facts, key, kind):
++    entries = (facts.get(kind) or {}).get(key) or []
++    return entries[0] if entries else None
++
++
++def entered(entry):
++    if not entry:
++        return None
++    return day(entry.get("value")) or day(entry.get("date"))
++
++
++def item(visit, n, status, when=None, because="", rules=None, earliest=None, latest=None, waiting=None,
++         activities=None):
++    return {"visit": visit, "n": n, "status": status, "date": when.isoformat() if when else None,
++            "earliest": earliest.isoformat() if earliest else None,
++            "latest": latest.isoformat() if latest else None, "time": None, "waiting": waiting,
++            "because": because, "rules": rules or [], "activities": activities or []}
++
++
++def compute(facts, this):
++    out = []
++    screening = day((first(facts, "V01", "visits") or {}).get("date"))
++    implant = day((first(facts, "V02", "visits") or {}).get("date"))
++    eligible = first(facts, "I01", "inputs")
++    neuro = entered(first(facts, "I02", "inputs"))
++    withdrawn = entered(first(facts, "I03", "inputs"))
++    if screening:
++        out.append(item("V01", 1, "done", screening, "entered", activities=["Informed consent", "Physical exam"]))
++    else:
++        out.append(item("V01", 1, "waiting", waiting="the screening visit", because="the first visit (p1)"))
++    # R001: a participant who fails screening leaves the study (p1)
++    if eligible and str(eligible.get("value")).lower() in ("no", "false"):
++        when = screening.isoformat() if screening else None
++        return {"visits": out, "ended": {"date": when, "why": "screen failure", "rules": ["R001"]}, "notes": []}
++
++    def exam(base, when):
++        # R002: a neurological change adds a neurological exam at each later visit (p2)
++        if neuro and when and when > neuro:
++            return base + ["Neurological exam"], ["R002"]
++        return base, []
++
++    if implant:
++        out.append(item("V02", 1, "done", implant, "entered", activities=["Physical exam"]))
++    else:
++        out.append(item("V02", 1, "waiting", waiting="the implant date", because="the implant (p1)"))
++    timed = [("V03", MONTH_ONE, 7), ("V04", 6, 14), ("V05", 12, 0), ("V05", 24, 0), ("V05", 36, 0)]
++    for vid, months, window in timed:
++        n = 1 if vid != "V05" else months // 12
++        done = first(facts, vid, "visits") if n == 1 else None
++        if done:
++            when = day(done.get("date"))
++            acts, rules = exam(["Physical exam", "CT scan"], when)
++            out.append(item(vid, 1, "done", when, "entered", rules, activities=acts))
++            continue
++        if not implant:
++            out.append(item(vid, n, "waiting", waiting="the implant date", because="counted from the implant (p1)"))
++            continue
++        when = add_months(implant, months)
++        if withdrawn and when > withdrawn:
++            # R003: withdrawal ends participation (p3)
++            out.append(item(vid, n, "cancelled", when, "after the withdrawal (p3)", ["R003"]))
++            continue
++        acts, rules = exam(["Physical exam", "CT scan"], when)
++        low = when - datetime.timedelta(days=window) if window else None
++        high = when + datetime.timedelta(days=window) if window else None
++        out.append(item(vid, n, "planned", when, "counted from the implant (p1)", rules, low, high, activities=acts))
++    ended = None
++    if withdrawn:
++        # R003: an early termination visit within 30 days of withdrawal (p3)
++        out.append(item("V06", 1, "planned", None, "within 30 days of withdrawal (p3)", ["R003"], withdrawn,
++                        withdrawn + datetime.timedelta(days=30)))
++        ended = {"date": withdrawn.isoformat(), "why": "withdrawal", "rules": ["R003"]}
++    return {"visits": out, "ended": ended, "notes": []}
++'''
++BUGGY = CORRECT.replace("MONTH_ONE = 1", "MONTH_ONE = 2")
++SETTINGS_NONE = '```json\n{"settings": []}\n```'
++
++
++def reply(code):
++    return f"```python\n{code}```\n{SETTINGS_NONE}\n"
++
++
++# ------------------------------------------------------------------------------------------------
++# The tests, as the independent test writer writes them (from the protocol, with ids and names only)
++
++BASE = {"inputs": {"I01": [{"value": "yes", "date": "2027-01-04"}]},
++        "visits": {"V01": [{"n": 1, "date": "2027-01-04", "status": "done"}],
++                   "V02": [{"n": 1, "date": "2027-01-11", "status": "done"}]}}
++
++
++def record(as_of, inputs=None, visits=None):
++    out = copy.deepcopy(BASE)
++    out["asOf"] = as_of
++    out["inputs"].update(inputs or {})
++    out["visits"].update(visits or {})
++    return out
++
++
++EVIDENCE = {"e1": ev(1, FOLLOW), "e2": ev(1, ANNUAL), "e3": ev(1, FAIL), "e4": ev(3, WITHDRAW), "e5": ev(2, NEURO)}
++TYPICAL = {"id": "t1", "about": "an eligible participant with nothing unusual", "typical": True,
++           "record": record("2027-01-11"),
++           "expect": {"V03": {"status": "dated", "date": {"from": "V02", "add": {"months": 1}, "written": "1 month"},
++                              "earliest": {"from": "V02", "add": {"months": 1, "days": -7}, "written": "1 month (±7 days)"},
++                              "latest": {"from": "V02", "add": {"months": 1, "days": 7}, "written": "1 month (±7 days)"},
++                              "notActivities": ["Neurological exam"]},
++                      "V04": {"status": "dated", "date": {"from": "V02", "add": {"months": 6}, "written": "6 months"}},
++                      "V05": {"status": "dated", "dates": [{"from": "V02", "add": {"years": 1}, "written": "annual"},
++                                                         {"from": "V02", "add": {"years": 2}, "written": "annual"},
++                                                         {"from": "V02", "add": {"years": 3}, "written": "3 years"}]},
++                      "V06": {"status": "absent"}},
++           "ended": False, "ev": ["e1", "e2"]}
++SCREEN_FAILURE = {"id": "t2", "about": "a screen failure leaves the study",
++                  "record": {"asOf": "2027-01-04", "inputs": {"I01": [{"value": "no", "date": "2027-01-04"}]},
++                             "visits": {"V01": [{"n": 1, "date": "2027-01-04", "status": "done"}]}},
++                  "expect": {"V02": {"status": "absent"}, "V03": {"status": "absent"}, "V05": {"status": "absent"}},
++                  "ended": {"date": {"from": "V01", "add": {"days": 0}}}, "ev": ["e3"]}
++WITHDRAWAL = {"id": "t3", "about": "withdrawal after the Month 1 visit",
++              "record": record("2027-03-01", {"I03": [{"value": "2027-03-01", "date": "2027-03-01"}]},
++                               {"V03": [{"n": 1, "date": "2027-02-11", "status": "done"}]}),
++              "expect": {"V04": {"status": "cancelled"}, "V05": {"status": "cancelled"},
++                         "V06": {"status": "dated", "earliest": {"from": "I03", "add": {"days": 0}, "written": "within 30 days"},
++                                 "latest": {"from": "I03", "add": {"days": 30}, "written": "within 30 days"}}},
++              "ended": {"date": {"from": "I03", "add": {"days": 0}}}, "ev": ["e4"]}
++WRONG = {"id": "t5", "about": "Month 1 is 30 days after the implant", "record": record("2027-01-11"),
++         "expect": {"V03": {"status": "dated", "date": {"from": "V02", "add": {"days": 30}, "written": "1 month"}}},
++         "ev": ["e1"]}
++MONTH6 = {"id": "t6", "about": "the Month 6 window", "record": record("2027-01-11"),
++          "expect": {"V04": {"status": "dated",
++                             "earliest": {"from": "V02", "add": {"months": 6, "days": -14}, "written": "6 months (±14 days)"},
++                             "latest": {"from": "V02", "add": {"months": 6, "days": 14}, "written": "6 months (±14 days)"}}},
++          "ev": ["e1"]}
++ANNUALS = {"id": "t7", "about": "annual follow-up until 3 years after the implant", "record": record("2027-01-11"),
++           "expect": {"V05": {"status": "dated", "count": 3,
++                              "dates": [{"from": "V02", "add": {"years": n}, "written": "3 years"} for n in (1, 2, 3)]}},
++           "ev": ["e2"]}
++NO_WITHDRAWAL = {"id": "t8", "about": "no early termination visit without a withdrawal",
++                 "record": record("2027-02-11", visits={"V03": [{"n": 1, "date": "2027-02-11", "status": "done"}]}),
++                 "expect": {"V06": {"status": "absent"},
++                            "V04": {"status": "dated", "date": {"from": "V02", "add": {"months": 6}, "written": "6 months"}}},
++                 "ended": False, "ev": ["e1", "e4"]}
++BEFORE_IMPLANT = {"id": "t9", "about": "before the implant, the follow-up dates cannot be known",
++                  "record": {"asOf": "2027-01-04", "inputs": {"I01": [{"value": "yes", "date": "2027-01-04"}]},
++                             "visits": {"V01": [{"n": 1, "date": "2027-01-04", "status": "done"}]}},
++                  "expect": {"V03": {"status": "waiting"}, "V04": {"status": "waiting"}}, "ev": ["e1"]}
++NEURO_CHANGE = {"id": "c1", "about": "a neurological change adds the neurological exam at later visits",
++                "record": record("2027-01-20", {"I02": [{"value": "2027-01-20", "date": "2027-01-20"}]}),
++                "expect": {"V03": {"status": "present", "activities": ["Neurological exam"]}}, "ev": ["e5"]}
++
++
++def judge(task):
++    verdicts = []
++    for line in task.split("FAILED TESTS:\n", 1)[1].splitlines():
++        case = json.loads(line)
++        wrong_test = "30 days after the implant" in (case.get("about") or "")
++        verdicts.append({"failure": case["failure"], "verdict": "test_wrong" if wrong_test else "program_wrong",
++                         "why": "The protocol says 1 month, a calendar month, not 30 days." if wrong_test else
++                         "Month 1 is one month after the implant (p1), not two.", "ev": ["j1"]})
++    return {"verdicts": verdicts, "evidence": {"j1": ev(1, FOLLOW)}}
++
++
++def responder(seen=None):
++    seen = seen if seen is not None else {}
++
++    def respond(task):
++        stage = task.split("\n", 1)[0]
++        seen.setdefault(stage, []).append(task)
++        if stage == "TASK: TESTS":
++            # T001..T008; T008 (BEFORE_IMPLANT) is one of the hidden ones (cases.hidden).
++            return {"tests": copy.deepcopy([TYPICAL, SCREEN_FAILURE, WITHDRAWAL, WRONG, MONTH6, ANNUALS, NO_WITHDRAWAL,
++                                            BEFORE_IMPLANT]), "evidence": EVIDENCE}
++        if stage == "TASK: COVER":
++            assert "neurological change" in task.lower()
++            return {"tests": [copy.deepcopy(NEURO_CHANGE)], "evidence": EVIDENCE}
++        if stage == "TASK: WRITE":
++            return reply(BUGGY)
++        if stage == "TASK: FIX":
++            return reply(CORRECT)
++        if stage == "TASK: JUDGE":
++            return judge(task)
++        if stage == "TASK: REPAIR":
++            return {"evidence": {}}
++        raise AssertionError(task[:80])
++    return respond
++
++
++def make_run(step1, tmp_path=None, respond=None):
++    client = Client(respond or responder())
++    run = ScheduleRun(step1, step1 / "schedule", client, ScheduleSettings(per_minute=6000), log=lambda m: None)
++    return run, client
++
++
++# ------------------------------------------------------------------------------------------------
++# A whole run
++
++def test_the_program_is_written_from_the_rule_book_and_checked_against_an_independent_reading(step1):
++    seen = {}
++    run, client = make_run(step1, respond=responder(seen))
++    result = run.execute()
++    assert result["complete"] and result["readyForUse"], result["failuresLeft"]
++    t = result["tests"]
++    assert (t["written"], t["rejected"], t["unusable"], t["onHold"]) == (9, 1, 0, 0)
++    assert t["passed"] == t["of"] == 8 and t["hidden"] == {"passed": 1, "of": 1}
++    # The wrong test was rejected by the judge; the program was fixed for its real mistake, never bent to the test.
++    verdicts = {(v["test"], v["verdict"]) for v in result["verdicts"]}
++    assert ("T004", "test_wrong") in verdicts and ("T001", "program_wrong") in verdicts
++    assert [r["stage"] for r in result["rounds"]] == ["write", "fix"]
++    saved = (step1 / "schedule" / "schedule.py").read_text(encoding="utf-8")
++    assert "MONTH_ONE = 1" in saved
++    # The neurological rule was cited by no result until COVER wrote a test for its protocol passage.
++    assert len(seen["TASK: COVER"]) == 1 and result["rulesNotExercised"] == []
++    # Independence: the test writer never sees the rule book; the program writer never sees a hidden test.
++    for messages in client.requests:
++        stage = messages[-1]["content"].split("\n", 1)[0]
++        has_book = any(m["content"].startswith("RULE BOOK") for m in messages[2:])
++        assert has_book == (stage in ("TASK: WRITE", "TASK: FIX", "TASK: JUDGE")), stage
++    hidden = [x["id"] for x in json.loads((step1 / "schedule" / "tests.json").read_text(encoding="utf-8"))["tests"]
++              if x["hidden"]]
++    assert "T008" in hidden and all(f'"id":"{h}"' not in seen["TASK: WRITE"][0] for h in hidden)
++    assert '"id":"T001"' in seen["TASK: WRITE"][0]  # a shown test is there, in the same form
++    assert "R001" not in seen["TASK: TESTS"][0] and "COUNTED_FROM" not in seen["TASK: TESTS"][0]
++    # The person's glance: the typical participant's calendar, and settings to answer (none here).
++    md = (step1 / "schedule" / "report.md").read_text(encoding="utf-8")
++    assert "Typical participants" in md and "2027-02-11" in md and "test_wrong" in md
++
++
++def test_saved_replies_rebuild_without_any_call_and_the_saved_tests_rerun_with_no_ai(step1):
++    run, _ = make_run(step1)
++    first = run.execute()
++
++    def refuse(task):
++        raise AssertionError("no call may be made")
++
++    again, quiet = make_run(step1, respond=refuse)
++    again.no_calls = True
++    second = again.execute()
++    assert quiet.requests == []
++    for key in ("complete", "tests", "verdicts", "failuresLeft", "rulesNotExercised"):
++        assert second[key] == first[key], key
++    checked = check_saved(step1)
++    assert checked["passed"] == checked["of"] == 8 and not checked["failures"]
++
++
++def test_one_participants_dates_mid_study(step1):
++    make_run(step1)[0].execute()
++    withdrawn = record("2027-03-01", {"I03": [{"value": "2027-03-01", "date": "2027-03-01"}]},
++                       {"V03": [{"n": 1, "date": "2027-02-13", "status": "done"}]})  # Month 1 was two days late
++    result = dates_for(step1, withdrawn)
++    assert result["ok"], result
++    by = {(e["visit"], e["n"]): e for e in result["result"]["visits"]}
++    assert by[("V03", 1)]["date"] == "2027-02-13" and by[("V03", 1)]["status"] == "done"  # entered facts win
++    assert by[("V04", 1)]["status"] == "cancelled" and by[("V06", 1)]["latest"] == "2027-03-31"
++    assert result["result"]["ended"]["date"] == "2027-03-01"
++
++
++def test_an_older_visit_map_is_refused(tmp_path):
++    folder = build_step1(tmp_path / "step1", protocol_pdf())
++    (folder / "visits").mkdir()
++    (folder / "visits" / "visits.json").write_text(json.dumps({"visitInventoryVersion": "1.0", "visits": {}}),
++                                                   encoding="utf-8")
++    with pytest.raises(StopRun, match="rule book"):
++        ScheduleRun(folder, folder / "schedule", None, ScheduleSettings(), log=lambda m: None)
++
++
++def test_the_plan_makes_no_call(step1):
++    run, client = make_run(step1)
++    plan = run.plan()
++    assert client.requests == [] and plan["totals"]["calls"] >= 5 and plan["ruleBookTokens"] > 0
++
++
++# ------------------------------------------------------------------------------------------------
++# Dates are worked out by the program, never by an AI; a test must quote its numbers
++
++def test_expected_dates_are_worked_out_from_anchors_in_the_record():
++    rec = record("2027-03-01", {"I03": [{"value": "2027-03-01", "date": "2027-03-01"}]},
++                 {"V03": [{"n": 1, "date": "2027-01-31", "status": "done"}]})
++    assert ct.resolve({"from": "V02", "add": {"months": 1, "days": -7}}, rec) == ("2027-02-04", None)
++    assert ct.resolve({"from": "I03", "add": {"days": 30}}, rec) == ("2027-03-31", None)
++    assert ct.resolve({"from": "V02", "add": {"weeks": 2}}, rec) == ("2027-01-25", None)
++    day, why = ct.resolve({"from": "V03", "add": {"months": 1}}, rec)  # 31 January + 1 month
++    assert day is None and "month-end rule" in why
++    assert "fraction of a month" in ct.resolve({"from": "V02", "add": {"months": 29.5}}, rec)[1]
++    assert "hours need an entered time" in ct.resolve({"from": "V02", "add": {"hours": 6}}, rec)[1]
++    timed = record("2027-01-11", visits={"V02": [{"n": 1, "date": "2027-01-11", "time": "20:00", "status": "done"}]})
++    assert ct.resolve({"from": "V02", "add": {"hours": 6}}, timed) == ("2027-01-12", None)
++    assert "not in the record" in ct.resolve({"from": "V09", "add": {"days": 1}}, rec)[1]
++
++
++def test_a_test_that_invents_a_number_or_uses_an_unknown_id_is_not_used():
++    evidence = {"e1": {"page": 1, "quote": FOLLOW}}
++    visits, inputs = {"V01", "V02", "V03"}, {"I01"}
++    good = cs.validate({"id": "T001", "record": record("2027-01-11"), "ev": ["e1"],
++                        "expect": {"V03": {"status": "dated", "date": {"from": "V02", "add": {"months": 1},
++                                                                      "written": "1 month"}}}}, visits, inputs, evidence)
++    assert not good.get("unusable") and good["resolved"]["V03"]["dates"] == ["2027-02-11"]
++    invented = cs.validate({"id": "T002", "record": record("2027-01-11"), "ev": ["e1"],
++                            "expect": {"V03": {"status": "dated", "date": {"from": "V02", "add": {"days": 45}}}}},
++                           visits, inputs, evidence)
++    assert invented["unusable"] and any("45" in p for p in invented["problems"])
++    unknown = cs.validate({"id": "T003", "record": record("2027-01-11"), "ev": ["e1"],
++                           "expect": {"V77": {"status": "absent"}}}, visits, inputs, evidence)
++    assert unknown["unusable"] and unknown["unknownIds"] == ["V77"]
++    assert sum(cs.hidden(f"T{n:03d}") for n in range(1, 401)) in range(70, 131)  # about one in four
++
++
++# ------------------------------------------------------------------------------------------------
++# The checks that hold for every protocol
++
++def usable(test, step1):
++    book = json.loads((step1 / "visits" / "visits.json").read_text(encoding="utf-8"))
++    evidence = {k: {"page": v["page"], "quote": v["quote"]} for k, v in EVIDENCE.items()}
++    out = cs.validate({**copy.deepcopy(test), "id": "T001"}, set(book["visits"]), set(book["inputs"]), evidence)
++    assert not out.get("unusable"), out.get("problems")
++    return out, set(book["visits"]), set(book["rules"])
++
++
++def test_a_program_that_rewrites_the_past_or_forgets_what_was_entered_is_caught(step1):
++    test, visit_ids, rule_ids = usable(WITHDRAWAL, step1)
++    names = {}
++    assert checks.check_all(CORRECT, {}, [test], names, visit_ids, rule_ids)["failures"] == []
++    # Withdrawal that also cancels the Month 1 visit, which came before it.
++    past = CORRECT.replace("        if withdrawn and when > withdrawn:", "        if withdrawn:")
++    past = past.replace('            when = day(done.get("date"))\n',
++                        '            when = day(done.get("date"))\n            if withdrawn:\n'
++                        '                out.append(item(vid, 1, "cancelled", when, "withdrawn (p3)", ["R003"]))\n'
++                        '                continue\n')
++    kinds = {f["kind"] for f in checks.check_all(past, {}, [test], names, visit_ids, rule_ids)["failures"]}
++    assert "invariant" in kinds
++    # A program whose answer depends on something other than the record.
++    moody = CORRECT.replace("    out = []\n", "    out = []\n    if this.get('run'):\n        return {'visits': [], "
++                                              "'ended': None, 'notes': []}\n", 1)
++    messages = [f["message"] for f in checks.check_all(moody, {}, [test], names, visit_ids, rule_ids)["failures"]]
++    assert any("second run" in m for m in messages)
++
++
++def test_the_sandbox_never_runs_a_forbidden_import(step1):
++    test, visit_ids, rule_ids = usable(TYPICAL, step1)
++    result = checks.check_all("import os\n" + CORRECT, {}, [test], {}, visit_ids, rule_ids)
++    assert result["passed"] == 0 and "import of 'os' is not allowed" in result["failures"][0]["message"]
++
++
++def test_a_setting_answered_later_needs_no_new_ai_call(tmp_path):
++    folder = tmp_path / "schedule"
++    folder.mkdir()
++    code = '''import datetime
++
++
++def compute(facts, this):
++    numbering = (this.get("settings") or {}).get("day_numbering")
++    start = datetime.date.fromisoformat(facts["visits"]["V02"][0]["date"])
++    if numbering is None:
++        entry = {"visit": "V03", "n": 1, "status": "waiting", "date": None, "waiting": "setting day_numbering",
++                 "because": "Day 14 (p27)", "rules": []}
++    else:
++        when = start + datetime.timedelta(days=14 - numbering)
++        entry = {"visit": "V03", "n": 1, "status": "planned", "date": when.isoformat(), "waiting": None,
++                 "because": "Day 14 (p27)", "rules": []}
++    return {"visits": [entry], "ended": None, "notes": []}
++'''
++    (folder / "schedule.py").write_text(code, encoding="utf-8")
++    rec = record("2027-01-11")
++    assert prog.dates_for(folder, rec)["result"]["visits"][0]["status"] == "waiting"
++    (folder / "settings.json").write_text(json.dumps({"declared": [{"name": "day_numbering"}],
++                                                      "answers": {"day_numbering": 1}}), encoding="utf-8")
++    assert prog.dates_for(folder, rec)["result"]["visits"][0]["date"] == "2027-01-24"
++
++
++def test_the_reply_must_hold_the_program_and_its_settings():
++    code, settings, problems = prog.extract(f"```python\n{CORRECT}```\n```json\n"
++                                            '{"settings":[{"name":"month_end","question":"?"}]}\n```')
++    assert code and settings == [{"name": "month_end", "question": "?"}] and not problems
++    assert prog.extract(f"```python\n{CORRECT}```")[2] == [
++        'the reply had no ```json block with {"settings": [...]} (give {"settings": []} when none)']
++    assert prog.extract("no code here")[0] is None

@@ -180,6 +180,10 @@ def describe_timing(timing: dict | None) -> str:
     return ", ".join(p for p in parts if p)
 
 
+def _only_if(condition: dict | None) -> str:
+    return f"; only if {describe_condition(condition)}" if condition else ""
+
+
 def _starts_from(ref: dict | None) -> list[str]:
     """The node ids a time reference depends on, for drawing the arrows into a lane or a step."""
     if not isinstance(ref, dict):
@@ -214,16 +218,27 @@ def graph(fmap: dict) -> dict:
     def src(item: dict) -> dict:
         return item.get("source") or {}
 
+    lane_origins: dict[str, list[str]] = {}
     for lane in m.get("lanes", []):
         nodes.append({"id": f"lanes.{lane['id']}", "type": "lane", "kind": lane.get("kind"), "label": lane.get("name")
                       or lane["id"], "detail": "starts at " + describe_anchor(lane.get("start"))
                       + (f"; every {describe_span(lane['repeat'].get('every'))} × {lane['repeat'].get('count')}"
-                         if lane.get("repeat") else ""), "source": src(lane)})
-        for origin in _starts_from(lane.get("start")):
+                         if lane.get("repeat") else "") + _only_if(lane.get("appliesTo")), "source": src(lane)})
+        lane_origins[lane["id"]] = _starts_from(lane.get("start"))
+        for origin in lane_origins[lane["id"]]:
             edges.append({"from": origin, "to": f"lanes.{lane['id']}", "kind": "NEXT", "label": "starts"})
     for step in m.get("steps", []):
         node_id = f"steps.{step['id']}"
-        detail = describe_timing(step.get("timing"))
+        detail = describe_timing(step.get("timing")) + _only_if(step.get("appliesTo"))
+        anchor = (step.get("timing") or {}).get("anchor") or {}
+        if anchor.get("occurrence") == "each":
+            detail += _only_if(step.get("when"))
+        else:
+            # What a step counts from, when that is not its lane's own start (a discharge date, the study's end, an
+            # earlier visit): before, these links were not drawn, so the flowchart showed the step unconnected.
+            for origin in _starts_from(anchor):
+                if origin not in lane_origins.get(step.get("lane") or "", []) and origin != node_id:
+                    edges.append({"from": origin, "to": node_id, "kind": "NEXT", "label": "counts from"})
         if step.get("kind") == "CHECK":
             detail = f"before {step.get('guards')}: {describe_condition(step.get('condition'))}"
             edges.append({"from": node_id, "to": f"steps.{step.get('guards')}", "kind": "CHECK",
@@ -254,14 +269,20 @@ def graph(fmap: dict) -> dict:
                   else f"steps.{frm.get('step')}")
         to = spec.get("to") or {}
         target = f"steps.{to['step']}" if to.get("step") else f"lanes.{to.get('lane')}" if to.get("lane") else None
+        if target is None and spec.get("dose"):
+            target = f"doses.{spec['dose']}"
+        elif target is None and spec.get("anchor"):
+            target = f"anchors.{spec['anchor'] if isinstance(spec['anchor'], str) else spec['anchor'].get('id')}"
         label = " if " + describe_condition(arrow.get("condition")) if arrow.get("condition") else ""
+        if frm.get("step") and not (frm.get("input") or frm.get("ask")):
+            label = f" when it is {frm.get('status', 'missed').replace('_', ' ')}" + label
         if spec.get("kind") == "PAUSE":
             label += f"; resume when {describe_condition((spec.get('resumeWhen') or {}).get('where'))}"
         if arrow.get("needsApproval"):
             label += f"; needs approval ({arrow['needsApproval'].get('ask')})"
         edge = {"id": f"arrows.{arrow['id']}", "from": origin, "to": target, "kind": spec.get("kind"),
                 "studyWide": arrow.get("kind") == "STUDY-WIDE", "label": (spec.get("kind") or "").lower() + label,
-                "source": src(arrow)}
+                "source": src(arrow), **({"branchOf": f"arrows.{arrow['branchOf']}"} if arrow.get("branchOf") else {})}
         edges.append(edge)
         if spec.get("kind") == "SWITCH":
             edges.append({"from": f"lanes.{(spec.get('leave') or {}).get('lane')}", "to": target, "kind": "SWITCH",

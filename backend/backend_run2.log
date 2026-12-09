@@ -1,0 +1,157 @@
+INFO:     Started server process [11072]
+INFO:     Waiting for application startup.
+2026-09-10 12:03:45,796 WARNING \u26a0\ufe0f  DEV_OTP_MODE is ON — fixed OTP "000000" accepted for unconfigured channels. NEVER enable in production.
+2026-09-10 12:03:45,800 WARNING (trapped) error reading bcrypt version
+Traceback (most recent call last):
+  File "C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\passlib\handlers\bcrypt.py", line 620, in _load_backend_mixin
+    version = _bcrypt.__about__.__version__
+              ^^^^^^^^^^^^^^^^^
+AttributeError: module 'bcrypt' has no attribute '__about__'
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     192.168.1.2:44648 - "GET /api/auth/me HTTP/1.1" 401 Unauthorized
+INFO:     192.168.1.2:44648 - "POST /api/auth/refresh HTTP/1.1" 200 OK
+INFO:     192.168.1.2:44648 - "GET /api/auth/me HTTP/1.1" 200 OK
+INFO:     192.168.1.2:44652 - "GET /api/notifications/unread-count HTTP/1.1" 200 OK
+INFO:     192.168.1.2:44648 - "GET /api/pi/dashboard HTTP/1.1" 200 OK
+INFO:     192.168.1.2:44826 - "GET /api/protocols/lookup/T1 HTTP/1.1" 200 OK
+2026-09-10 12:07:24,088 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:07:24,090 WARNING Direct use of automatic function calling (AFC) in AsyncModels.generate_content is not recommended. Instead, we recommend to use AFC in AsyncChat.send_message. Similarly, direct use of AFC in AsyncModels.generate_content_stream is not recommended. Instead, we recommend to use AFC in AsyncChat.send_message_stream.
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\pypdfium2\_helpers\textpage.py:80: UserWarning: get_text_range() call with default params will be implicitly redirected to get_text_bounded()
+  warnings.warn("get_text_range() call with default params will be implicitly redirected to get_text_bounded()")
+2026-09-10 12:07:44,834 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:07:44,834 WARNING Direct use of automatic function calling (AFC) in Models.generate_content is not recommended. Instead, we recommend to use AFC in Chat.send_message. Similarly, direct use of AFC in Models.generate_content_stream is not recommended. Instead, we recommend to use AFC in Chat.send_message_stream.
+2026-09-10 12:08:05,126 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:08:06,279 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:08:22,361 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:08:24,353 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:08:44,176 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:08:46,215 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:08:59,053 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:09:00,282 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:09:13,237 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:09:14,979 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:09:47,464 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:09:49,158 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:10:15,154 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:10:16,496 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:10:33,864 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:10:35,433 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:10:52,708 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:10:53,979 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:11:10,651 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:11:13,154 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:11:22,361 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:11:23,618 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:11:34,608 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:11:35,614 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:11:45,141 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:11:46,225 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:11:58,816 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:11:59,891 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:12:09,892 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:12:11,323 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:12:21,357 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:12:22,724 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:13:25,919 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:13:27,184 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:13:40,931 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:13:42,350 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:14:00,575 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:14:01,971 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:14:15,001 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:14:16,554 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:14:28,245 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:14:29,219 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:14:41,447 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+2026-09-10 12:14:42,421 INFO AFC is enabled with max remote calls: 10.
+2026-09-10 12:14:59,698 INFO HTTP Request: POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent "HTTP/1.1 200 OK"
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\pydantic\main.py:475: UserWarning: Pydantic serializer warnings:
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  PydanticSerializationUnexpectedValue(Expected `enum` - serialized value may not be as expected [field_name='dependency_mode', input_value='UNCLEAR', input_type=str])
+  return self.__pydantic_serializer__.to_python(
+INFO:     192.168.1.2:44850 - "POST /api/protocols/extract HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45748 - "POST /api/trials HTTP/1.1" 401 Unauthorized
+INFO:     192.168.1.2:45748 - "POST /api/auth/refresh HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45748 - "POST /api/trials HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45748 - "POST /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/protocol-extractions/78e8e48d-331c-4d12-acaf-0d28f8259dd6/consume HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45748 - "POST /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/uctsm-schedule HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45748 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45750 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45794 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45794 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/qualifiers HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45794 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/validate HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45806 - "PUT /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/events/4e4b9b07-e1e1-4970-85c4-51d43c109084 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45806 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45806 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/qualifiers HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45806 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/validate HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45806 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/validate HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45806 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45814 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45806 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/submit-review HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45814 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:45806 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46218 - "GET /api/notifications/unread-count HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46218 - "GET /api/trials HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46228 - "GET /api/trials/98b87105-c4d0-4863-afd3-2032bdb1268f/arms HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46230 - "GET /api/trials/98b87105-c4d0-4863-afd3-2032bdb1268f/substudies HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46218 - "GET /api/trials/98b87105-c4d0-4863-afd3-2032bdb1268f/uctsm-schedule HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46232 - "GET /api/patients/invite/check-availability?trial_id=98b87105-c4d0-4863-afd3-2032bdb1268f&subject_id=SUBJ-0021 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46296 - "GET /api/notifications/unread-count HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46300 - "GET /api/notifications/unread-count HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46296 - "GET /api/trials HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46320 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/recruitment HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46326 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/documents HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46320 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/versions HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46318 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46322 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/subjects HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46324 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/team HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46340 - "GET /api/trials HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46346 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/substudies HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46348 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/arms HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46340 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/uctsm-schedule HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46340 - "GET /api/patients/invite/check-availability?trial_id=72944fcc-1be5-423e-a34d-e73515b4217c&subject_id=SUBJ-456 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46418 - "POST /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/schedule-preview HTTP/1.1" 409 Conflict
+INFO:     192.168.1.2:46424 - "GET /api/patients/invite/check-availability?trial_id=72944fcc-1be5-423e-a34d-e73515b4217c&email=wijahov495%40daugr.com HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46424 - "GET /api/notifications/unread-count HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46424 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46424 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/versions HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46436 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/subjects HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46440 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/documents HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46438 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/team HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46434 - "GET /api/trials/72944fcc-1be5-423e-a34d-e73515b4217c/recruitment HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46424 - "GET /api/notifications/unread-count HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46434 - "GET /api/notifications/unread-count HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46434 - "GET /api/notifications HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46424 - "GET /api/pi/dashboard HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46424 - "GET /api/uctsm/schedule-versions/pending-review HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46424 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46450 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46464 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/bulk-confirm HTTP/1.1" 201 Created
+INFO:     192.168.1.2:46464 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46466 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46484 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/validate HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46486 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46484 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46484 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/validate HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46484 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46486 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46496 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46496 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/qualifiers HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46496 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/validate HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46534 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/submit-review HTTP/1.1" 401 Unauthorized
+INFO:     192.168.1.2:46534 - "POST /api/auth/refresh HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46534 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/submit-review HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46534 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46536 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46564 - "POST /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/bulk-confirm HTTP/1.1" 201 Created
+INFO:     192.168.1.2:46564 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975/projection HTTP/1.1" 200 OK
+INFO:     192.168.1.2:46566 - "GET /api/uctsm/schedule-versions/a39280ee-fc98-4e88-b18a-752f97138975 HTTP/1.1" 200 OK

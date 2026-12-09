@@ -30,7 +30,7 @@ export type MyFlowmap = {
 };
 
 export type FlowmapSummary = {
-  status: "active" | "overdue" | "completed" | "no_visits";
+  status: "active" | "overdue" | "completed" | "no_visits" | "ended";
   next_visit: { id: string; name: string; seq: number; scheduled_date: string; status: string } | null;
 };
 

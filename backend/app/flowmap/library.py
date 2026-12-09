@@ -23,6 +23,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .participation import add_builtins
+
 LIBRARY_DIR = Path(__file__).resolve().parent / "library"
 MAX_DEPTH = 10
 
@@ -104,4 +106,60 @@ def expand(fmap: dict, library: dict[str, dict] | None = None) -> tuple[dict, li
     expanded = walk(copy.deepcopy(body), "map", 0)
     if fmap.get("pieces"):
         expanded["pieces"] = copy.deepcopy(fmap["pieces"])
+    if isinstance(expanded.get("arrows"), list):
+        expanded["arrows"] = expand_branches(expanded["arrows"], problems)
+    add_builtins(expanded)  # the end of participation, which every map has (participation.py)
     return expanded, problems
+
+
+def expand_branches(arrows: list[Any], problems: list[dict]) -> list[Any]:
+    """A BRANCH arrow is one fork with several cases: `{"kind": "BRANCH", "id", "from", "condition"?,
+    "branches": [{"id", "condition", "then": <an arrow without from>, "source"?}], "otherwise"?: <an arrow>}`.
+
+    It becomes one ordinary arrow per case, fired from the same input with the fork's condition AND the case's, plus
+    an `otherwise` arrow when none of the cases holds. Each keeps `branchOf`, so the flowchart and the traceability
+    can still show the fork. Before this, a BRANCH passed the checker and the follower did nothing with it."""
+    out: list[Any] = []
+    for arrow in arrows:
+        if not (isinstance(arrow, dict) and arrow.get("kind") == "BRANCH"):
+            out.append(arrow)
+            continue
+        aid = str(arrow.get("id") or "branch")
+        cases = arrow.get("branches")
+        if not isinstance(cases, list) or not cases or not all(isinstance(c, dict) for c in cases):
+            problems.append({"code": "branch_without_cases", "where": f"arrows.{aid}",
+                             "message": "A BRANCH needs 'branches': [{id, condition, then: {kind, to, ...}}], one per "
+                                        "case, and 'otherwise' when the protocol says what happens in the other "
+                                        "cases."})
+            continue
+        shared = arrow.get("condition")
+        conditions = []
+        for i, case in enumerate(cases, 1):
+            then = case.get("then")
+            cond = case.get("condition")
+            if not isinstance(then, dict) or not then.get("kind") or cond is None:
+                problems.append({"code": "branch_case_incomplete", "where": f"arrows.{aid}.branches[{i - 1}]",
+                                 "message": "Each case needs its 'condition' and 'then' (the change it makes: an "
+                                            "arrow such as ADD, STOP or SWITCH, without 'from')."})
+                continue
+            conditions.append(cond)
+            out.append(_branch_arrow(arrow, then, f"{aid}__{case.get('id') or i}",
+                                     cond if shared is None else {"kind": "ALL", "of": [shared, cond]},
+                                     case.get("source")))
+        otherwise = arrow.get("otherwise")
+        if isinstance(otherwise, dict) and otherwise.get("kind") and conditions:
+            rest = {"kind": "NOT", "of": {"kind": "ANY", "of": conditions}}
+            out.append(_branch_arrow(arrow, otherwise, f"{aid}__otherwise",
+                                     rest if shared is None else {"kind": "ALL", "of": [shared, rest]},
+                                     otherwise.get("source")))
+    return out
+
+
+def _branch_arrow(fork: dict, then: dict, aid: str, condition: dict, source: Any) -> dict:
+    arrow = {k: copy.deepcopy(v) for k, v in then.items() if k not in ("from", "condition", "id")}
+    arrow.update({"id": aid, "from": copy.deepcopy(fork.get("from")), "condition": copy.deepcopy(condition),
+                  "branchOf": fork.get("id"), "source": copy.deepcopy(source or fork.get("source"))})
+    for key in ("needsApproval", "once", "origin", "confirmed", "fromPiece"):
+        if key in fork and key not in arrow:
+            arrow[key] = copy.deepcopy(fork[key])
+    return arrow

@@ -2,6 +2,8 @@
 
 Clinical-trials app: Expo (React Native) frontend + FastAPI/MongoDB backend.
 
+**Testers:** to run the app on the shared Atlas data, follow [docs/TESTER-SETUP.md](docs/TESTER-SETUP.md).
+
 The universal schedule engine and its in-app test workbench are available on `main`.
 
 ## Prerequisites

@@ -38,7 +38,8 @@ from ..library import expand
 from . import merge
 from . import prompts as fp
 
-SELF_CORRECTED_WARNINGS = {"value_not_in_quote", "anchor_can_be_stopped", "before_its_anchor", "latest_entry_only"}
+SELF_CORRECTED_WARNINGS = {"value_not_in_quote", "anchor_can_be_stopped", "before_its_anchor", "latest_entry_only",
+                           "field_not_read"}
 
 
 @dataclass
@@ -101,6 +102,11 @@ class Drawer:
         markdown = (self.step1 / "protocol.md").read_text(encoding="utf-8")
         self.pages = split_pages(markdown)
         self.items = inv.items(self.inventory)
+        # The condition's trigger, when the protocol states one: a rule drawn only on items every participant gets must
+        # say that its trigger is a fixed point of the schedule (merge._rule_problem).
+        self.triggers = {cid: str(c["trigger"]["v"]) for cid, c in self.inventory["conditions"].items()
+                         if isinstance(c.get("trigger"), dict) and c["trigger"].get("s") == "stated"
+                         and c["trigger"].get("v")}
         self.groups = inv.groups(self.inventory, settings.group_target, settings.group_max)
         self.group_of = {cid: g.id for g in self.groups for cid in g.conditions}
         self.prefix = fp.prefix(markdown)
@@ -134,12 +140,17 @@ class Drawer:
     def _record(self, key: str, stage: str, reply: dict[str, Any], reused: bool) -> None:
         counts = us.normalize(reply.get("usage"))
         self.usage_records.append({"key": key, "stage": stage, "usage": counts, "reused": reused,
-                                   "cost": us.cost(self.s.model, counts, self.s.cache_ttl), "status": reply.get("status")})
+                                   "cost": us.cost(self.s.model, counts, self.s.cache_ttl, tier=us.tier_of(reply)),
+                                   "status": reply.get("status")})
 
-    def call(self, stage: str, key: str, task: str) -> Any:
+    def call(self, stage: str, key: str, task: str, shared: str | None = None) -> Any:
+        """One model request. `shared`: a block several requests send unchanged (a correction round's map summary);
+        it goes after the protocol with its own cache breakpoint, so it is billed in full once and cached after."""
         path = self.out / "calls" / f"{key}.json"
         meta = {"prefixSha": self.prefix_sha, "instructions": fp.VERSION, "model": self.s.model,
                 "effort": self.s.reasoning_effort, "taskSha": _sha(task)}
+        if shared is not None:
+            meta["sharedSha"] = _sha(shared)
         if path.is_file():
             saved = json.loads(path.read_text(encoding="utf-8"))
             parsed = _parse(saved.get("reply") or {})
@@ -154,7 +165,11 @@ class Drawer:
         self._throttle()
         self.log(f"  calling the model: {key}")
         try:
-            reply = dict(self.client.call([*self.prefix, {"role": "user", "content": task}], (1,)))
+            if shared is None:
+                reply = dict(self.client.call([*self.prefix, {"role": "user", "content": task}], (1,)))
+            else:
+                reply = dict(self.client.call([*self.prefix, {"role": "user", "content": shared},
+                                               {"role": "user", "content": task}], (1, 2)))
         except CallError as error:
             if error.code in ("no_credits", "auth", "no_api_key", "unavailable"):
                 self.halted = error
@@ -218,21 +233,61 @@ class Drawer:
         return fp.task_frame(self.sections())
 
     def map_index(self) -> dict[str, Any]:
-        """The map so far, compact: what exists and where, without every detail (the task stays small)."""
+        """The map so far, compact: what exists and where, without every detail (the task stays small). Arrows show
+        what fires them and what they change, steps what they count from, and lanes and steps whether they apply to
+        some participants only, so a later group can wire its cases to what exists instead of redrawing it."""
         fmap = self.state.map
         index: dict[str, Any] = {"conventions": sorted(fmap.get("conventions") or {})}
         for coll in merge.COLLECTIONS:
-            rows = [{k: v for k, v in (("id", i.get("id")), ("kind", i.get("kind")), ("name", i.get("name")),
-                                       ("lane", i.get("lane")), ("text", i.get("text")))
-                     if v is not None} for i in fmap.get(coll, [])]
+            rows = []
+            for i in fmap.get(coll, []):
+                if not isinstance(i, dict):
+                    continue
+                row = {k: v for k, v in (("id", merge.item_id(i)), ("kind", i.get("kind")), ("name", i.get("name")),
+                                         ("lane", i.get("lane")), ("text", i.get("text"))) if v is not None}
+                if coll == "arrows":
+                    row.update({k: i[k] for k in ("from", "to", "with") if i.get(k)})
+                    if i.get("condition") is not None:
+                        row["if"] = True
+                    if i.get("branches"):
+                        row["cases"] = [b.get("id") for b in i["branches"] if isinstance(b, dict)]
+                elif coll in ("steps", "lanes"):
+                    # Real field names in their real shapes only: the model copies what it sees here. It once copied
+                    # this index's "from" and "onlyIf" onto its own steps, where nothing reads them (2026-11-30).
+                    if coll == "steps" and isinstance((i.get("timing") or {}).get("anchor"), dict):
+                        row["timing"] = {"anchor": i["timing"]["anchor"]}
+                    for key in (("start", "startEach") if coll == "lanes" else ()):
+                        if i.get(key) is not None:
+                            row[key] = i[key]
+                    if i.get("appliesTo") is not None:
+                        row["appliesTo"] = i["appliesTo"]
+                    if i.get("activation"):
+                        row["activation"] = i["activation"]
+                elif coll == "inputs" and i.get("fields"):
+                    row["fields"] = sorted(i["fields"])
+                rows.append(row)
             if rows:
                 index[coll] = rows
         return index
 
+    def linked(self, group: inv.Group) -> list[dict[str, Any]]:
+        """Conditions in other groups that this group's conditions are linked to, in brief (read only)."""
+        out = []
+        for cid in group.context:
+            c = self.inventory["conditions"].get(cid) or {}
+            trigger = (c.get("trigger") or {}).get("v") if isinstance(c.get("trigger"), dict) else None
+            out.append({k: v for k, v in (("id", cid), ("title", c.get("title")), ("when", trigger),
+                                          ("group", self.group_of.get(cid)),
+                                          ("drawnBy", sorted({t for r, it in self.items.items()
+                                                              if it["condition"] == cid
+                                                              for t in self.state.implements.get(r, [])}) or None))
+                        if v})
+        return out
+
     def group_task(self, group: inv.Group) -> str:
         yours = sorted(r for r, owner in self.state.owner.items() if owner == f"group.{group.id}")
         return fp.task_group(group.as_dict(), [self._entry(c) for c in group.conditions],
-                             self._evidence(group.conditions), self.map_index(), yours)
+                             self._evidence(group.conditions), self.map_index(), yours, self.linked(group))
 
     # ----- checks -----
 
@@ -256,7 +311,7 @@ class Drawer:
                               "blocking": True,
                               "message": f"The reviewer answered {qid}: “{answered[qid]['text']}”. Replace the pending "
                                          "value with what the answer states, quoting the protocol where it applies."})
-        return found + merge.trace_problems(self.state, self.done_ids)
+        return found + merge.trace_problems(self.state, self.done_ids, self.items, answered, self.triggers)
 
     def _batches(self, problems: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
         """One batch per owner (the group or frame that made the items); traceability problems go to their group."""
@@ -281,16 +336,20 @@ class Drawer:
             if p.get("requirement"):
                 rids.add(p["requirement"])
                 refs |= set(self.state.implements.get(p["requirement"], []))
+                # A change that was refused earlier may now be made, in this correction only.
+                refs |= {r for r in p.get("refs") or [] if merge.find(self.state.map, r) is not None}
             else:
                 ref = ".".join(str(p.get("where", "")).split(".")[:2])
                 if merge.find(self.state.map, ref) is not None:
                     refs.add(ref)
+        refs = {merge.base_ref(self.state.map, r) for r in refs}  # a BRANCH case is changed through its fork
         for rid, targets in self.state.implements.items():
-            if refs & set(targets):
+            if refs & {merge.base_ref(self.state.map, t) for t in targets}:
                 rids.add(rid)
         objects = {r: merge.find(self.state.map, r) for r in sorted(refs)}
         cids = sorted({self.items[r]["condition"] for r in rids if r in self.items})
-        task = fp.task_correct(batch_id, problems, objects, [self._entry(c) for c in cids], self.map_index())
+        # The map summary is not in the task: the round sends it once as a shared cached block (fp.map_so_far).
+        task = fp.task_correct(batch_id, problems, objects, [self._entry(c) for c in cids])
         return task, refs, rids
 
     # ----- independent tests for code tools -----
@@ -324,11 +383,15 @@ class Drawer:
         for n in range(self.s.est_tests_calls):
             calls.append({"stage": "tests", "group": f"~{n + 1}", "task": 600, "output": self.s.est_tests_output})
         for n in range(math.ceil(self.s.est_correction_share * len(self.groups))):
-            calls.append({"stage": "correct", "group": f"~{n + 1}", "task": 5000 + map_tokens,
+            calls.append({"stage": "correct", "group": f"~{n + 1}", "task": 5000, "shared": map_tokens,
                           "output": self.s.est_correction_output})
-        rates = (us.prices()["models"].get(self.s.model) or {}).get("standard")
+        price_tier, rates = us.plan_rates(self.s.model)
+        corrections = [c for c in calls if c["stage"] == "correct"]
+        shared_write = corrections[0]["shared"] if corrections else 0  # the round's map summary: written once
         totals = {"calls": len(calls), "prefixTokens": prefix_tokens, "uncachedTokens": sum(c["task"] for c in calls),
-                  "cachedTokens": prefix_tokens * max(0, len(calls) - 1), "cacheWriteTokens": prefix_tokens,
+                  "cachedTokens": prefix_tokens * max(0, len(calls) - 1)
+                  + sum(c["shared"] for c in corrections[1:]),
+                  "cacheWriteTokens": prefix_tokens + shared_write,
                   "outputTokens": sum(c["output"] for c in calls)}
         totals["reasoningTokens"] = round(totals["outputTokens"] * self.s.est_reasoning_share)
         cost = None
@@ -336,9 +399,10 @@ class Drawer:
             write = rates["cache_write_12h" if self.s.cache_ttl == "12h" else "cache_write_30m"]
             out = totals["outputTokens"] * (1 + self.s.est_reasoning_share)
             total = (totals["uncachedTokens"] * rates["input"] + totals["cachedTokens"] * rates["cached_input"]
-                     + prefix_tokens * write + out * rates["output"]) / 1e6
-            cost = {"total": round(total, 4), "includes": "cache write, cached reads, uncached input, output and "
-                                                          f"reasoning (estimated at {self.s.est_reasoning_share:.0%} of output)"}
+                     + totals["cacheWriteTokens"] * write + out * rates["output"]) / 1e6
+            cost = {"total": round(total, 4), "tier": price_tier,
+                    "includes": "cache write, cached reads, uncached input, output and "
+                                f"reasoning (estimated at {self.s.est_reasoning_share:.0%} of output)"}
         return {"tokenCounter": self.counter_name, "groups": len(self.groups),
                 "conditions": sum(len(g.conditions) for g in self.groups),
                 "requirementIds": sum(1 for i in self.items.values() if not i.get("mergedInto")),
@@ -404,11 +468,14 @@ class Drawer:
             if not todo or self.halted is not None:
                 break
             round_report: dict[str, Any] = {"round": round_no, "problems": len(todo), "batches": []}
+            # One summary for the whole round, sent as a cached block (22,600 tokens for NCT02365467's map: billed in
+            # full in each of 59 requests per round before this). Each batch changes only its own items.
+            shared = fp.map_so_far(self.map_index())
             for batch_id, batch in self._batches(todo):
                 task, refs, rids = self.correct_task(batch_id, batch)
                 key = f"correct.R{round_no}.{batch_id}"
                 try:
-                    parsed = self.call("correct", key, task)
+                    parsed = self.call("correct", key, task, shared=shared)
                 except CallError as error:
                     round_report["batches"].append({"batch": batch_id, "failed": f"{error.code}: {error}"})
                     continue
@@ -480,7 +547,8 @@ class Drawer:
                   "estimate": plan.get("cost"), "usage": usage}
         (self.out / "reports" / "proof.json").write_text(json.dumps(proof, ensure_ascii=False, indent=1),
                                                          encoding="utf-8")
-        (self.out / "report.md").write_text(_report_md(result, proof, participants, blocking), encoding="utf-8")
+        (self.out / "report.md").write_text(_report_md(result, proof, participants, blocking, trace),
+                                            encoding="utf-8")
         return result
 
     def _trace_rows(self) -> list[dict[str, Any]]:
@@ -489,6 +557,10 @@ class Drawer:
             row = {"requirement": rid, "condition": item["condition"], "kind": item["kind"], "text": item.get("text")}
             if rid in self.state.implements:
                 row.update(status="implemented", by=self.state.implements[rid])
+                if self.state.cases.get(rid):
+                    row["case"] = self.state.cases[rid]
+                if self.triggers.get(item["condition"]):
+                    row["when"] = self.triggers[item["condition"]]
             elif rid in self.state.dispositions:
                 d = self.state.dispositions[rid]
                 row.update(status=d["as"], why=d.get("why") or d.get("question") or d.get("id"))
@@ -504,9 +576,18 @@ class Drawer:
             for item in expanded.get(coll, []):
                 kinds[item.get("kind")] += 1
         statuses = Counter(r["status"] for r in trace)
+        carriers = merge.case_carriers(self.state.map)
+        cases = [r for r in trace if r["kind"] in merge.CASE_KINDS]
+        drawn = [r for r in cases if r["status"] == "implemented" and merge.carries_case(r.get("by") or [], carriers)]
         pieces_used = sum(1 for coll in ("steps", "arrows", "lanes") for i in expanded.get(coll, []) if i.get("fromPiece"))
         return {
             "requirements": dict(statuses),
+            "scheduleRules": sum(1 for r in trace if r.get("case") == "schedule"),
+            "cases": {"total": len(cases), "drawnAsPaths": len(drawn),
+                      "disposed": sum(1 for r in cases if r["status"] in ("not_scheduling", "same_as")),
+                      "unclear": sum(1 for r in cases if r["status"] == "unclear"),
+                      "notDrawn": len(cases) - len(drawn) - sum(1 for r in cases if r["status"] in
+                                                                ("not_scheduling", "same_as", "unclear"))},
             "builtInKeywordUses": sum(kinds.values()),
             "byKind": dict(kinds.most_common()),
             "libraryPiecesUsed": pieces_used,
@@ -531,13 +612,17 @@ def _trace_md(rows: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _report_md(result, proof, participants, blocking) -> str:
+def _report_md(result, proof, participants, blocking, trace=None) -> str:
     req = proof["requirements"]
+    cases = proof.get("cases") or {}
     lines = [
         "# Flow map drawing report", "",
         f"- Approvable: **{result['approvable']}** ({result['remainingBlocking']} blocking problems left after "
         f"{result['rounds']} correction round(s); {len(result['failedCalls'])} failed calls)",
         f"- Requirements: {req}",
+        f"- Cases (branches, their actions, exceptions): {cases.get('total', 0)}; drawn as paths "
+        f"{cases.get('drawnAsPaths', 0)}, disposed {cases.get('disposed', 0)}, unclear {cases.get('unclear', 0)}, "
+        f"not drawn {cases.get('notDrawn', 0)}",
         f"- Built-in keyword uses: {proof['builtInKeywordUses']}; library pieces used: {proof['libraryPiecesUsed']}; "
         f"combined pieces made: {proof['combinedPiecesMade']}; formulas: {proof['formulas']}; code tools: "
         f"{proof['codeTools']}; new keyword requests: {proof['newKeywordRequests']}",
@@ -550,6 +635,19 @@ def _report_md(result, proof, participants, blocking) -> str:
     if blocking:
         lines += ["", "## Blocking problems left", ""] + [f"- `{p.get('where')}` {p.get('code')}: {p.get('message')}"
                                                            for p in blocking[:200]]
+    fixed = [r for r in trace or [] if r.get("case") == "schedule" and r.get("when")]
+    if fixed:
+        lines += ["", f"## Rules drawn on every participant's schedule ({len(fixed)})", "",
+                  "The drawing says each trigger below is a fixed point of everyone's schedule. Check that none of "
+                  "them is really a case (an event, a finding, a choice) that only some participants have.", ""]
+        lines += [f"- {r['requirement']} when “{str(r['when'])[:120]}” → {', '.join(r.get('by') or [])}"
+                  for r in fixed[:300]]
+    outside = [r for r in trace or [] if r["status"] in ("unclear", "missing")]
+    if outside:
+        lines += ["", f"## Not in the schedule yet ({len(outside)})", "",
+                  "Requirements no map item carries. Answering the question redraws them.", ""]
+        lines += [f"- {r['requirement']} ({r['status']}{', ' + str(r['why']) if r.get('why') else ''}): "
+                  f"{str(r.get('text') or '').replace(chr(10), ' ')[:200]}" for r in outside[:300]]
     for p in participants:
         bad = [c for c in p["checks"] if not c["match"]]
         if bad:

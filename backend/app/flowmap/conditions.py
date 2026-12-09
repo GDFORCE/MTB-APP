@@ -30,6 +30,8 @@ class ConditionMixin:
     def cond(self, c: dict | None, entry=None, at: Point | None = None) -> bool | Unknown:
         if c is None:
             return True
+        if not isinstance(c, dict):  # a sentence the checker blocks (condition_not_object); never crash on it
+            return unknown("a condition written as a sentence, which the program cannot read")
         if "pending" in c:
             return unknown(f"reviewer question {c['pending']}")
         kind = c.get("kind")

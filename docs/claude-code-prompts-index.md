@@ -1,11 +1,27 @@
 # Saved Claude Code prompts
 
-## Add Trial upload uses the flow map (switch) — 28 November 2026 (night)
+## Brief in full detail, JSON as index, coder verifies — 9 December 2026
 
-- **Current:** [flow-map-design-2026-11-28.md](flow-map-design-2026-11-28.md), section 14.
-  - **Switch:** with `FLOWMAP_UPLOAD=1`, Add Trial's upload runs the pipeline, shows the flowchart and questions, and
-    saves the map with the trial (`trial_flowmaps`).
-  - **Next:** enrolling patients on flow-map trials, once the owner chooses how patient records are stored.
+- **Current:** [brief-full-detail-coder-prompt-2026-12-09.md](brief-full-detail-coder-prompt-2026-12-09.md): brief.md carries all schedule logic, brief.json is an index with open `more`, the template writer gets brief.md + brief.json + cited protocol pages and lists `BRIEF_DISAGREEMENTS`, the app follows the template's per-patient output.
+
+## Step 3 rebuilt as a schedule program — 1 December 2026 (evening)
+
+- **Current:** [protocol-v3-schedule-program-design-2026-12-01.md](protocol-v3-schedule-program-design-2026-12-01.md); all code: [schedule-pipeline-code-2026-12-01.md](schedule-pipeline-code-2026-12-01.md).
+
+## Visits and paths (step 2b), no closed lists — 1 December 2026
+
+- **Current:** [protocol-v3-visit-path-inventory-design-2026-12-01.md](protocol-v3-visit-path-inventory-design-2026-12-01.md);
+  the resume prompt is in [claude-code-next-prompt.md](claude-code-next-prompt.md).
+  - Every visit, event, branch and link with quotes, and every complete path built by the program
+    (`python -m app.protocol_v3.visits`, and in the pipeline after the condition list).
+  - The condition list keeps what the AI writes (ci-3): no renaming to "other", no dropped fields.
+  - Not run live yet.
+
+## Add Trial uses Flow Map by default — 29 November 2026
+
+- Add Trial's upload runs the pipeline, shows the flowchart and questions, and saves the map with the trial.
+  [Flow Map design, section 14](flow-map-design-2026-11-28.md)
+- Staff can enrol patients on an approved flow map. [Flow Map runbook](flow-map-real-run-runbook-2026-11-28.md)
 
 ## One pipeline, questions loop, kit business days, example screens — 28 November 2026 (evening)
 

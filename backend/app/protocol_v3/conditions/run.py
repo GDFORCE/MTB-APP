@@ -28,10 +28,17 @@ from . import verify
 from .client import CallError, Reply
 
 FIELDS = ("trigger", "population", "period", "criteria", "timing")
+#: The usual values. They are never a closed list (owner's rule, 2026-12-01): a value the model writes outside them
+#: is kept exactly as written and listed in reports/open-values.json for the reviewer, never renamed or dropped.
 STATES = {"stated", "na", "not_specified", "unresolved"}
 MODALITIES = {"must", "should", "may", "must_not", "may_not", "unstated"}
+ROLES = {"required", "additional"}
+STATUSES = {"identified", "ambiguous", "unresolved"}
 RELATIONS = {"requires", "defined_by", "threshold_for", "resumes_after", "follows", "exception_to", "modifies",
              "reporting_for", "alternative_to", "conflicts_with", "other", "related"}
+#: Condition keys the program reads; anything else the model writes on a condition is kept under "more".
+CONDITION_KEYS = {"id", "title", *FIELDS, "actions", "alternatives", "exceptions", "related", "ev", "status",
+                  "unresolved", "more"}
 VERIFIED = {"exact", "part_corrected", "page_corrected", "split"}
 
 
@@ -131,7 +138,7 @@ class Run:
         counts = us.normalize(reply.get("usage"))
         record = {"key": key, "stage": stage, "section": section, "attempt": attempt, "model": self.s.model,
                   "effort": self.s.reasoning_effort, "ttl": self.s.cache_ttl, "prefixSha": self.prefix_sha,
-                  "usage": counts, "cost": us.cost(self.s.model, counts, self.s.cache_ttl),
+                  "usage": counts, "cost": us.cost(self.s.model, counts, self.s.cache_ttl, tier=us.tier_of(reply)),
                   "latency": reply.get("latency"), "status": reply.get("status"), "reused": reused}
         with self._lock:
             self.usage_records.append(record)
@@ -258,7 +265,8 @@ class Run:
         cost = None
         if table:
             long_tier = max(c["input"] for c in calls) > table["long_context_above"]
-            rates = table["long" if long_tier else "standard"]
+            price_tier, rates = us.plan_rates(self.s.model, long=long_tier)
+            rates = rates or table["long" if long_tier else "standard"]
             write = rates["cache_write_12h" if self.s.cache_ttl == "12h" else "cache_write_30m"]
             cost = {
                 "cacheWrite": round(total["cacheWriteTokens"] * write / 1e6, 4),
@@ -270,6 +278,7 @@ class Run:
             cost["total"] = round(sum(v for k, v in cost.items() if k != "longContext"), 4)
             cost["withoutCaching"] = round(total["inputTokens"] * rates["input"] / 1e6 + cost["output"], 4)
             cost["outputIfReasoningDoublesIt"] = round(cost["total"] + cost["output"], 4)
+            cost["tier"] = price_tier
         return {"tokenCounter": self.counter_name, "prefixTokens": prefix_tokens, "sections": n, "totals": total,
                 "cost": cost, "calls": calls, "assumptions": {
                     "outputPerCall": self.s.est_output, "conditionsPerSection": self.s.est_conditions_per_section,
@@ -561,7 +570,7 @@ class Run:
                     extended.append(add["to"])
         for rel in parsed.get("related") or []:
             if isinstance(rel, dict) and rel.get("a") in conditions and rel.get("b") in conditions:
-                links.append({"a": rel["a"], "b": rel["b"], "rel": rel.get("rel") if rel.get("rel") in RELATIONS else "other",
+                links.append({**_relation(rel), "a": rel["a"], "b": rel["b"],
                               "ev": [mapping.get(e, e) for e in rel.get("ev") or []], "source": "review"})
         return {"added": added, "extended": sorted(set(extended)), "quotes": quote_report}
 
@@ -588,8 +597,7 @@ class Run:
                     report["duplicates"].append({"keep": keep, "merged": other, "why": dup.get("why")})
         for rel in parsed.get("related") or []:
             if isinstance(rel, dict) and rel.get("a") in conditions and rel.get("b") in conditions:
-                links.append({"a": rel["a"], "b": rel["b"], "rel": rel.get("rel") if rel.get("rel") in RELATIONS else "other",
-                              "source": "consolidate"})
+                links.append({**_relation(rel), "a": rel["a"], "b": rel["b"], "source": "consolidate"})
         for conflict in parsed.get("conflicts") or []:
             if isinstance(conflict, dict) and conflict.get("a") in conditions and conflict.get("b") in conditions:
                 report["conflicts"].append({"a": conflict["a"], "b": conflict["b"], "why": conflict.get("why")})
@@ -608,7 +616,7 @@ class Run:
             counts = us.normalize(reply.get("usage"))
             all_saved.append({"key": path.stem, "stage": path.stem.split(".")[0], "usage": counts,
                               "status": reply.get("status"), "reused": False,
-                              "cost": us.cost(self.s.model, counts, self.s.cache_ttl)})
+                              "cost": us.cost(self.s.model, counts, self.s.cache_ttl, tier=us.tier_of(reply))})
         usage_report = {
             "estimated": plan,
             "actual": us.summarize(all_saved, self.s.hit_rate_floor),
@@ -662,6 +670,7 @@ class Run:
         }
         files = {
             "inventory.json": inventory,
+            "reports/open-values.json": open_values(conditions, links),
             "reports/quotes.json": {"states": quote_states,
                                     "failures": {k: v for k, v in evidence.items() if (v.get("check") or {}).get("state") not in VERIFIED}},
             "reports/duplicates-conflicts.json": consolidation,
@@ -727,13 +736,21 @@ def _evidence_ids(node: Any) -> list[str]:
     return out
 
 
+def _written(value: Any, missing: str) -> str:
+    """The model's value as written; ``missing`` only when it wrote none. Never replaced by a listed value."""
+    if value in (None, "") or isinstance(value, (dict, list)) and not value:
+        return missing
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
 def _clean_field(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         return {"s": "unresolved", "v": str(value)} if value not in (None, "") else {"s": "not_specified"}
-    state = value.get("s") if value.get("s") in STATES else ("stated" if value.get("v") else "not_specified")
-    out = {"s": state}
-    if value.get("v") not in (None, ""):
-        out["v"] = value["v"]
+    state = _written(value.get("s"), "stated" if value.get("v") not in (None, "") else "not_specified")
+    out: dict[str, Any] = {"s": state}
+    for key, item in value.items():  # everything else the model wrote on the field is kept
+        if key not in ("s", "ev") and item not in (None, ""):
+            out[key] = item
     if value.get("ev"):
         out["ev"] = [e for e in value["ev"] if isinstance(e, str)]
     return out
@@ -743,10 +760,57 @@ def _clean_action(action: Any) -> dict[str, Any] | None:
     if not isinstance(action, dict) or not action.get("text"):
         return None
     out = dict(action)
-    out["modality"] = action.get("modality") if action.get("modality") in MODALITIES else "unstated"
-    out["role"] = action.get("role") if action.get("role") in ("required", "additional") else "required"
+    out["modality"] = _written(action.get("modality"), "unstated")
+    out["role"] = _written(action.get("role"), "unstated")
     out["timing"] = _clean_field(action.get("timing"))  # always explicit, like the condition's own fields
     return out
+
+
+def _relation(rel: dict[str, Any]) -> dict[str, Any]:
+    """A relation as the model named it (before 2026-12-01 an unlisted name became "other")."""
+    return {**rel, "rel": _written(rel.get("rel"), "not_named")}
+
+
+def _more(raw: dict[str, Any]) -> dict[str, Any]:
+    """What the model wrote on a condition beyond the keys the program reads, kept whole."""
+    more = dict(raw["more"]) if isinstance(raw.get("more"), dict) else (
+        {} if raw.get("more") in (None, "", []) else {"more": raw["more"]})
+    for key, value in raw.items():
+        if key not in CONDITION_KEYS and value not in (None, "", [], {}):
+            more.setdefault(key, value)
+    return more
+
+
+def open_values(conditions: dict[str, Any], links: list[dict[str, Any]]) -> dict[str, Any]:
+    """Every value outside the usual lists, and every kept extra field, with where it is: for the reviewer, and to
+    see which new values keep appearing across protocols."""
+    found: dict[str, dict[str, list[str]]] = {}
+
+    def note(kind: str, value: Any, where: str) -> None:
+        found.setdefault(kind, {}).setdefault(str(value), []).append(where)
+
+    for cid, c in conditions.items():
+        if c.get("status") not in STATUSES:
+            note("status", c.get("status"), cid)
+        for name in FIELDS:
+            if (c.get(name) or {}).get("s") not in STATES:
+                note("fieldState", (c.get(name) or {}).get("s"), f"{cid}.{name}")
+        actions = list(c.get("actions") or []) + [a for alt in c.get("alternatives") or [] for a in alt.get("actions") or []]
+        for i, a in enumerate(actions):
+            if a.get("modality") not in MODALITIES:
+                note("modality", a.get("modality"), f"{cid}.action{i + 1}")
+            if a.get("role") not in ROLES:
+                note("role", a.get("role"), f"{cid}.action{i + 1}")
+        for r in c.get("related") or []:
+            if r.get("rel") not in RELATIONS:
+                note("relation", r.get("rel"), cid)
+        for key in c.get("more") or {}:
+            note("extraField", key, cid)
+    for link in links:
+        if link.get("rel") not in RELATIONS:
+            note("relation", link.get("rel"), f"{link.get('a')}~{link.get('b')}")
+    return {kind: {value: {"count": len(where), "where": where} for value, where in sorted(values.items())}
+            for kind, values in sorted(found.items())}
 
 
 def clean_reply(parsed: dict[str, Any], section: str, provenance: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -768,12 +832,15 @@ def clean_reply(parsed: dict[str, Any], section: str, provenance: str) -> tuple[
         item["alternatives"] = [{**alt, "actions": [a for a in (_clean_action(x) for x in alt.get("actions") or []) if a]}
                                 for alt in c.get("alternatives") or [] if isinstance(alt, dict)]
         item["exceptions"] = [x for x in c.get("exceptions") or [] if isinstance(x, dict)]
-        item["related"] = [{**r, "rel": r.get("rel") if r.get("rel") in RELATIONS else "other"}
-                           for r in c.get("related") or [] if isinstance(r, dict)]
+        item["related"] = [_relation(r) for r in c.get("related") or [] if isinstance(r, dict)]
         ev = c.get("ev") if isinstance(c.get("ev"), dict) else {}
         item["ev"] = {"primary": ev.get("primary"), "supporting": [e for e in ev.get("supporting") or [] if isinstance(e, str)]}
-        item["status"] = c.get("status") if c.get("status") in ("identified", "ambiguous", "unresolved") else "identified"
+        # No status written means the model raised no doubt about the condition; a status it wrote is kept as written.
+        item["status"] = _written(c.get("status"), "identified")
         item["unresolved"] = [str(x) for x in c.get("unresolved") or []]
+        more = _more(c)
+        if more:
+            item["more"] = more
         conditions[local] = item
     return conditions, evidence
 

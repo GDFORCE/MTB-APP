@@ -132,7 +132,9 @@ def schedule_summary(schedule: dict) -> dict:
     if schedule.get("error"):
         return {"status": "no_visits", "next_visit": None, "error": schedule["error"]}
     visits = [o for o in occs if o.get("kind") in PATIENT_KINDS]
-    if any(o.get("status") == "overdue" for o in occs):
+    if schedule.get("participation"):  # built-in end of participation (app/flowmap/participation.py)
+        status = "ended"
+    elif any(o.get("status") == "overdue" for o in occs):
         status = "overdue"
     elif not occs:
         status = "no_visits"
@@ -140,7 +142,11 @@ def schedule_summary(schedule: dict) -> dict:
         status = "completed"
     else:
         status = "active"
-    nxt = next((o for o in visits if o.get("status") in OPEN), None)
+    ended = (schedule.get("participation") or {}).get("ended")
+    # After the end, only what the protocol starts because of it (an early-termination visit) is a next visit; a visit
+    # left overdue from before the end is for staff to record, not to book.
+    nxt = next((o for o in visits if o.get("status") in OPEN
+                and not (ended and str(o.get("booked") or o.get("target") or "") < ended)), None)
     return {"status": status, "next_visit": {
         "id": nxt["key"], "name": nxt.get("name") or nxt["step"], "seq": visits.index(nxt) + 1,
         "scheduled_date": nxt.get("booked") or nxt.get("target") or "", "status": "scheduled",

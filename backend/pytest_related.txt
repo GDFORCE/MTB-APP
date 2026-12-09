@@ -1,0 +1,170 @@
+.........F..........................................                     [100%]
+================================== FAILURES ===================================
+____ test_schedule_shares_pin_versions_snapshots_documents_and_real_diffs _____
+
+    def test_schedule_shares_pin_versions_snapshots_documents_and_real_diffs():
+        async def flow():
+            sponsor_a, sponsor_b, pi, trial, _, visits, _, document = (
+                await build_world())
+            share_body = {
+                "trial_id": trial["id"], "via": "link",
+                "recipients": [pi["email"]],
+                "sites": [{
+                    "id": f"pi-{pi['id']}", "name": pi["organization"],
+                    "reviewer_id": pi["id"],
+                }],
+                "document_id": document["id"],
+                "version_note": "Initial schedule",
+            }
+            async with client() as cli:
+                first = await cli.post(
+                    "/api/shares", headers=headers(sponsor_a), json=share_body)
+                assert first.status_code == 200, first.text
+                assert first.json()["schedule_version"] == 1
+                assert len(first.json()["changed_visits"]) == 2
+    
+                await server.db.visits.update_one(
+                    {"id": visits[1]["id"]}, {"$set": {"window_days": 7}})
+                second = await cli.post(
+                    "/api/shares", headers=headers(sponsor_a),
+                    json={**share_body, "version_note": "Baseline window changed"})
+                assert second.status_code == 200, second.text
+                assert second.json()["schedule_version"] == 2
+                assert len(second.json()["changed_visits"]) == 1
+                diff = second.json()["changed_visits"][0]
+                assert diff["id"] == visits[1]["id"]
+                assert diff["change_type"] == "modified"
+                assert diff["changed_fields"] == ["window_days"]
+                assert diff["before"]["window_days"] == 3
+                assert diff["after"]["window_days"] == 7
+    
+                inbox = await cli.get(
+                    "/api/schedule-reviews", headers=headers(pi))
+                assert inbox.status_code == 200, inbox.text
+                reviews = {row["schedule_version"]: row for row in inbox.json()}
+                assert reviews[1]["visits"][1]["window_days"] == 3
+                assert reviews[2]["visits"][1]["window_days"] == 7
+                assert reviews[2]["changed_visits"][0]["changed_fields"] == [
+                    "window_days"]
+                assert reviews[2]["document"] == {
+                    "id": document["id"],
+                    "name": "Schedule source.pdf",
+                    "content_type": "application/pdf",
+                    "size": 321,
+                    "url": f"/api/files/{document['id']}",
+                    "created_at": reviews[2]["document"]["created_at"],
+                }
+    
+                versions = await cli.get(
+                    f"/api/trials/{trial['id']}/versions",
+                    headers=headers(sponsor_a))
+                assert versions.status_code == 200, versions.text
+                assert [row["version"] for row in versions.json()] == [2, 1]
+                assert all("visits" not in row for row in versions.json())
+                denied = await cli.get(
+                    f"/api/trials/{trial['id']}/versions",
+                    headers=headers(sponsor_b))
+                assert denied.status_code == 403
+    
+            stored_trial = await server.db.trials.find_one(
+                {"id": trial["id"]}, {"_id": 0})
+            assert stored_trial["schedule_version"] == 2
+            assert await server.db.schedule_versions.count_documents(
+                {"trial_id": trial["id"]}) == 2
+        try:
+>           run(flow())
+
+tests\test_sponsor_backend_contracts.py:292: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_sponsor_backend_contracts.py:24: in run
+    return LOOP.run_until_complete(coro)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\asyncio\base_events.py:654: in run_until_complete
+    return future.result()
+           ^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+    async def flow():
+        sponsor_a, sponsor_b, pi, trial, _, visits, _, document = (
+            await build_world())
+        share_body = {
+            "trial_id": trial["id"], "via": "link",
+            "recipients": [pi["email"]],
+            "sites": [{
+                "id": f"pi-{pi['id']}", "name": pi["organization"],
+                "reviewer_id": pi["id"],
+            }],
+            "document_id": document["id"],
+            "version_note": "Initial schedule",
+        }
+        async with client() as cli:
+            first = await cli.post(
+                "/api/shares", headers=headers(sponsor_a), json=share_body)
+            assert first.status_code == 200, first.text
+            assert first.json()["schedule_version"] == 1
+            assert len(first.json()["changed_visits"]) == 2
+    
+            await server.db.visits.update_one(
+                {"id": visits[1]["id"]}, {"$set": {"window_days": 7}})
+            second = await cli.post(
+                "/api/shares", headers=headers(sponsor_a),
+                json={**share_body, "version_note": "Baseline window changed"})
+            assert second.status_code == 200, second.text
+            assert second.json()["schedule_version"] == 2
+            assert len(second.json()["changed_visits"]) == 1
+            diff = second.json()["changed_visits"][0]
+            assert diff["id"] == visits[1]["id"]
+            assert diff["change_type"] == "modified"
+            assert diff["changed_fields"] == ["window_days"]
+            assert diff["before"]["window_days"] == 3
+            assert diff["after"]["window_days"] == 7
+    
+            inbox = await cli.get(
+                "/api/schedule-reviews", headers=headers(pi))
+>           assert inbox.status_code == 200, inbox.text
+E           AssertionError: {"detail":"Not Found"}
+E           assert 404 == 200
+E            +  where 404 = <Response [404 Not Found]>.status_code
+
+tests\test_sponsor_backend_contracts.py:260: AssertionError
+============================== warnings summary ===============================
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\starlette\formparsers.py:12
+  C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\starlette\formparsers.py:12: PendingDeprecationWarning: Please use `import python_multipart` instead.
+    import multipart
+
+server.py:10905
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:10905: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('startup')
+
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\fastapi\applications.py:4495
+C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\fastapi\applications.py:4495
+  C:\Users\hp\AppData\Local\Programs\Python\Python311\Lib\site-packages\fastapi\applications.py:4495: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    return self.router.on_event(event_type)
+
+server.py:10922
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:10922: DeprecationWarning: 
+          on_event is deprecated, use lifespan event handlers instead.
+  
+          Read more about it in the
+          [FastAPI docs for Lifespan Events](https://fastapi.tiangolo.com/advanced/events/).
+          
+    @app.on_event('shutdown')
+
+tests/test_visit_instances.py: 36 warnings
+  D:\MTB_Intern_work_folder\APP-New-approch\MTB-APP\backend\server.py:6524: PydanticDeprecatedSince20: The `dict` method is deprecated; use `model_dump` instead. Deprecated in Pydantic V2.0 to be removed in V3.0. See Pydantic V2 Migration Guide at https://errors.pydantic.dev/2.13/migration/
+    values = body.dict()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_sponsor_backend_contracts.py::test_schedule_shares_pin_versions_snapshots_documents_and_real_diffs
+1 failed, 51 passed, 41 warnings in 113.60s (0:01:53)

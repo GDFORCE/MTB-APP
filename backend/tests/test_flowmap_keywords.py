@@ -518,8 +518,10 @@ def test_re_enter_starts_a_new_episode():
 def crossover_map() -> dict:
     return mk(inputs=[event("randomized"), {"id": "sequence", "kind": "INPUT-EXTERNAL", "name": "Sequence",
                                             "valueType": "choice", "choices": ["AB", "BA"],
-                                            "fields": {"value": {"valueType": "choice"}}, "dates": ["effective"],
-                                            "recordedBy": ["randomization system"]}],
+                                            "fields": {"value": {"valueType": "choice", "choices": ["AB", "BA"]}},
+                                            "dates": ["effective"],
+                                            # the IWRS assigns it; the coordinator enters it in the app
+                                            "recordedBy": ["crc"]}],
               lanes=[{"id": "xover", "kind": "SEQUENCE", "start": at_event("randomized"),
                       "assignment": {"input": "sequence"}, "gap": days(14),
                       "orders": {"AB": ["period_a", "period_b"], "BA": ["period_b", "period_a"]}},
@@ -643,8 +645,9 @@ def test_end_of_participation_keeps_safety_follow_up():
 
 
 def test_an_action_needing_approval_waits_for_it():
-    asks = [{"id": "committee", "kind": "ASK-COMMITTEE", "text": "Does the committee approve escalation?",
-             "answer": {"valueType": "choice", "choices": ["yes", "no"]}, "roles": ["sponsor"]}]
+    asks = [{"id": "committee", "kind": "ASK-COMMITTEE", "text": "Does the committee approve escalation? (the "
+             "investigator enters the committee's decision)", "answer": {"valueType": "choice", "choices": ["yes", "no"]},
+             "roles": ["pi"]}]
     arrow = {"id": "a_escalate", "kind": "ADD", "from": {"input": "proposed"}, "to": {"step": "extra"},
              "needsApproval": {"ask": "committee", "approve": ["yes"]}}
     m = added_map(arrow, [event("proposed")], 7)
@@ -703,4 +706,5 @@ def test_a_runtime_step_is_marked_too():
 def test_required_inputs_list_study_inputs():
     m = mk(inputs=[event("d1"), event("closed", scope="study")], lanes=[], steps=[])
     req = required_inputs(m)
-    assert [i["id"] for i in req["inputs"]] == ["d1"] and [i["id"] for i in req["studyInputs"]] == ["closed"]
+    assert [i["id"] for i in req["inputs"]] == ["d1", "participation_ended"]  # built in (2026-11-30)
+    assert [i["id"] for i in req["studyInputs"]] == ["closed"]

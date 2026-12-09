@@ -99,7 +99,8 @@ class RuleGen:
     def _record(self, key: str, stage: str, reply: dict[str, Any], reused: bool) -> None:
         counts = us.normalize(reply.get("usage"))
         self.usage_records.append({"key": key, "stage": stage, "usage": counts, "reused": reused,
-                                   "cost": us.cost(self.s.model, counts, self.s.cache_ttl), "status": reply.get("status")})
+                                   "cost": us.cost(self.s.model, counts, self.s.cache_ttl, tier=us.tier_of(reply)),
+                                   "status": reply.get("status")})
 
     def call(self, stage: str, key: str, task: str) -> Any:
         path = self.out / "calls" / f"{key}.json"
@@ -318,7 +319,7 @@ class RuleGen:
         corrections = math.ceil(self.s.est_correction_share * len(self.groups))
         for n in range(corrections):
             calls.append({"stage": "correct", "group": f"~{n + 1}", "task": 4000, "output": self.s.est_correction_output})
-        rates = (us.prices()["models"].get(self.s.model) or {}).get("standard")
+        price_tier, rates = us.plan_rates(self.s.model)
         totals = {"calls": len(calls), "prefixTokens": prefix_tokens, "uncachedTokens": sum(c["task"] for c in calls),
                   "cachedTokens": prefix_tokens * max(0, len(calls) - 1), "cacheWriteTokens": prefix_tokens,
                   "outputTokens": sum(c["output"] for c in calls)}
@@ -338,6 +339,7 @@ class RuleGen:
             cost = {"generation": round(usd(gen) + prefix_tokens * (write - rates["cached_input"]) / 1e6, 4),
                     "corrections": round(usd(cor), 4)}
             cost["total"] = round(cost["generation"] + cost["corrections"], 4)
+            cost["tier"] = price_tier
             cost["includes"] = "cache write, cached reads, uncached input, output and reasoning (estimated at "
             cost["includes"] += f"{self.s.est_reasoning_share:.0%} of output)"
         return {"tokenCounter": self.counter_name, "groups": len(self.groups),
@@ -451,7 +453,8 @@ class RuleGen:
             reply = (json.loads(path.read_text(encoding="utf-8")).get("reply") or {})
             counts = us.normalize(reply.get("usage"))
             all_saved.append({"key": path.stem, "stage": path.stem.split(".")[0], "usage": counts, "reused": False,
-                              "cost": us.cost(self.s.model, counts, self.s.cache_ttl), "status": reply.get("status")})
+                              "cost": us.cost(self.s.model, counts, self.s.cache_ttl, tier=us.tier_of(reply)),
+                                   "status": reply.get("status")})
         files = {
             "definition.json": doc,
             "inputs.json": self._inputs(),

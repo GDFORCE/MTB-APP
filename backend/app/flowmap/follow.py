@@ -22,6 +22,7 @@ from . import timing as T
 from .conditions import ConditionMixin
 from .keywords import DUE_BY_STEPS
 from .library import expand
+from .participation import END_INPUT, REASON_TEXT, started_by_end
 from .pieces import Pieces
 from .timing import Point, Unknown, is_unknown, merge_unknown, unknown
 
@@ -117,6 +118,7 @@ class Occ:
     to_confirm: list[str] = field(default_factory=list)
     not_before: Point | None = None
     substituted_by: str | None = None
+    ended: bool = False  # cancelled because participation ended
 
 
 class Circular(Exception):
@@ -1094,6 +1096,14 @@ class Follower(ConditionMixin):
                 occ.status = ctx.run.status
                 occ.needs = tuple(occ.needs) + tuple(ctx.run.needs)
                 occ.projected = occ.projected or ctx.run.projected
+        if step.get("appliesTo") is not None and occ.status not in NOT_HAPPENING:
+            # A visit only some participants have ("only for women of childbearing potential", "if the centre does
+            # the optional tests"), read like a lane's appliesTo. Unknown is waiting, never a guess.
+            applies = self.cond(step["appliesTo"], ctx.entry, self.as_of)
+            if applies is False:
+                occ.status = "not_applicable"
+            elif is_unknown(applies):
+                occ.status, occ.needs = "waiting", tuple(occ.needs) + tuple(applies.needs)
         if is_unknown(occ.target):
             if occ.status == "upcoming":
                 occ.status, occ.needs = "waiting", tuple(occ.needs) + occ.target.needs
@@ -1342,6 +1352,7 @@ class Follower(ConditionMixin):
             self._apply_checks_and_order()
         except Circular as exc:
             return {"asOf": self.as_of.isoformat(), "error": f"circular time reference through {exc}"}
+        participation = self._end_participation(occs)
         occs.sort(key=lambda o: (is_unknown(o.target), T.as_date(o.target, self.cal) if not is_unknown(o.target)
                                  else date.max, o.key))
         from .check import _scan_map  # imported here: check imports follow for its engine smoke test
@@ -1371,7 +1382,35 @@ class Follower(ConditionMixin):
             "corrections": self.corrections,
             "expandProblems": self.expand_problems,
             "notes": list(dict.fromkeys(self.notes)),
+            **({"participation": participation} if participation else {}),
         }
+
+    def _end_participation(self, occs: list[Occ]) -> dict | None:
+        """The built-in end of participation (participation.py). From its date, what is not recorded is cancelled,
+        and so is anything still waiting for a date. Once that date has come, an open occurrence dated before it is
+        cancelled too: it cannot happen any more. If it took place before the end, staff record it. An overdue one is
+        left as it is. Recorded occurrences, and what the map starts because participation ended, are kept."""
+        live = [(t, e) for t, e in self.entries_of(END_INPUT) if e.state != "invalid"]
+        if not live:
+            return None
+        at, entry = live[0]
+        reason = entry.fields.get("reason")
+        effect = f"Participation ended on {T.iso(at)}" + (f" ({REASON_TEXT.get(reason, reason)})" if reason else "")
+        kept = started_by_end(self.m)
+        reached = T.compare(self.as_of, at, self.cal) >= 0
+        ended_steps: set[str] = set()
+        for o in occs:
+            if o.step["id"] in kept or o.key in self.statuses or o.actual is not None or o.status in NOT_HAPPENING:
+                continue
+            after = is_unknown(o.target) or T.compare(o.target, at, self.cal) >= 0
+            if after or (reached and o.status in ("upcoming", "due", "on_hold", "waiting", "conflict")):
+                o.status, o.needs, o.ended = "cancelled", (), True
+                o.because.append({"arrow": None, "effect": effect, "participationEnded": True})
+                ended_steps.add(o.step["id"])
+        still_open = {o.step["id"] for o in occs if o.status not in NOT_HAPPENING}
+        self.clarifications = [c for c in self.clarifications
+                               if not (c.get("about") in ended_steps and c.get("about") not in still_open)]
+        return {"ended": T.iso(at), "reason": reason, "details": entry.fields.get("details"), "entry": entry.id}
 
     def _occ_out(self, o: Occ) -> dict:
         out = {
@@ -1386,7 +1425,7 @@ class Follower(ConditionMixin):
             "clock": (o.step.get("timing") or {}).get("window", {}).get("clock") if o.allowed is not None else None,
             "booked": T.iso(o.booked), "checks": o.checks or None, "toConfirm": o.to_confirm or None,
             "notBefore": T.iso(o.not_before), "substitutedBy": o.substituted_by,
-            "fromPiece": o.step.get("fromPiece"),
+            "fromPiece": o.step.get("fromPiece"), "ended": True if o.ended else None,
         }
         out.update({k: v for k, v in optional.items() if v is not None})
         return out

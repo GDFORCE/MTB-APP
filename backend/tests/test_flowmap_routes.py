@@ -36,7 +36,7 @@ def test_examples_check_and_follow(monkeypatch):
     monkeypatch.setenv("FLOWMAP_PREVIEW", "1")
     c = client()
     listed = c.get("/api/flowmap/examples").json()
-    assert {e["id"] for e in listed} == {"cycles_toxicity", "followup_calls"}
+    assert {e["id"] for e in listed} == {"cycles_toxicity", "followup_calls", "patterns"}  # patterns: fm-5, 2026-11-30
     assert c.get("/api/flowmap/examples/../../server").status_code == 404
     m = c.get("/api/flowmap/examples/cycles_toxicity").json()
     checked = c.post("/api/flowmap/check", json={"map": m}).json()

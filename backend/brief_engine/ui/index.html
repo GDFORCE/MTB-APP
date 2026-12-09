@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protocol → Brief</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --ink:#1d1d1b; --mute:#6b6b66; --line:#e4e3de;
+          --accent:#2f5d50; --accent-soft:#e6efeb; --warn:#9a5b00; --warn-soft:#fbf1e1;
+          --err:#a32d2d; --err-soft:#fbeaea; --ok:#2f6b3a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+         color:var(--ink); background:var(--bg); }
+  header { padding:18px 28px; border-bottom:1px solid var(--line); background:var(--card);
+           display:flex; align-items:baseline; gap:14px; }
+  header h1 { font-size:18px; margin:0; letter-spacing:.2px; }
+  header span { color:var(--mute); font-size:13px; }
+  .layout { display:grid; grid-template-columns:300px 1fr; min-height:calc(100vh - 60px); }
+  aside { border-right:1px solid var(--line); background:var(--card); padding:20px; }
+  main { padding:24px 32px; max-width:1100px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--mute); margin:22px 0 10px; }
+  h2:first-child { margin-top:0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px 20px; margin-bottom:16px; }
+  label { display:block; font-size:13px; color:var(--mute); margin:10px 0 4px; }
+  input[type=text], textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; font:inherit; }
+  input[type=file] { width:100%; font-size:13px; }
+  button { font:inherit; border:0; border-radius:6px; padding:9px 14px; cursor:pointer; background:var(--accent); color:#fff; }
+  button.secondary { background:var(--accent-soft); color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .runs { list-style:none; margin:0; padding:0; }
+  .runs li { padding:9px 10px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
+  .runs li:hover { background:var(--bg); }
+  .runs li.active { background:var(--accent-soft); }
+  .pill { font-size:11px; padding:2px 8px; border-radius:999px; background:var(--bg); color:var(--mute); white-space:nowrap; }
+  .pill.wait { background:var(--warn-soft); color:var(--warn); }
+  .pill.done { background:var(--accent-soft); color:var(--accent); }
+  .pill.err { background:var(--err-soft); color:var(--err); }
+  .stages { display:flex; flex-wrap:wrap; gap:6px; }
+  .stage { font-size:12.5px; padding:5px 10px; border-radius:999px; border:1px solid var(--line); color:var(--mute); }
+  .stage.done { border-color:transparent; background:var(--accent-soft); color:var(--accent); }
+  .stage.running { border-color:var(--accent); color:var(--accent); animation:pulse 1.2s ease-in-out infinite; }
+  .stage.waiting { border-color:transparent; background:var(--warn-soft); color:var(--warn); }
+  .stage.error { border-color:transparent; background:var(--err-soft); color:var(--err); }
+  @keyframes pulse { 50% { opacity:.45; } }
+  .meta { color:var(--mute); font-size:13px; margin-top:10px; }
+  .error { background:var(--err-soft); color:var(--err); padding:10px 12px; border-radius:6px; margin-top:12px; font-size:13.5px; }
+  .q { border-top:1px solid var(--line); padding:18px 0; }
+  .q:first-of-type { border-top:0; padding-top:4px; }
+  .q h3 { margin:0 0 4px; font-size:16px; }
+  .q .issue { color:var(--mute); font-size:13px; margin-bottom:10px; }
+  .sides { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:10px 0 12px; }
+  .side { background:var(--bg); border-radius:6px; padding:10px 12px; font-size:13px; }
+  .side b { display:block; font-size:12px; color:var(--mute); margin-bottom:4px; font-weight:600; }
+  .opt { display:flex; gap:10px; align-items:flex-start; padding:9px 12px; border:1px solid var(--line); border-radius:6px; margin:6px 0; cursor:pointer; }
+  .opt:hover { border-color:var(--accent); }
+  .opt input { margin-top:4px; }
+  .rec { font-size:11px; color:var(--accent); background:var(--accent-soft); padding:1px 7px; border-radius:999px; margin-left:6px; }
+  .actions { display:flex; gap:10px; align-items:center; margin-top:14px; }
+  .brief { line-height:1.6; }
+  .brief h1 { font-size:24px; margin:4px 0 12px; } .brief h2 { font-size:19px; text-transform:none; letter-spacing:0; color:var(--ink); margin:26px 0 10px; }
+  .brief h3 { font-size:16px; margin:20px 0 8px; } .brief hr { border:0; border-top:1px solid var(--line); margin:20px 0; }
+  .brief code { background:var(--bg); padding:1px 5px; border-radius:4px; font-size:13px; }
+  .brief table { border-collapse:collapse; width:100%; font-size:13px; margin:10px 0; display:block; overflow-x:auto; }
+  .brief th, .brief td { border:1px solid var(--line); padding:5px 8px; text-align:left; vertical-align:top; }
+  .brief pre { background:var(--bg); padding:12px; border-radius:6px; overflow-x:auto; font-size:12.5px; }
+  .files a { display:inline-block; margin:0 12px 6px 0; color:var(--accent); font-size:13.5px; }
+  .empty { color:var(--mute); padding:40px 0; text-align:center; }
+</style>
+</head>
+<body>
+<header><h1>Protocol → Brief</h1><span>upload a protocol, answer the open questions, get the brief</span></header>
+<div class="layout">
+  <aside>
+    <h2>New protocol</h2>
+    <form id="upload">
+      <label for="file">Protocol PDF</label>
+      <input id="file" type="file" accept="application/pdf" required>
+      <label for="pid">Protocol id (optional)</label>
+      <input id="pid" type="text" placeholder="e.g. bp11_301">
+      <div class="actions"><button id="upBtn" type="submit">Upload and run</button></div>
+    </form>
+    <h2>Protocols</h2>
+    <ul class="runs" id="runs"><li class="empty">none yet</li></ul>
+  </aside>
+  <main id="main"><div class="empty">Upload a protocol or pick one on the left.</div></main>
+</div>
+
+<script>
+const LABEL = {parse:"Parse PDF", render:"Render", skeleton:"Skeleton", tables:"Schedule tables",
+  sweep:"Rule sweep", merge:"Merge", fix:"Checks & fixes", review:"Your answers", apply:"Apply answers", narrative:"Narrative", handoff:"Handoff"};
+let current = null, timer = null;
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function j(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
+  return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
+}
+
+async function loadRuns() {
+  let runs; try { runs = await j("/api/runs"); } catch (e) { return; }
+  $("#runs").innerHTML = runs.length ? runs.map(r => {
+    const [cls, txt] = r.error ? ["err","error"] : r.running ? ["","running"] :
+      r.review === "awaiting_review" ? ["wait","needs answers"] : r.review === "done" ? ["done","done"] : ["", r.current || "new"];
+    return `<li class="${r.id === current ? "active" : ""}" data-id="${esc(r.id)}"><span>${esc(r.id)}</span><span class="pill ${cls}">${txt}</span></li>`;
+  }).join("") : `<li class="empty">none yet</li>`;
+  document.querySelectorAll("#runs li[data-id]").forEach(li => li.onclick = () => open(li.dataset.id));
+}
+
+async function open(id) { current = id; clearTimeout(timer); await loadRuns(); await refresh(); }
+
+async function refresh() {
+  if (!current) return;
+  let p;
+  try { p = await j(`/api/runs/${current}/progress`); }
+  catch (e) { timer = setTimeout(refresh, 2500); return; }          // transient error: keep polling
+  const stages = p.stages.map(s => `<span class="stage ${s.state}">${LABEL[s.name]}</span>`).join("");
+  const warn = (p.render.low_coverage_pages || []).filter(x => x.repaired).length;
+  let html = `<div class="card"><h2>${esc(p.id)}</h2><div class="stages">${stages}</div>
+    <div class="meta">${p.cost_usd != null ? `LLM cost so far: $${p.cost_usd}` : ""}
+    ${warn ? ` · ${warn} page(s) where the parser dropped text were repaired` : ""}</div>
+    ${p.error ? `<div class="error">Stopped: ${esc(p.error)} <button class="secondary" onclick="rerun()">Retry</button></div>` : ""}</div>`;
+
+  const waiting = p.review.status === "awaiting_review" && !p.running;
+  if (waiting) html += await questionsHtml();
+  if (p.has_brief) html += await briefHtml();
+  $("#main").innerHTML = html;
+  if (waiting) wireQuestions();
+
+  if (p.running || (!p.error && !waiting && !p.has_brief)) timer = setTimeout(refresh, 2500);
+  loadRuns();
+}
+
+async function questionsHtml() {
+  const r = await j(`/api/protocols/${current}/questions`);
+  if (!r.questions.length) return `<div class="card">All questions answered. <button onclick="rerun()">Write the brief</button></div>`;
+  const side = (s, n) => s ? `<div class="side"><b>${n} · p${esc(s.pages.join(", p"))}</b>${esc(s.protocol_text)}</div>` : "";
+  return `<div class="card"><h2>Questions for you (${r.pending})</h2>` + r.questions.map(q => `
+    <div class="q" data-id="${esc(q.id)}">
+      <h3>${esc(q.id)}. ${esc(q.question)}</h3>
+      <div class="issue">${esc(q.issue)}</div>
+      ${q.side_a || q.side_b ? `<div class="sides">${side(q.side_a, "Protocol says (A)")}${side(q.side_b, "Protocol says (B)")}</div>` : ""}
+      ${q.options.map(o => `<label class="opt"><input type="radio" name="${esc(q.id)}" value="${o.index}">
+        <span>${esc(o.text)}${o.recommended ? '<span class="rec">recommended</span>' : ""}</span></label>`).join("")}
+      <label class="opt"><input type="radio" name="${esc(q.id)}" value="custom">
+        <span style="flex:1">Other: <input type="text" data-custom="${esc(q.id)}" placeholder="type your own answer"></span></label>
+    </div>`).join("") + `
+    <div class="actions"><button id="saveBtn">Save answers and write the brief</button><span class="meta" id="saveMsg"></span></div></div>`;
+}
+
+function wireQuestions() {
+  document.querySelectorAll("[data-custom]").forEach(t => t.onfocus = () =>
+    document.querySelector(`input[name="${t.dataset.custom}"][value=custom]`).checked = true);
+  const btn = $("#saveBtn"); if (!btn) return;
+  btn.onclick = async () => {
+    const answers = {};
+    document.querySelectorAll(".q").forEach(q => {
+      const sel = q.querySelector("input[type=radio]:checked");
+      if (!sel) return;
+      if (sel.value === "custom") {
+        const t = q.querySelector("[data-custom]").value.trim();
+        if (t) answers[q.dataset.id] = {text: t};
+      } else answers[q.dataset.id] = {option: +sel.value};
+    });
+    if (!Object.keys(answers).length) { $("#saveMsg").textContent = "Pick an answer first."; return; }
+    btn.disabled = true;
+    try {
+      const r = await j(`/api/protocols/${current}/answers`, {method:"POST", headers:{"Content-Type":"application/json"},
+                         body: JSON.stringify({answers})});
+      if (r.ready_to_finish) { await j(`/api/runs/${current}/run`, {method:"POST"}); }
+      else $("#saveMsg").textContent = `Saved. Still open: ${r.pending.join(", ")}`;
+    } catch (e) { $("#saveMsg").textContent = e.message; }
+    btn.disabled = false; window.scrollTo(0, 0); refresh();
+  };
+}
+
+// small markdown renderer (no CDN: works offline): headings, bold, code, lists, tables, fences, rules
+function md2html(md) {
+  const inline = t => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>")
+                             .replace(/(^|[\s(])_(.+?)_(?=[\s).,]|$)/g, "$1<i>$2</i>");
+  const out = [], lines = md.split("\n"); let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (l.startsWith("```")) { const buf = []; i++; while (i < lines.length && !lines[i].startsWith("```")) buf.push(lines[i++]);
+      out.push(`<pre>${esc(buf.join("\n"))}</pre>`); i++; continue; }
+    let m;
+    if ((m = l.match(/^(#{1,6})\s+(.*)/))) { out.push(`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`); i++; continue; }
+    if (/^\s*---+\s*$/.test(l)) { out.push("<hr>"); i++; continue; }
+    if (l.trim().startsWith("|")) { const rows = []; while (i < lines.length && lines[i].trim().startsWith("|")) rows.push(lines[i++]);
+      const cells = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+      const body = rows.filter((r, k) => !(k === 1 && /^[\s|:-]+$/.test(r)));
+      out.push("<table>" + body.map((r, k) => "<tr>" + cells(r).map(c => k === 0 ? `<th>${inline(c)}</th>` : `<td>${inline(c)}</td>`).join("") + "</tr>").join("") + "</table>");
+      continue; }
+    if (/^\s*([-*]|\d+\.)\s+/.test(l)) { const items = []; while (i < lines.length && /^\s*([-*]|\d+\.)\s+/.test(lines[i]))
+        items.push(lines[i++].replace(/^\s*([-*]|\d+\.)\s+/, ""));
+      out.push("<ul>" + items.map(x => `<li>${inline(x)}</li>`).join("") + "</ul>"); continue; }
+    if (!l.trim()) { i++; continue; }
+    const para = []; while (i < lines.length && lines[i].trim() && !/^(#|```|\||\s*[-*]\s|\s*\d+\.\s|\s*---)/.test(lines[i])) para.push(lines[i++]);
+    if (para.length) out.push(`<p>${inline(para.join(" "))}</p>`); else out.push(`<p>${inline(lines[i++])}</p>`);
+  }
+  return out.join("\n");
+}
+
+async function briefHtml() {
+  const md = await j(`/api/runs/${current}/brief`);
+  const body = md2html(md);
+  const files = ["brief.md","brief.json","decisions.json","applied_decisions.json","blocks.json","report.md"]
+    .map(f => `<a href="/api/runs/${current}/files/${f}">${f}</a>`).join("");
+  return `<div class="card"><h2>Downloads</h2><div class="files">${files}</div></div>
+          <div class="card brief">${body}</div>`;
+}
+
+async function rerun() { await j(`/api/runs/${current}/run`, {method:"POST"}); refresh(); }
+
+$("#upload").onsubmit = async e => {
+  e.preventDefault();
+  const fd = new FormData(); fd.append("file", $("#file").files[0]); fd.append("protocol_id", $("#pid").value);
+  $("#upBtn").disabled = true;
+  try { const r = await j("/api/upload", {method:"POST", body: fd}); e.target.reset(); await open(r.id); }
+  catch (err) { alert(err.message); }
+  $("#upBtn").disabled = false;
+};
+loadRuns();
+</script>
+</body>
+</html>

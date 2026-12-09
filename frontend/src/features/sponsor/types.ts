@@ -60,6 +60,8 @@ export type SponsorTrialSubject = {
   kit_model_version?: number | null;
   // On the trial's approved flow map: dates are worked out on the server (flowmap_patient_routes.py).
   flowmap_schedule?: boolean;
+  // On the trial's approved schedule program: dates are worked out on the server (program_routes.py).
+  program_schedule?: boolean;
   deidentified: true;
 };
 

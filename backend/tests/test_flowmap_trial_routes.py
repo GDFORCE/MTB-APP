@@ -35,6 +35,8 @@ class Coll:
 class DB:
     def __init__(self):
         self.trial_flowmaps, self.trial_flowmap_history, self.trial_kit_models = Coll(), Coll(), Coll()
+        self.trial_programs = Coll()  # a trial uses one schedule only (program_routes.py)
+        self.trial_briefs = Coll()    # ... or a protocol brief (brief_routes.py)
 
 
 class Pipeline:
@@ -44,7 +46,7 @@ class Pipeline:
         self.fmap = fmap or json.loads(EXAMPLE.read_text(encoding="utf-8"))
         self.fail, self.calls = fail, []
 
-    def __call__(self, source, out, *, live, no_llamaparse, log, on_stage):
+    def __call__(self, source, out, *, live, no_llamaparse, log, on_stage, **options):
         self.calls.append({"source": Path(source), "out": Path(out), "live": live, "no_llamaparse": no_llamaparse,
                            "answers": (Path(out) / "step1" / "flowmap" / "answers.json").is_file()})
         assert Path(source).is_file()
@@ -61,7 +63,7 @@ class Pipeline:
         path = Path(out) / "step1" / "flowmap" / "map.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.fmap), encoding="utf-8")
-        for name, status in (("flowmap", "done"), ("review", "ready")):
+        for name, status in (("visits", "done"), ("flowmap", "done"), ("review", "ready")):
             on_stage(name, "running", "")
             on_stage(name, status, "ok")
             stages.append({"stage": name, "status": status, "detail": "ok"})
@@ -122,12 +124,14 @@ def test_add_trial_upload_runs_the_flow_map_pipeline_by_default(monkeypatch, tmp
     started = upload(c).json()
     job = c.get(f"/api/flowmap/jobs/{started['job_id']}").json()
     assert job["status"] == "done", job
-    assert [s["status"] for s in job["stages"]] == ["done", "done", "done", "done"]
+    assert [s["id"] for s in job["stages"]] == ["pages", "conditions", "visits", "flowmap", "review"]
+    assert [s["status"] for s in job["stages"]] == ["done", "done", "done", "done", "done"]
     result = job["result"]
     assert result["fileSha256"] == started["fileSha256"] and result["check"]["blocking"] == 0
     assert result["details"]["protocol_number"] == "SYNTHETIC-CYCLES"
     assert {n["id"] for n in result["check"]["graph"]["nodes"]} >= {"lanes.treatment", "steps.dose"}
-    assert [i["id"] for i in result["check"]["requiredInputs"]["inputs"]] == ["c1d1", "ae", "tox_assessment", "sae"]
+    assert [i["id"] for i in result["check"]["requiredInputs"]["inputs"]] == ["c1d1", "ae", "tox_assessment", "sae",
+                                                                            "participation_ended"]
     assert "LlamaParse is not set up" in result["warnings"][0]
     call = pipeline.calls[0]
     assert call["live"] and call["no_llamaparse"] and call["out"].name == started["fileSha256"]
@@ -145,7 +149,7 @@ def test_a_pipeline_that_stops_says_where_and_why(monkeypatch, tmp_path):
     assert job["error"]["code"] == "conditions_incomplete"
     assert job["error"]["message"].startswith("Listing every condition did not finish (incomplete)")
     assert "no_credits" in job["error"]["message"]
-    assert [s["status"] for s in job["stages"]] == ["done", "wait", "wait", "wait"]
+    assert [s["status"] for s in job["stages"]] == ["done", "wait", "wait", "wait", "wait"]
 
 
 def test_answers_are_saved_and_the_map_redrawn(monkeypatch, tmp_path):

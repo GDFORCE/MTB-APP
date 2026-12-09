@@ -25,7 +25,7 @@ export function ValueInput({ spec, value, onChange, testID }: {
   if (control === "switch")
     return <View style={s.row}>{["yes", "no"].map((v) => <Chip key={v} label={v} on={value === v} onPress={() => onChange(v)} />)}</View>;
   if (control === "choices" && spec.choices?.length)
-    return <View style={s.row}>{spec.choices.map((v) => <Chip key={v} label={v} on={value === v} onPress={() => onChange(v)} />)}</View>;
+    return <View style={s.row}>{spec.choices.map((v) => <Chip key={v} label={v.replace(/_/g, " ")} on={value === v} onPress={() => onChange(v)} />)}</View>;
   const placeholder = control === "date" ? "YYYY-MM-DD" : control === "datetime" ? "YYYY-MM-DDTHH:MM"
     : control === "number" ? (spec.unit ? `number (${spec.unit})` : "number") : "";
   return (

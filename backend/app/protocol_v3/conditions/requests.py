@@ -8,10 +8,10 @@ import hashlib
 import json
 from typing import Any
 
-#: The instructions new runs use. ci-1 is kept word for word so a run started with it can be finished from
-#: its saved replies (a saved reply is reused only with the same instructions).
-INSTRUCTIONS_VERSION = "ci-2"
-VERSIONS = ("ci-1", "ci-2")
+#: The instructions new runs use. ci-1 and ci-2 are kept word for word so a run started with either can be
+#: finished from its saved replies (a saved reply is reused only with the same instructions).
+INSTRUCTIONS_VERSION = "ci-3"
+VERSIONS = ("ci-1", "ci-2", "ci-3")
 
 #: ci-1, used by the first NCT01852942 run (2026-11-27). Do not edit.
 COMMON = """\
@@ -122,6 +122,39 @@ def _v2() -> str:
     return text
 
 
+#: ci-3 (2026-12-01): no closed lists. The owner's rule: when what the protocol says fits none of the listed
+#: values, the AI writes its own and the program keeps it; a detail no field can hold goes in "more". Before, the
+#: program renamed an unlisted relation to "other" (136 of 236 NCT02365467 links said nothing) and dropped any field
+#: the shape did not name.
+OPEN_VALUES = (
+    "- The values listed in SHAPES for modality, role, status, the field state \"s\" and the relation R are the\n"
+    "  usual ones, not a closed list. When none of them fits what the protocol says, write your own (a short\n"
+    "  snake_case word) and say what it means in the item's \"note\". Never force a value that does not fit and\n"
+    "  never use \"other\" for a relation you can name.\n"
+    "- A detail the protocol states that no field of the shape can hold goes in \"more\" on that item, as\n"
+    "  {\"name\":{\"v\":\"...\",\"ev\":[\"e2\"]}}. Nothing the protocol states is left out because no field fits.\n")
+
+
+def _v3() -> str:
+    text = _v2()
+    replacements = [
+        ("\nSHAPES\n", "\n" + OPEN_VALUES + "\nSHAPES\n"),
+        (' "status":"identified|ambiguous|unresolved","unresolved":["what is missing or unclear"]}\n',
+         ' "status":"identified|ambiguous|unresolved","unresolved":["what is missing or unclear"],\n'
+         ' "note":"what an unlisted value means","more":{"name":{"v":"...","ev":["e5"]}}}\n'),
+        ('"related":[{"rel":R,"ev":["e4"],"note":"<= 12 words"}]', '"related":[{"rel":R,"ev":["e4"],"note":"one sentence"}]'),
+        ('R: requires | defined_by | threshold_for | resumes_after | follows | exception_to | modifies | reporting_for |\n'
+         ' alternative_to | conflicts_with | other\n',
+         'R: requires | defined_by | threshold_for | resumes_after | follows | exception_to | modifies | reporting_for |\n'
+         ' alternative_to | conflicts_with, or your own snake_case word when none of these says it\n'),
+    ]
+    for old, new in replacements:
+        if old not in text:
+            raise RuntimeError("ci-2 text changed; ci-3 cannot be built from it")
+        text = text.replace(old, new, 1)
+    return text
+
+
 #: Switches for a run, off by default: they cut output and noise but could drop real conditions, so they
 #: are for a measured test run first. Their text joins the shared instructions (one prefix per run).
 OPTIONS = {
@@ -141,7 +174,7 @@ def instructions(version: str = INSTRUCTIONS_VERSION, options: tuple[str, ...] =
         raise ValueError(f"unknown instructions version {version!r}; known: {', '.join(VERSIONS)}")
     if version == "ci-1" and options:
         raise ValueError("ci-1 has no options")
-    text = COMMON if version == "ci-1" else _v2()
+    text = COMMON if version == "ci-1" else _v2() if version == "ci-2" else _v3()
     extra = "".join(OPTIONS[o] for o in sorted(set(options)))
     if extra:
         marker = "\nSHAPES\n"

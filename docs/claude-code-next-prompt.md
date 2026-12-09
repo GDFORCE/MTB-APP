@@ -1,9 +1,35 @@
 # Current continuation prompt
 
-**Current next action (28 November 2026, Add Trial upload uses the flow map behind `FLOWMAP_UPLOAD=1`):** the owner
-1. turns the switch on locally to try it (it needs OpenAI credit; each upload makes paid calls);
-2. decides how patient records on flow-map trials are stored (a new collection only, or a `flowmap` field like kit's),
-   so enrolment, the patient screens and reminders can be built (design section 14).
+**Current next action (9 December 2026, later):** [brief-full-detail-coder-prompt-2026-12-09.md](brief-full-detail-coder-prompt-2026-12-09.md) is built (record: last section of [brief-engine-2026-12-07.md](brief-engine-2026-12-07.md)). Every saved template now fails the check until regenerated: none defines `BRIEF_DISAGREEMENTS`. The owner decides whether to regenerate templates (paid writer calls, or hand runs) and re-save the trials. No paid AI runs without asking; nothing was re-saved.
+
+**Earlier (8 December 2026):** add OpenAI credits, then upload the Picankibart PDF again in Add Trial to finish the brief run (stopped at the narrative step on no credits; 21 answers saved). Handover: [handover-picankibart-brief-run-2026-12-08.md](handover-picankibart-brief-run-2026-12-08.md).
+
+**Earlier (1 December 2026, evening):** the owner reads the new pipeline's code line by line ([schedule-pipeline-code-2026-12-01.md](schedule-pipeline-code-2026-12-01.md)); step 3 is rebuilt as one schedule program per protocol written from the visit map and accepted when every case passes ([record](protocol-v3-schedule-program-design-2026-12-01.md)). Then the paid test run on NCT01852942 (conditions, visits, schedule), still needing the owner's approval.
+
+**Earlier (1 December 2026, later):** the owner reviews the NCT01852942 answer key
+([readable](audits/nct01852942-visit-path-reference-2026-12-01.md)), then approves the paid test run (about $0.25 to
+finish the condition list + about $1 for visits and paths, Flex estimates). The three commands and the scorer are in
+the [design record, section 7b](protocol-v3-visit-path-inventory-design-2026-12-01.md). The theory test already passes:
+the key's own structure forms exactly its 9 paths after the path-builder fixes.
+
+**Earlier the same day:** the owner decides on the first live run of the new visits-and-paths stage
+(step 2b, [design and build record](protocol-v3-visit-path-inventory-design-2026-12-01.md)). It is built and tested
+with a scripted model; no paid call has been made. Choose the protocol first: NCT02365467's PDF is only printed pages
+51–100 of 200 (its map can never be complete); NCT01852942 is whole but its condition list needs its 4 missing calls
+(about $0.25) before the visits stage (about $1 on Flex, estimate) can run. Then build a reference list of visits,
+links and paths for that protocol, checked by the owner, to measure what was missed. Step 3 (the flow map reading the
+visit map) comes after.
+
+To resume, paste:
+
+```text
+Read AGENTS.md and docs/protocol-v3-visit-path-inventory-design-2026-12-01.md. Step 2b (visits and paths) is built
+(backend/app/protocol_v3/visits). My decisions: <protocol for the live run>, <live run approved yes/no>. No closed
+lists: what the AI writes is kept, never renamed or dropped. No paid AI calls beyond what I approve here.
+```
+
+**Superseded next action (29 November 2026):** run the first live Add Trial walkthrough using the
+[Flow Map runbook](flow-map-real-run-runbook-2026-11-28.md). New uploads use Flow Map by default and need OpenAI credit.
 
 Earlier the same day (one pipeline built, kit business days fixed), the owner:
 - looks at the example screens, <https://claude.ai/artifact/58jdAUXDaJKz99i6ju2z8D>;

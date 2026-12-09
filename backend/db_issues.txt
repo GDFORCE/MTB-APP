@@ -1,0 +1,21 @@
+total issues: 19
+{'issue_code': 'UNKNOWN_ANCHOR', 'blocking': 1, 'status': 'OPEN', 'message': "Unknown anchor 'START_OF_THERAPY'"}
+{'issue_code': 'UNKNOWN_ANCHOR', 'blocking': 1, 'status': 'OPEN', 'message': "Unknown anchor 'START_OF_THERAPY'"}
+{'issue_code': 'MISSING_EVIDENCE', 'blocking': 1, 'status': 'OPEN', 'message': 'Event identity and timing require linked protocol evidence'}
+{'issue_code': 'AMBIGUOUS_TIMING', 'blocking': 1, 'status': 'OPEN', 'message': 'no timing rule was extracted for this visit'}
+{'issue_code': 'MISSING_EVIDENCE', 'blocking': 1, 'status': 'OPEN', 'message': 'Event identity and timing require linked protocol evidence'}
+{'issue_code': 'AMBIGUOUS_TIMING', 'blocking': 1, 'status': 'OPEN', 'message': 'no timing rule was extracted for this visit'}
+{'issue_code': 'UNRESOLVED_QUALIFIER', 'blocking': 0, 'status': 'OPEN', 'message': 'Visit permits more than one mode; the mode must be selected per patient'}
+{'issue_code': 'AMBIGUOUS_TIMING', 'blocking': 1, 'status': 'OPEN', 'message': 'Protocol specifies Days 1 & 15 across Cycles 2-5 with a +/- 2 day window, which spans multiple recurring cycle days.'}
+{'issue_code': 'AMBIGUOUS_TIMING', 'blocking': 1, 'status': 'OPEN', 'message': 'Protocol specifies Days 8 & 22 for Cycle 2 only with a +/- 2 day window, representing multiple specific cycle days.'}
+{'issue_code': 'MISSING_EVIDENCE', 'blocking': 1, 'status': 'OPEN', 'message': 'Event identity and timing require linked protocol evidence'}
+{'issue_code': 'AMBIGUOUS_TIMING', 'blocking': 1, 'status': 'OPEN', 'message': 'no timing rule was extracted for this visit'}
+{'issue_code': 'MISSING_EVIDENCE', 'blocking': 1, 'status': 'OPEN', 'message': 'Event identity and timing require linked protocol evidence'}
+{'issue_code': 'AMBIGUOUS_TIMING', 'blocking': 1, 'status': 'OPEN', 'message': 'no timing rule was extracted for this visit'}
+{'issue_code': 'MISSING_EVIDENCE', 'blocking': 1, 'status': 'OPEN', 'message': 'Event identity and timing require linked protocol evidence'}
+{'issue_code': 'AMBIGUOUS_TIMING', 'blocking': 1, 'status': 'OPEN', 'message': 'no timing rule was extracted for this visit'}
+{'issue_code': 'UNRESOLVED_QUALIFIER', 'blocking': 0, 'status': 'OPEN', 'message': 'Visit permits more than one mode; the mode must be selected per patient'}
+{'issue_code': 'UNRESOLVED_REFERENCE', 'blocking': 1, 'status': 'OPEN', 'message': "Conditional action REPEAT_EVENT targets unknown 'SURVIVAL_FOLLOWUP_CALL'"}
+{'issue_code': 'AMBIGUOUS_CONDITION', 'blocking': 1, 'status': 'OPEN', 'message': 'A repeating conditional action requires an explicit resolution rule'}
+{'issue_code': 'UNRESOLVED_REFERENCE', 'blocking': 1, 'status': 'OPEN', 'message': 'Repeating block references unknown events'}
+open blocking count: 17

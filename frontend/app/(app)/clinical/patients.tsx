@@ -18,7 +18,7 @@ const C = {
 };
 
 // Derived per-patient status — computed by the backend from visit instances.
-type DerivedStatus = "active" | "overdue" | "completed" | "no_visits";
+type DerivedStatus = "active" | "overdue" | "completed" | "no_visits" | "ended";
 
 type NextVisit = { id: string; name: string; seq: number; scheduled_date: string; status: string };
 type PatientRow = {
@@ -33,6 +33,10 @@ type PatientRow = {
   kit: boolean;
   // Flow-map patients: their status and next visit come from the server's follower with the list itself.
   flowmap: boolean;
+  // Schedule-program patients: worked out on the server by the trial's program, with the list itself.
+  program: boolean;
+  // The server calculates schedules for protocol-brief patients.
+  brief: boolean;
 };
 
 // Kit patients have no visit rows on the server: their status and next visit
@@ -58,6 +62,8 @@ const STATUS_META: Record<DerivedStatus, { label: string; bg: string; fg: string
   overdue: { label: "⚠ Overdue", bg: "rgba(194,48,48,0.12)", fg: C.destructive },
   completed: { label: "Completed", bg: "rgba(30,122,70,0.14)", fg: C.success },
   no_visits: { label: "No visits", bg: "rgba(85,98,117,0.10)", fg: C.muted },
+  // Flow-map patients whose participation ended (death, consent withdrawn, lost to follow-up, ...).
+  ended: { label: "Ended", bg: "rgba(85,98,117,0.10)", fg: C.muted },
 };
 
 const FILTERS: { id: string; label: string }[] = [
@@ -108,6 +114,8 @@ export default function PatientList() {
         next_visit: p.next_visit || null,
         kit: !!p.kit,
         flowmap: !!p.flowmap_schedule,
+        program: !!p.program_schedule,
+        brief: !!p.brief_schedule,
       }));
       // Each patient is scheduled with the model version they were enrolled on.
       const modelKey = (p: any) => `${p.trial_id}:${p.kit_model_version ?? ""}`;
@@ -247,7 +255,8 @@ export default function PatientList() {
                   <Pressable
                     key={p.id}
                     testID={`patient-${p.id}`}
-                    onPress={() => router.push({ pathname: p.kit ? "/(app)/clinical/kit-patient" : p.flowmap ? "/(app)/clinical/flowmap-patient" : "/(app)/clinical/visit-detail", params: { id: p.id } })}
+                    onPress={() => router.push({ pathname: p.kit ? "/(app)/clinical/kit-patient" : p.flowmap ? "/(app)/clinical/flowmap-patient"
+                      : p.program ? "/(app)/clinical/program-patient" : p.brief ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: p.id } })}
                     style={s.subjectCard}
                   >
                     <View style={s.subjectTop}>

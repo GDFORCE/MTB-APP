@@ -86,12 +86,13 @@ except Exception as exc:
 _CACHE: dict[str, dict] = {}
 
 
-def validate(code: Any) -> list[str]:
-    """Reasons the source may not run; empty when it may."""
+def validate(code: Any, max_source: int = MAX_SOURCE) -> list[str]:
+    """Reasons the source may not run; empty when it may. ``max_source``: a whole schedule program is longer than a
+    code tool (2026-12-01); every other check is the same."""
     if not isinstance(code, str) or not code.strip():
         return ["the code is empty"]
-    if len(code) > MAX_SOURCE:
-        return [f"the code is longer than {MAX_SOURCE} characters"]
+    if len(code) > max_source:
+        return [f"the code is longer than {max_source} characters"]
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
@@ -124,9 +125,9 @@ def validate(code: Any) -> list[str]:
     return problems
 
 
-def run(code: str, facts: dict, this: dict | None = None) -> dict:
+def run(code: str, facts: dict, this: dict | None = None, max_source: int = MAX_SOURCE) -> dict:
     """{"ok": True, "value": ...} or {"ok": False, "error": ...}. Never raises."""
-    problems = validate(code)
+    problems = validate(code, max_source)
     if problems:
         return {"ok": False, "error": "; ".join(problems)}
     payload = json.dumps({"code": code, "facts": facts, "this": this or {}}, sort_keys=True, default=str)
