@@ -1,0 +1,1701 @@
+{
+  "relations": [
+    {
+      "frm": "OR",
+      "to": "D1",
+      "rule": "D1 target = surgery_date + 1 day (C8)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b4",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_5",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "D2",
+      "rule": "D2 target = surgery_date + 2 days (C8)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b4",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_5",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "D30",
+      "rule": "D30 target = surgery_date + 30 days; no window stated (C2)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "M6",
+      "rule": "M6 target = surgery_date + 6 calendar months (C7); no window stated (C2)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "Y1",
+      "rule": "Y1 target = surgery_date + 12 calendar months (C7); no window stated (C2)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "Y2",
+      "rule": "Y2 target = surgery_date + 24 calendar months; only until the common end date (E3)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "Y3",
+      "rule": "Y3 target = surgery_date + 36 calendar months; only until the common end date (E3)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "Y4",
+      "rule": "Y4 target = surgery_date + 48 calendar months; only until the common end date (E3)",
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p19_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "Y5",
+      "rule": "Y5 target = surgery_date + 60 calendar months; only until the common end date (E3, C1, C9)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "Y6",
+      "rule": "Y6 target = surgery_date + 72 calendar months; only until the common end date (E3, C1)",
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "frm": "OR",
+      "to": "Y7",
+      "rule": "Y7 target = surgery_date + 84 calendar months; only until the common end date (E3, C1)",
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    }
+  ],
+  "decisions": [
+    {
+      "id": "D1",
+      "what": "Eligibility and informed consent at the pre-op baseline visit",
+      "at": "PRE",
+      "values": [
+        "eligible",
+        "not eligible"
+      ],
+      "changes_dates": true,
+      "effect": "eligible -> randomized, surgery and follow-up as planned; not eligible -> not randomized, no study visits after baseline. Input `eligible`.",
+      "src": {
+        "pages": [
+          18
+        ],
+        "blocks": [
+          "p18_b2"
+        ],
+        "rules": [
+          "r_p18_3",
+          "r_p18_4"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "D2",
+      "what": "Whether EuroQoL and neurocognitive tests are done for this participant (decided before randomization)",
+      "at": "PRE",
+      "values": [
+        "yes",
+        "no"
+      ],
+      "changes_dates": false,
+      "effect": "yes -> the tests are done at baseline, discharge, Day 30, Year 1 and the final visit, and all of them must be done; no -> none. No visit date changes. Input `do_tests`.",
+      "src": {
+        "pages": [
+          18
+        ],
+        "blocks": [
+          "p18_b7"
+        ],
+        "rules": [
+          "r_p18_7"
+        ]
+      },
+      "more": []
+    }
+  ],
+  "events": [
+    {
+      "id": "E1",
+      "name": "Premature discontinuation of follow-up",
+      "trigger": "participant discontinues follow-up early (withdrawal or lost to follow-up)",
+      "inputs": [
+        "discontinued_date"
+      ],
+      "effects": [
+        {
+          "case": "default",
+          "effect": "no further follow-up visits after the date (C6); data censored at the last follow-up"
+        }
+      ],
+      "changes_dates": true,
+      "note": null,
+      "src": {
+        "pages": [
+          24
+        ],
+        "blocks": [
+          "p24_b5"
+        ],
+        "rules": [
+          "r_p24_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "E2",
+      "name": "Death",
+      "trigger": "participant dies",
+      "inputs": [
+        "death_date"
+      ],
+      "effects": [
+        {
+          "case": "default",
+          "effect": "no further visits (C6)"
+        }
+      ],
+      "changes_dates": true,
+      "note": null,
+      "src": {
+        "pages": [
+          20
+        ],
+        "blocks": [
+          "p20_b14"
+        ],
+        "rules": []
+      },
+      "more": []
+    },
+    {
+      "id": "E3",
+      "name": "Study common end date reached",
+      "trigger": "the common end date of the study is set",
+      "inputs": [
+        "common_end_date"
+      ],
+      "effects": [
+        {
+          "case": "default",
+          "effect": "yearly telephone follow-ups stop; the final follow-up visit is done at the common end date"
+        }
+      ],
+      "changes_dates": true,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p19_2",
+          "r_p25_1"
+        ]
+      },
+      "more": []
+    }
+  ],
+  "inputs": [
+    {
+      "id": "surgery_date",
+      "type": "date",
+      "stage": "initial",
+      "choices": null,
+      "triggers": [],
+      "note": "Day 0 (OR Day (CABG surgery)).",
+      "more": []
+    },
+    {
+      "id": "eligible",
+      "type": "bool",
+      "stage": "PRE",
+      "choices": null,
+      "triggers": [
+        "D1"
+      ],
+      "note": "All inclusion and exclusion criteria met and written informed consent obtained",
+      "more": []
+    },
+    {
+      "id": "arm",
+      "type": "choice",
+      "stage": "PRE",
+      "choices": [
+        "off-pump CABG",
+        "on-pump CABG"
+      ],
+      "triggers": [],
+      "note": "Surgical allocation given by the IVRS at randomization",
+      "more": []
+    },
+    {
+      "id": "do_tests",
+      "type": "bool",
+      "stage": "PRE",
+      "choices": null,
+      "triggers": [
+        "D2"
+      ],
+      "note": "Centre and participant decide before randomization whether EuroQoL and neurocognitive tests (MoCA, Trail Making, DSST) are done",
+      "more": []
+    },
+    {
+      "id": "discontinued_date",
+      "type": "date",
+      "stage": "any",
+      "choices": null,
+      "triggers": [
+        "E1"
+      ],
+      "note": "Date the participant prematurely discontinued follow-up",
+      "more": []
+    },
+    {
+      "id": "death_date",
+      "type": "date",
+      "stage": "any",
+      "choices": null,
+      "triggers": [
+        "E2"
+      ],
+      "note": "Date of death",
+      "more": []
+    },
+    {
+      "id": "common_end_date",
+      "type": "date",
+      "stage": "any",
+      "choices": null,
+      "triggers": [
+        "E3"
+      ],
+      "note": "The study's common end date (the same for every participant)",
+      "more": []
+    },
+    {
+      "id": "actual_visit_dates",
+      "type": "map",
+      "stage": "ongoing",
+      "choices": null,
+      "triggers": [],
+      "note": "Actual visit dates.",
+      "more": []
+    },
+    {
+      "id": "missed_visits",
+      "type": "map",
+      "stage": "ongoing",
+      "choices": null,
+      "triggers": [],
+      "note": "Visits whose window passed without a visit.",
+      "more": []
+    }
+  ],
+  "conflicts": [
+    {
+      "id": "C1",
+      "issue": "Two different follow-up lengths are stated: 4 to 6 years in Section 3.2, 3 to 7 years (until the common end date) in Section 5.3.",
+      "side_a": {
+        "text": "The follow-up will be a minimum of 4 years and a maximum of 6 years, for an average of 5 years.",
+        "src": {
+          "pages": [
+            14
+          ],
+          "blocks": [
+            "p14_b7"
+          ],
+          "rules": [
+            "r_p14_1"
+          ]
+        }
+      },
+      "side_b": {
+        "text": "the first patients recruited into the study may be followed-up for a period of 7 years and the last patients recruited into the study may only be followed-up for a period of 3 years",
+        "src": {
+          "pages": [
+            19
+          ],
+          "blocks": [
+            "p19_b4"
+          ],
+          "rules": [
+            "r_p19_2"
+          ]
+        }
+      },
+      "assumption": "Until the common end date, up to 7 years (Section 5.3)",
+      "needs_human": true,
+      "question": "How long are participants followed: until the common end date (3 to 7 years) or 4 to 6 years?",
+      "options": [
+        "Until the common end date, up to 7 years (Section 5.3)",
+        "4 to 6 years (Section 3.2): no calls after Year 6"
+      ],
+      "answer": "Until the common end date, up to 7 years (Section 5.3)",
+      "resolved_by": "human"
+    },
+    {
+      "id": "C2",
+      "issue": "No visit windows are stated for any visit.",
+      "side_a": {
+        "text": "Patients will be followed on Day 30, 6 months, and 1-5 years for outcome events which will be collected on the CRFs.",
+        "src": {
+          "pages": [
+            18
+          ],
+          "blocks": [
+            "p18_b6"
+          ],
+          "rules": [
+            "r_p18_1"
+          ]
+        }
+      },
+      "side_b": null,
+      "assumption": "No windows: each visit shows its target date only.",
+      "needs_human": false,
+      "question": "Do the follow-up visits have windows?",
+      "options": [
+        "No windows (target date only)",
+        "Add a window"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C3",
+      "issue": "The pre-op baseline visit has no day relative to surgery.",
+      "side_a": {
+        "text": "Informed consent must be obtained from the patients prior to randomization and study-specific procedure.",
+        "src": {
+          "pages": [
+            18
+          ],
+          "blocks": [
+            "p18_b2"
+          ],
+          "rules": [
+            "r_p18_3"
+          ]
+        }
+      },
+      "side_b": null,
+      "assumption": "Staff enter the baseline visit date; it is before surgery.",
+      "needs_human": false,
+      "question": "When is the pre-op baseline visit?",
+      "options": [
+        "Date entered by staff (before surgery)",
+        "A set number of days before surgery"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C4",
+      "issue": "Discharge has no fixed day.",
+      "side_a": {
+        "text": "at the baseline (preoperative) visit, at discharge, and at 30 day, 1 year and 5 year visits",
+        "src": {
+          "pages": [
+            18
+          ],
+          "blocks": [
+            "p18_b7"
+          ],
+          "rules": [
+            "r_p18_7"
+          ]
+        }
+      },
+      "side_b": null,
+      "assumption": "Staff enter the discharge date.",
+      "needs_human": false,
+      "question": "How is the discharge visit dated?",
+      "options": [
+        "Date entered by staff",
+        "A fixed post-op day"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C5",
+      "issue": "The EuroQoL and neurocognitive tests are optional in Section 5.2 but 'administered to all patients' in Section 5.6.2.",
+      "side_a": {
+        "text": "however, they are not mandatory",
+        "src": {
+          "pages": [
+            18
+          ],
+          "blocks": [
+            "p18_b7"
+          ],
+          "rules": [
+            "r_p18_7"
+          ]
+        }
+      },
+      "side_b": {
+        "text": "The neurocognitive tests will be administered to all patients",
+        "src": {
+          "pages": [
+            22
+          ],
+          "blocks": [
+            "p22_b5"
+          ],
+          "rules": [
+            "r_p22_1"
+          ]
+        }
+      },
+      "assumption": "Optional, decided before randomization",
+      "needs_human": true,
+      "question": "Are the EuroQoL and neurocognitive tests optional or for every patient?",
+      "options": [
+        "Optional, decided before randomization",
+        "Done for every patient"
+      ],
+      "answer": "Optional, decided before randomization",
+      "resolved_by": "human"
+    },
+    {
+      "id": "C6",
+      "issue": "The protocol does not say what happens to the remaining visits after death or when follow-up is discontinued.",
+      "side_a": {
+        "text": "Participants who prematurely discontinue follow-up before a major cardiovascular event will be censored as to their last follow-up data.",
+        "src": {
+          "pages": [
+            24
+          ],
+          "blocks": [
+            "p24_b5"
+          ],
+          "rules": [
+            "r_p24_1"
+          ]
+        }
+      },
+      "side_b": null,
+      "assumption": "Cancel every later visit",
+      "needs_human": true,
+      "question": "After death or discontinuation of follow-up, are the remaining visits cancelled?",
+      "options": [
+        "Cancel every later visit",
+        "Keep the final visit (e.g. vital status from registries)"
+      ],
+      "answer": "Cancel every later visit",
+      "resolved_by": "human"
+    },
+    {
+      "id": "C7",
+      "issue": "6 months and yearly follow-ups are given in months/years, not days.",
+      "side_a": {
+        "text": "Patients will be followed on Day 30, 6 months, and 1-5 years",
+        "src": {
+          "pages": [
+            18
+          ],
+          "blocks": [
+            "p18_b6"
+          ],
+          "rules": [
+            "r_p18_1"
+          ]
+        }
+      },
+      "side_b": null,
+      "assumption": "Calendar months after the surgery date (6, 12, 24, ... months).",
+      "needs_human": false,
+      "question": "How are 6 months and the yearly follow-ups counted?",
+      "options": [
+        "Calendar months after surgery",
+        "182 / 365 days after surgery"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C8",
+      "issue": "The table lists OR Day, Day 1 and Day 2; the text says post-operative day 1 and 2.",
+      "side_a": {
+        "text": "CK-MB will be measured preoperatively, on postoperative day 1 and 2.",
+        "src": {
+          "pages": [
+            18
+          ],
+          "blocks": [
+            "p18_b4"
+          ],
+          "rules": [
+            "r_p18_5"
+          ]
+        }
+      },
+      "side_b": null,
+      "assumption": "Surgery day is Day 0; Day 1 and Day 2 are the next two days.",
+      "needs_human": false,
+      "question": "Is the surgery day Day 0 or Day 1?",
+      "options": [
+        "Surgery day = Day 0",
+        "Surgery day = Day 1"
+      ],
+      "answer": null,
+      "resolved_by": null
+    },
+    {
+      "id": "C9",
+      "issue": "Section 5.2 names a 5 year clinic visit and '5 year/final' creatinine, but the table and Section 5.3 have yearly telephone calls after Year 1 and one final clinic visit at the common end date.",
+      "side_a": {
+        "text": "The 30 day, 1 year and final follow-up visits will be clinic visits.",
+        "src": {
+          "pages": [
+            18
+          ],
+          "blocks": [
+            "p18_b6"
+          ],
+          "rules": [
+            "r_p18_1"
+          ]
+        }
+      },
+      "side_b": {
+        "text": "The yearly follow-up visits occurring after year 1 will be conducted by telephone.",
+        "src": {
+          "pages": [
+            19
+          ],
+          "blocks": [
+            "p19_b4"
+          ],
+          "rules": [
+            "r_p19_2"
+          ]
+        }
+      },
+      "assumption": "Telephone call; the final visit is the clinic visit",
+      "needs_human": true,
+      "question": "Is Year 5 a clinic visit (with creatinine) or a telephone call when it is not the final visit?",
+      "options": [
+        "Telephone call; the final visit is the clinic visit",
+        "Clinic visit with creatinine at Year 5"
+      ],
+      "answer": "Telephone call; the final visit is the clinic visit",
+      "resolved_by": "human"
+    },
+    {
+      "id": "C10",
+      "issue": "ECG visits (rule R9): the spec says 'ECG pre-op and at 30 days', the protocol says 'the schedule table also marks ECG at the Final Visit' (sweep p17-20).",
+      "side_a": {
+        "text": "ECG",
+        "src": {
+          "pages": [
+            19
+          ],
+          "blocks": [
+            "p19_b3"
+          ],
+          "rules": [
+            "r_p19_1"
+          ]
+        }
+      },
+      "side_b": null,
+      "assumption": "Yes, as the table shows (Pre-op, 30 Day, Final Visit)",
+      "needs_human": true,
+      "question": "Is an ECG done at the final follow-up visit?",
+      "options": [
+        "Yes, as the table shows (Pre-op, 30 Day, Final Visit)",
+        "No, only pre-op and 30 days as Section 5.2 says"
+      ],
+      "answer": "Yes, as the table shows (Pre-op, 30 Day, Final Visit)",
+      "resolved_by": "human"
+    }
+  ],
+  "not_scheduling": [
+    {
+      "rule_id": "r_p18_2",
+      "reason": "study-level, reporting or procedure note; no visit, date or participation change"
+    },
+    {
+      "rule_id": "r_p18_6",
+      "reason": "study-level, reporting or procedure note; no visit, date or participation change"
+    },
+    {
+      "rule_id": "r_p18_8",
+      "reason": "study-level, reporting or procedure note; no visit, date or participation change"
+    },
+    {
+      "rule_id": "r_p19_3",
+      "reason": "study-level, reporting or procedure note; no visit, date or participation change"
+    },
+    {
+      "rule_id": "r_p28_1",
+      "reason": "study-level, reporting or procedure note; no visit, date or participation change"
+    }
+  ],
+  "dropped": [],
+  "protocol": {
+    "id": "CORONARY",
+    "title": "CABG Off or On Pump Revascularization Study (CORONARY), final working protocol, Amendment 1.0 (June 7, 2010)",
+    "version": "Amendment 1.0, 7 June 2010",
+    "sponsor": "Population Health Research Institute (McMaster University / Hamilton Health Sciences)",
+    "design": "Pre-op baseline and randomization, CABG on OR Day (Day 0), CK-MB on post-op Days 1 and 2, discharge, 30-day clinic visit, 6-month call, 1-year clinic visit, yearly calls until the study's common end date, then a final clinic visit",
+    "max_duration_weeks": null
+  },
+  "time_convention": {
+    "anchor_visit": "OR",
+    "day_zero_exists": true,
+    "week_to_day": "day = 7 * week",
+    "target_date": "surgery_date + day",
+    "targets_from": "actual_anchor (study days count from the anchor's actual date once attended)",
+    "src": {
+      "pages": [
+        15,
+        19
+      ],
+      "blocks": [
+        "p19_b3",
+        "p15_b5"
+      ],
+      "rules": [
+        "r_p19_1"
+      ]
+    },
+    "more": []
+  },
+  "schedules": [
+    {
+      "id": "main",
+      "name": "Schedule of assessments",
+      "table_ids": [
+        "p19_b3"
+      ],
+      "who": "all patients",
+      "selected_by": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    }
+  ],
+  "periods": [
+    {
+      "id": "HOSP",
+      "name": "Baseline and hospitalization",
+      "from_visit": "PRE",
+      "to_visit": "DIS",
+      "max_weeks": null,
+      "extendable_by": null,
+      "src": {
+        "pages": [
+          18
+        ],
+        "blocks": [
+          "p18_b1",
+          "p18_b3"
+        ],
+        "rules": []
+      },
+      "more": []
+    },
+    {
+      "id": "FU",
+      "name": "Follow-up",
+      "from_visit": "D30",
+      "to_visit": "FINAL",
+      "max_weeks": null,
+      "extendable_by": null,
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b5",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    }
+  ],
+  "arms": [
+    {
+      "id": "A1",
+      "at_visit": "PRE",
+      "ratio": "1:1 (permuted blocks of 2, 4 or 6, stratified by centre)",
+      "arms": [
+        "off-pump CABG",
+        "on-pump CABG"
+      ],
+      "rule": "randomized by IVRS before surgery; surgery by an expert in the allocated technique",
+      "changes_dates": false,
+      "src": {
+        "pages": [
+          14,
+          15
+        ],
+        "blocks": [
+          "p14_b9",
+          "p15_b2"
+        ],
+        "rules": [
+          "r_p14_2"
+        ]
+      },
+      "more": []
+    }
+  ],
+  "dosing": {
+    "route": null,
+    "every": null,
+    "total_doses": null,
+    "at_visits": [
+      "OR"
+    ],
+    "rules": [
+      "The intervention (off-pump or on-pump CABG) is the surgery on OR Day"
+    ],
+    "src": {
+      "pages": [
+        15
+      ],
+      "blocks": [
+        "p15_b5"
+      ],
+      "rules": []
+    },
+    "more": []
+  },
+  "visits": [
+    {
+      "id": "PRE",
+      "name": "Pre-op baseline (eligibility, consent, randomization)",
+      "schedule": "main",
+      "period": "HOSP",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Eligibility, consent, baseline data, randomization (before surgery)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b2",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_3",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "OR",
+      "name": "OR Day (CABG surgery)",
+      "schedule": "main",
+      "period": "HOSP",
+      "week": null,
+      "day": 0,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Surgery; details of surgical procedure recorded",
+      "src": {
+        "pages": [
+          15,
+          19
+        ],
+        "blocks": [
+          "p19_b3",
+          "p15_b5"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "D1",
+      "name": "Post-op Day 1",
+      "schedule": "main",
+      "period": "HOSP",
+      "week": null,
+      "day": 1,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "CK-MB",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b4",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_5",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "D2",
+      "name": "Post-op Day 2",
+      "schedule": "main",
+      "period": "HOSP",
+      "week": null,
+      "day": 2,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "CK-MB",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b4",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_5",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "DIS",
+      "name": "Discharge",
+      "schedule": "main",
+      "period": "HOSP",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Medical history, outcome events, creatinine (peak post-op), optional tests",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b7",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_7",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "D30",
+      "name": "30 Day follow-up (clinic)",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": 30,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Clinic visit; telephone allowed if the patient lives out of town or cannot attend",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "M6",
+      "name": "6 Month telephone follow-up",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Telephone",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "Y1",
+      "name": "Year 1 follow-up (clinic)",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Clinic visit; creatinine",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "Y2",
+      "name": "Year 2 telephone follow-up",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Telephone",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "Y3",
+      "name": "Year 3 telephone follow-up",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Telephone",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b3",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "Y4",
+      "name": "Year 4 telephone follow-up",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Telephone",
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p19_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "Y5",
+      "name": "Year 5 telephone follow-up",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Telephone (see C9)",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p18_b6",
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "Y6",
+      "name": "Year 6 telephone follow-up",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Telephone; only if before the common end date",
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "Y7",
+      "name": "Year 7 telephone follow-up",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Telephone; only if before the common end date",
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b4"
+        ],
+        "rules": [
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    },
+    {
+      "id": "FINAL",
+      "name": "Final follow-up visit (clinic)",
+      "schedule": "main",
+      "period": "FU",
+      "week": null,
+      "day": null,
+      "day_from": null,
+      "day_to": null,
+      "window_before": null,
+      "window_after": null,
+      "anchor": "OR",
+      "mode": "onsite",
+      "dose": null,
+      "last_dose": false,
+      "note": "Clinic visit: outcome events, creatinine, ECG, optional tests",
+      "src": {
+        "pages": [
+          18,
+          19
+        ],
+        "blocks": [
+          "p19_b3",
+          "p19_b4",
+          "p18_b6"
+        ],
+        "rules": [
+          "r_p18_1",
+          "r_p19_1",
+          "r_p19_2"
+        ]
+      },
+      "more": []
+    }
+  ],
+  "activities": [
+    {
+      "schedule": "main",
+      "activity": "inclusion_exclusion_criteria",
+      "variant": null,
+      "visits": [
+        "PRE"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "informed_consent",
+      "variant": null,
+      "visits": [
+        "PRE"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "patient_demography",
+      "variant": null,
+      "visits": [
+        "PRE"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "baseline_blood_ecg",
+      "variant": null,
+      "visits": [
+        "PRE"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "medical_history",
+      "variant": null,
+      "visits": [
+        "PRE",
+        "DIS"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "details_of_surgical_procedure",
+      "variant": null,
+      "visits": [
+        "OR"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "patient_evaluation",
+      "variant": null,
+      "visits": [
+        "PRE"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "outcomes_events",
+      "variant": null,
+      "visits": [
+        "DIS",
+        "D30",
+        "M6",
+        "Y1",
+        "Y2",
+        "FINAL"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "ckmb",
+      "variant": null,
+      "visits": [
+        "PRE",
+        "D1",
+        "D2"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "creatinine",
+      "variant": null,
+      "visits": [
+        "PRE",
+        "DIS",
+        "Y1",
+        "FINAL"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "ecg",
+      "variant": null,
+      "visits": [
+        "PRE",
+        "D30",
+        "FINAL"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    },
+    {
+      "schedule": "main",
+      "activity": "moca_trail_making_test_dsst_and_euroqol",
+      "variant": null,
+      "visits": [
+        "PRE",
+        "DIS",
+        "D30",
+        "Y1",
+        "FINAL"
+      ],
+      "condition": null,
+      "note": null,
+      "src": {
+        "pages": [
+          19
+        ],
+        "blocks": [
+          "p19_b3"
+        ],
+        "rules": [
+          "r_p19_1"
+        ]
+      },
+      "more": []
+    }
+  ]
+}

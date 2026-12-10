@@ -56,21 +56,59 @@ def parse(run: Path) -> list[str]:
     return warnings
 
 
+def spec_method() -> bool:
+    """BRIEF_METHOD=spec (2026-12-10, docs/brief-production-approach-2026-12-10.md): the model reads the protocol into
+    one spec; every later pipeline request is answered from it by code; the template is the engine + per-protocol
+    hooks, written and tested by the coder agent against locked expectations."""
+    return (os.environ.get("BRIEF_METHOD") or "").strip().lower() == "spec"
+
+
+def _extract_spec(run: Path, llm_cls):
+    import resolve
+    from run_extract import run_pipeline
+    from specmethod.answerer import SpecAnswerer
+    from specmethod.engine import build
+    from specmethod.reader import apply_answers, read
+    _progress(run, "skeleton", "running")
+    spec = asyncio.run(read(run, llm_cls(run)))
+    saved = json.loads((run / resolve.ANSWERS).read_text(encoding="utf-8")) if (run / resolve.ANSWERS).exists() else {}
+    if saved and (run / "40_brief_merged.json").exists() and not resolve.pending(run):
+        answered = [{"id": k, "question": v.get("question"), "answer": v.get("answer")} for k, v in saved.items()]
+        new = asyncio.run(apply_answers(run, llm_cls(run), spec, answered))
+        if {k: v for k, v in new.items() if not k.startswith("_")} != {k: v for k, v in spec.items() if not k.startswith("_")} \
+                and not (run / "spec" / "42_rebuilt").exists():
+            for name in ("10_skeleton.json", "20_tables.json", "30_rules.json", "40_brief_merged.json", "45_brief_fixed.json",
+                         "45_fix_log.json", "55_brief_final.json", "55_apply_log.json", "60_narrative.md"):
+                (run / name).unlink(missing_ok=True)       # rebuilt from the answered spec, by code (no model cost)
+            (run / "spec" / "42_rebuilt").write_text("rebuilt after reviewer answers", encoding="utf-8")
+        spec = new
+    asyncio.run(run_pipeline(run, SpecAnswerer(run, build(spec))))
+
+
 def extract(run: Path) -> dict:
     from llm import LLM
     from run_extract import run_pipeline
     warnings = parse(run)
     if warnings:
         write_atomic(run / "warnings.json", json.dumps(warnings))
-    asyncio.run(run_pipeline(run, LLM(run)))
+    if spec_method():
+        _extract_spec(run, LLM)
+    else:
+        from memory import wrap
+        asyncio.run(run_pipeline(run, wrap(LLM(run), run)))
     return json.loads((run / "review_status.json").read_text(encoding="utf-8"))
 
 
 def template(run: Path) -> dict:
     from llm import LLM
-    from template_writer import write_template
     _progress(run, "template", "running")
-    metadata = asyncio.run(write_template(run, LLM(run)))
+    if spec_method() and (run / "spec" / "40_final_spec.json").exists():
+        from specmethod.coder import build_template
+        metadata = asyncio.run(build_template(run, LLM(run)))
+    else:
+        from memory import wrap
+        from template_writer import write_template
+        metadata = asyncio.run(write_template(run, wrap(LLM(run), run)))
     _progress(run, "template", "done")
     return metadata
 
@@ -116,8 +154,19 @@ def recheck(run: Path) -> dict:
     template_dir = run / "template"
     status_file = template_dir / "status.json"
     metadata = json.loads(status_file.read_text(encoding="utf-8")) if has_content(status_file) else {}
+    if metadata.get("method") == "spec" and (template_dir / "expectations_used.json").exists():
+        from specmethod.coder import recheck as spec_recheck
+        return spec_recheck(run)
     result = run_check(template_dir / "schedule.py", run / "handoff")
     metadata["check"] = {"passed": result.get("passed"), "report": result.get("report") or [], "rules": result.get("rules") or {}}
+    import code_tests
+    docs = code_tests.load_docs(run)
+    if docs:                                  # the saved test patients run again too (no model call)
+        tests = code_tests.evaluate(run, template_dir / "schedule.py", docs)
+        metadata["check"]["report"] += code_tests.report_lines(tests, docs)
+        metadata["tests"] = {k: tests[k] for k in ("fails", "second_fails", "disputes", "tests", "second_tests")}
+        if tests["fails"] or tests["second_fails"]:
+            metadata["check"]["passed"] = False
     if result.get("simulation"):
         write_atomic(template_dir / "simulation.json", json.dumps(result["simulation"], ensure_ascii=False))
     if result.get("walkthrough"):

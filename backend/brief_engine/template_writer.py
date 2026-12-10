@@ -4,8 +4,11 @@
 
 Writes schedule.py and the writer's notes under <run_dir>/template/. After the first write the template is checked
 (template_runner.py check, its own isolated process: every S-rule must take effect in an example patient and be shown
-at every visit it concerns). While rules are missing the writer gets the check's report and its own code back, up to
-BRIEF_TEMPLATE_FIX_ROUNDS more calls (default 2, 0 = write once); the copy with the fewest missing rules is kept.
+at every visit it concerns). Since 2026-12-10 (code_tests.py) test patients with expected results are written from the
+protocol before any code; the writer gets the locked set, a second set runs unseen, and both run on every attempt.
+While rules are missing or tests fail the writer gets the report, the failed tests and its own code back, up to
+BRIEF_TEMPLATE_FIX_ROUNDS more calls (default 6, 0 = write once; the same failures 3 times also stop it); the copy with
+the fewest missing rules and failed tests is kept.
 The verdict is saved in status.json for the review screen; it never blocks using the template (owner's decision).
 """
 from __future__ import annotations
@@ -115,9 +118,9 @@ class TemplateOut(BaseModel):
 
 def fix_rounds() -> int:
     try:
-        return max(0, int(os.getenv("BRIEF_TEMPLATE_FIX_ROUNDS", "2")))
+        return max(0, int(os.getenv("BRIEF_TEMPLATE_FIX_ROUNDS", "6")))
     except ValueError:
-        return 2
+        return 6
 
 
 def run_check(code_path: Path, handoff: Path) -> dict:
@@ -170,13 +173,17 @@ def fix_payload(code: str, result: dict) -> str:
 
 
 async def write_template(run: Path, llm) -> dict:
+    import code_tests
     handoff, out = run / "handoff", run / "template"
     out.mkdir(parents=True, exist_ok=True)
     prefix, sent = request_prefix(run)
     write_atomic(out / "request.json", json.dumps(sent, ensure_ascii=False, indent=1))
-    payload = "Write the complete schedule.py now."
+    docs = await code_tests.prepare(run, llm) if code_tests.enabled() and (handoff / "brief.json").exists() else None
+    payload = "Write the complete schedule.py now." + (code_tests.first_payload(docs) if docs else "")
     best: dict | None = None
     history = []
+    seen: dict = {}
+    stop = "passed"
     for attempt in range(1 + fix_rounds()):
         got: TemplateOut = await llm.call(stage="template", model=STRONG, system=SYSTEM, prefix=prefix,
                                           payload=payload, out=TemplateOut)
@@ -188,18 +195,38 @@ async def write_template(run: Path, llm) -> dict:
         candidate = out / f"attempt_{attempt + 1}.py"
         write_atomic(candidate, code + "\n")
         result = run_check(candidate, handoff) if (handoff / "brief.json").exists() else {"passed": None, "report": []}
+        tests = code_tests.evaluate(run, candidate, docs) if docs else None
+        sc = missing(result) + (code_tests.score(tests) if tests else 0)
         history.append({"round": attempt + 1, "passed": result.get("passed"), "report": result.get("report") or [],
-                        "rules": result.get("rules") or {}})
-        if best is None or missing(result) < missing(best["result"]):
-            best = {"code": code, "notes": got.notes, "result": result, "round": attempt + 1}
-        if result.get("passed") is not False:
+                        "rules": result.get("rules") or {}, "score": sc,
+                        **({"failed_tests": len(tests["fails"]), "failed_second": len(tests["second_fails"])} if tests else {})})
+        if best is None or sc < best["score"]:
+            best = {"code": code, "notes": got.notes, "result": result, "round": attempt + 1, "tests": tests, "score": sc}
+        if result.get("passed") is not False and not (tests and (tests["fails"] or tests["second_fails"])):
             break
-        payload = fix_payload(code, result)
+        sig = json.dumps([sorted(f"{f['test']}/{f['visit']}" for f in (tests["fails"] + tests["second_fails"])) if tests else [],
+                          (result.get("rules") or {}).get("notActing") or [], sorted((result.get("rules") or {}).get("unshown") or {})])
+        seen[sig] = seen.get(sig, 0) + 1
+        if seen[sig] >= 3:
+            stop = "the same failures came back 3 times: a person must look"
+            break
+        if attempt == fix_rounds():
+            stop = f"budget used ({fix_rounds()} fix rounds)"
+            break
+        payload = fix_payload(code, result) + ("\n\n" + code_tests.failure_text(tests) if tests else "")
     assert best is not None
     result = best["result"]
-    metadata = {"notes": best["notes"], "check": {"passed": result.get("passed"), "report": result.get("report") or [],
-                                                  "rules": result.get("rules") or {}},
-                "round": best["round"], "history": history, "request": sent}
+    report = list(result.get("report") or [])
+    tests = best["tests"]
+    passed = result.get("passed")
+    if tests:
+        report += code_tests.report_lines(tests, docs)
+        if tests["fails"] or tests["second_fails"]:
+            passed = False
+    report.append(f"Writer  {len(history)} round(s); best round {best['round']}; {'done' if passed else stop}")
+    metadata = {"notes": best["notes"], "check": {"passed": passed, "report": report, "rules": result.get("rules") or {}},
+                "round": best["round"], "history": history, "request": sent, "stop": stop,
+                **({"tests": {k: tests[k] for k in ("fails", "second_fails", "disputes", "tests", "second_tests")}} if tests else {})}
     if result.get("simulation"):
         write_atomic(out / "simulation.json", json.dumps(result["simulation"], ensure_ascii=False))
     if result.get("walkthrough"):

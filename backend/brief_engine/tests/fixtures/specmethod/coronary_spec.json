@@ -1,0 +1,1246 @@
+{
+ "protocol": {
+  "id": "CORONARY",
+  "title": "CABG Off or On Pump Revascularization Study (CORONARY), final working protocol, Amendment 1.0 (June 7, 2010)",
+  "version": "Amendment 1.0, 7 June 2010",
+  "sponsor": "Population Health Research Institute (McMaster University / Hamilton Health Sciences)",
+  "design": "Pre-op baseline and randomization, CABG on OR Day (Day 0), CK-MB on post-op Days 1 and 2, discharge, 30-day clinic visit, 6-month call, 1-year clinic visit, yearly calls until the study's common end date, then a final clinic visit",
+  "max_duration_weeks": null
+ },
+ "trial": {
+  "title": "CORONARY - CABG Off or On Pump Revascularization Study",
+  "protocol_id": "CORONARY",
+  "phase": "Not stated",
+  "condition": "Coronary artery disease requiring isolated CABG",
+  "description": "Randomized trial of off-pump vs on-pump CABG. Pre-op baseline, surgery (OR Day), post-op Days 1 and 2, discharge, Day 30 clinic visit, 6-month telephone call, Year 1 clinic visit, yearly telephone calls until the common end date, final clinic visit.",
+  "sponsor_name": "Population Health Research Institute",
+  "drug": "Off-pump vs on-pump CABG (surgical procedure)",
+  "duration": "Average 5 years after surgery (3 to 7 years depending on when the patient was recruited)",
+  "total_visits": 14
+ },
+ "time_hint": "OR Day (surgery) is Day 0; post-operative days 1 and 2 follow it; follow-up at Day 30, 6 months and yearly is counted after CABG surgery [p18_b4] [p18_b6].",
+ "anchor": "OR",
+ "anchor_input": "surgery_date",
+ "screen_input": null,
+ "day_zero": true,
+ "table_ids": [
+  "p19_b3"
+ ],
+ "periods": [
+  {
+   "id": "HOSP",
+   "name": "Baseline and hospitalization",
+   "from": "PRE",
+   "to": "DIS",
+   "max_weeks": null,
+   "desc": "pre-op baseline and randomization, surgery, post-op days 1-2, discharge",
+   "blocks": [
+    "p18_b1",
+    "p18_b3"
+   ]
+  },
+  {
+   "id": "FU",
+   "name": "Follow-up",
+   "from": "D30",
+   "to": "FINAL",
+   "max_weeks": null,
+   "desc": "Day 30, 6 months, yearly until the common end date, final visit (average 5 years)",
+   "blocks": [
+    "p18_b5",
+    "p19_b4"
+   ]
+  }
+ ],
+ "visits": [
+  {
+   "id": "PRE",
+   "name": "Pre-op baseline (eligibility, consent, randomization)",
+   "kind": "entered",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": null,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "HOSP",
+   "timing": "Baseline (preoperative) visit: eligibility confirmed, informed consent, baseline data, then randomization before surgery",
+   "rule": "PRE has no stated day: staff enter its date (C3)",
+   "note": "Eligibility, consent, baseline data, randomization (before surgery)",
+   "blocks": [
+    "p18_b2",
+    "p19_b3"
+   ]
+  },
+  {
+   "id": "OR",
+   "name": "OR Day (CABG surgery)",
+   "kind": "fixed",
+   "day": 0,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": null,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "HOSP",
+   "timing": "Day of CABG surgery (off-pump or on-pump as randomized)",
+   "rule": "OR target = surgery_date (Day 0)",
+   "note": "Surgery; details of surgical procedure recorded",
+   "blocks": [
+    "p19_b3",
+    "p15_b5"
+   ]
+  },
+  {
+   "id": "D1",
+   "name": "Post-op Day 1",
+   "kind": "fixed",
+   "day": 1,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": null,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "HOSP",
+   "timing": "postoperative day 1 (CK-MB)",
+   "rule": "D1 target = surgery_date + 1 day (C8)",
+   "note": "CK-MB",
+   "blocks": [
+    "p18_b4",
+    "p19_b3"
+   ]
+  },
+  {
+   "id": "D2",
+   "name": "Post-op Day 2",
+   "kind": "fixed",
+   "day": 2,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": null,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "HOSP",
+   "timing": "postoperative day 2 (CK-MB)",
+   "rule": "D2 target = surgery_date + 2 days (C8)",
+   "note": "CK-MB",
+   "blocks": [
+    "p18_b4",
+    "p19_b3"
+   ]
+  },
+  {
+   "id": "DIS",
+   "name": "Discharge",
+   "kind": "entered",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": null,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "HOSP",
+   "timing": "at discharge from the index hospitalization",
+   "rule": "DIS has no stated day: staff enter the discharge date (C4)",
+   "note": "Medical history, outcome events, creatinine (peak post-op), optional tests",
+   "blocks": [
+    "p18_b7",
+    "p19_b3"
+   ]
+  },
+  {
+   "id": "D30",
+   "name": "30 Day follow-up (clinic)",
+   "kind": "fixed",
+   "day": 30,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": null,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "Day 30 after surgery, clinic visit (may be by telephone if the patient cannot attend)",
+   "rule": "D30 target = surgery_date + 30 days; no window stated (C2)",
+   "note": "Clinic visit; telephone allowed if the patient lives out of town or cannot attend",
+   "blocks": [
+    "p18_b6",
+    "p19_b3"
+   ]
+  },
+  {
+   "id": "M6",
+   "name": "6 Month telephone follow-up",
+   "kind": "month",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": 6,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "6 months after surgery, by telephone",
+   "rule": "M6 target = surgery_date + 6 calendar months (C7); no window stated (C2)",
+   "note": "Telephone",
+   "blocks": [
+    "p18_b6",
+    "p19_b3"
+   ]
+  },
+  {
+   "id": "Y1",
+   "name": "Year 1 follow-up (clinic)",
+   "kind": "month",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": 12,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "1 year after surgery, clinic visit (may be by telephone if the patient cannot attend)",
+   "rule": "Y1 target = surgery_date + 12 calendar months (C7); no window stated (C2)",
+   "note": "Clinic visit; creatinine",
+   "blocks": [
+    "p18_b6",
+    "p19_b3"
+   ]
+  },
+  {
+   "id": "Y2",
+   "name": "Year 2 telephone follow-up",
+   "kind": "month",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": 24,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "2 years after surgery, by telephone",
+   "rule": "Y2 target = surgery_date + 24 calendar months; only until the common end date (E3)",
+   "note": "Telephone",
+   "blocks": [
+    "p18_b6",
+    "p19_b3",
+    "p19_b4"
+   ]
+  },
+  {
+   "id": "Y3",
+   "name": "Year 3 telephone follow-up",
+   "kind": "month",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": 36,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "3 years after surgery, by telephone",
+   "rule": "Y3 target = surgery_date + 36 calendar months; only until the common end date (E3)",
+   "note": "Telephone",
+   "blocks": [
+    "p18_b6",
+    "p19_b3",
+    "p19_b4"
+   ]
+  },
+  {
+   "id": "Y4",
+   "name": "Year 4 telephone follow-up",
+   "kind": "month",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": 48,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "4 years after surgery, by telephone",
+   "rule": "Y4 target = surgery_date + 48 calendar months; only until the common end date (E3)",
+   "note": "Telephone",
+   "blocks": [
+    "p19_b3",
+    "p19_b4"
+   ]
+  },
+  {
+   "id": "Y5",
+   "name": "Year 5 telephone follow-up",
+   "kind": "month",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": 60,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "5 years after surgery; yearly telephone follow-up until the common end date (5 year / final visit, C9)",
+   "rule": "Y5 target = surgery_date + 60 calendar months; only until the common end date (E3, C1, C9)",
+   "note": "Telephone (see C9)",
+   "blocks": [
+    "p18_b6",
+    "p19_b4"
+   ]
+  },
+  {
+   "id": "Y6",
+   "name": "Year 6 telephone follow-up",
+   "kind": "month",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": 72,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "6 years after surgery, by telephone, only for patients still followed before the common end date",
+   "rule": "Y6 target = surgery_date + 72 calendar months; only until the common end date (E3, C1)",
+   "note": "Telephone; only if before the common end date",
+   "blocks": [
+    "p19_b4"
+   ]
+  },
+  {
+   "id": "Y7",
+   "name": "Year 7 telephone follow-up",
+   "kind": "month",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": 84,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "7 years after surgery, by telephone, only for the first patients recruited",
+   "rule": "Y7 target = surgery_date + 84 calendar months; only until the common end date (E3, C1)",
+   "note": "Telephone; only if before the common end date",
+   "blocks": [
+    "p19_b4"
+   ]
+  },
+  {
+   "id": "FINAL",
+   "name": "Final follow-up visit (clinic)",
+   "kind": "event",
+   "day": null,
+   "week": null,
+   "wb": null,
+   "wa": null,
+   "dfrom": null,
+   "dto": null,
+   "months": null,
+   "months_to": null,
+   "from": null,
+   "only_if": null,
+   "dose": false,
+   "period": "FU",
+   "timing": "at the study's common end date (clinic visit; telephone allowed if the patient cannot attend)",
+   "rule": "FINAL is added on common_end_date when it is entered (E3)",
+   "note": "Clinic visit: outcome events, creatinine, ECG, optional tests",
+   "blocks": [
+    "p19_b3",
+    "p19_b4",
+    "p18_b6"
+   ]
+  }
+ ],
+ "inputs": [
+  {
+   "id": "eligible",
+   "type": "bool",
+   "stage": "PRE",
+   "choices": null,
+   "triggers": [
+    "D1"
+   ],
+   "note": "All inclusion and exclusion criteria met and written informed consent obtained"
+  },
+  {
+   "id": "arm",
+   "type": "choice",
+   "stage": "PRE",
+   "choices": [
+    "off-pump CABG",
+    "on-pump CABG"
+   ],
+   "triggers": [],
+   "note": "Surgical allocation given by the IVRS at randomization"
+  },
+  {
+   "id": "do_tests",
+   "type": "bool",
+   "stage": "PRE",
+   "choices": null,
+   "triggers": [
+    "D2"
+   ],
+   "note": "Centre and participant decide before randomization whether EuroQoL and neurocognitive tests (MoCA, Trail Making, DSST) are done"
+  },
+  {
+   "id": "discontinued_date",
+   "type": "date",
+   "stage": "any",
+   "choices": null,
+   "triggers": [
+    "E1"
+   ],
+   "note": "Date the participant prematurely discontinued follow-up"
+  },
+  {
+   "id": "death_date",
+   "type": "date",
+   "stage": "any",
+   "choices": null,
+   "triggers": [
+    "E2"
+   ],
+   "note": "Date of death"
+  },
+  {
+   "id": "common_end_date",
+   "type": "date",
+   "stage": "any",
+   "choices": null,
+   "triggers": [
+    "E3"
+   ],
+   "note": "The study's common end date (the same for every participant)"
+  }
+ ],
+ "decisions": [
+  {
+   "id": "D1",
+   "what": "Eligibility and informed consent at the pre-op baseline visit",
+   "at": "PRE",
+   "values": [
+    "eligible",
+    "not eligible"
+   ],
+   "changes_dates": true,
+   "effect": "eligible -> randomized, surgery and follow-up as planned; not eligible -> not randomized, no study visits after baseline. Input `eligible`.",
+   "blocks": [
+    "p18_b2"
+   ],
+   "lines": [
+    [
+     [
+      "D1",
+      "PRE",
+      "OR"
+     ],
+     "eligible yes",
+     "randomized (off-pump or on-pump); surgery and all follow-up visits as planned",
+     "eligible",
+     "waiting; planned dates still shown"
+    ],
+    [
+     [
+      "D1",
+      "PRE"
+     ],
+     "eligible no",
+     "not eligible: not randomized; every visit after the baseline is cancelled",
+     "eligible",
+     "waiting"
+    ]
+   ]
+  },
+  {
+   "id": "D2",
+   "what": "Whether EuroQoL and neurocognitive tests are done for this participant (decided before randomization)",
+   "at": "PRE",
+   "values": [
+    "yes",
+    "no"
+   ],
+   "changes_dates": false,
+   "effect": "yes -> the tests are done at baseline, discharge, Day 30, Year 1 and the final visit, and all of them must be done; no -> none. No visit date changes. Input `do_tests`.",
+   "blocks": [
+    "p18_b7"
+   ],
+   "lines": [
+    [
+     [
+      "D2",
+      "PRE",
+      "DIS",
+      "D30",
+      "Y1",
+      "FINAL"
+     ],
+     "do_tests yes",
+     "EuroQoL, MoCA, Trail Making Test and DSST at baseline, discharge, Day 30, Year 1 and final visit; all must be completed once started",
+     "do_tests",
+     "tests not shown"
+    ],
+    [
+     [
+      "D2",
+      "PRE"
+     ],
+     "do_tests no",
+     "no EuroQoL or neurocognitive tests; no date change",
+     "do_tests",
+     "tests not shown"
+    ]
+   ]
+  }
+ ],
+ "events": [
+  {
+   "id": "E1",
+   "name": "Premature discontinuation of follow-up",
+   "trigger": "participant discontinues follow-up early (withdrawal or lost to follow-up)",
+   "inputs": [
+    "discontinued_date"
+   ],
+   "effects": [
+    {
+     "case": "default",
+     "effect": "no further follow-up visits after the date (C6); data censored at the last follow-up"
+    }
+   ],
+   "changes_dates": true,
+   "blocks": [
+    "p24_b5"
+   ],
+   "lines": [
+    [
+     [
+      "E1"
+     ],
+     "discontinued_date entered",
+     "follow-up visits after discontinued_date are cancelled (C6)",
+     "discontinued_date",
+     "no change"
+    ]
+   ]
+  },
+  {
+   "id": "E2",
+   "name": "Death",
+   "trigger": "participant dies",
+   "inputs": [
+    "death_date"
+   ],
+   "effects": [
+    {
+     "case": "default",
+     "effect": "no further visits (C6)"
+    }
+   ],
+   "changes_dates": true,
+   "blocks": [
+    "p20_b14"
+   ],
+   "lines": [
+    [
+     [
+      "E2"
+     ],
+     "death_date entered",
+     "every visit after death_date is cancelled (C6)",
+     "death_date",
+     "no change"
+    ]
+   ]
+  },
+  {
+   "id": "E3",
+   "name": "Study common end date reached",
+   "trigger": "the common end date of the study is set",
+   "inputs": [
+    "common_end_date"
+   ],
+   "effects": [
+    {
+     "case": "default",
+     "effect": "yearly telephone follow-ups stop; the final follow-up visit is done at the common end date"
+    }
+   ],
+   "changes_dates": true,
+   "blocks": [
+    "p19_b4"
+   ],
+   "lines": [
+    [
+     [
+      "E3",
+      "FINAL",
+      "Y2",
+      "Y3",
+      "Y4",
+      "Y5",
+      "Y6",
+      "Y7"
+     ],
+     "common_end_date entered",
+     "yearly calls after common_end_date are cancelled; the final follow-up visit is on common_end_date",
+     "common_end_date",
+     "yearly calls shown up to Year 7"
+    ]
+   ]
+  }
+ ],
+ "rules": [
+  {
+   "blocks": [
+    "p19_b3"
+   ],
+   "kind": "timing",
+   "applies": [
+    "PRE",
+    "OR",
+    "D1",
+    "D2",
+    "DIS",
+    "D30",
+    "M6",
+    "Y1",
+    "Y2",
+    "Y3",
+    "Y4",
+    "FINAL"
+   ],
+   "when": "always",
+   "then": "Visit schedule: Pre-op, OR Day, Day 1, Day 2, Discharge, 30 Day, 6 Month (telephone), Year 1, Years 2-4 (telephone), Final Visit",
+   "changes": "yes"
+  },
+  {
+   "blocks": [
+    "p18_b6"
+   ],
+   "kind": "timing",
+   "applies": [
+    "D30",
+    "M6",
+    "Y1",
+    "Y2",
+    "Y3",
+    "Y5"
+   ],
+   "when": "always",
+   "then": "Follow-up on Day 30, 6 months and 1-5 years after surgery; 6 month, 2 year, 3 year and later yearly follow-ups by telephone; 30 day, 1 year and final follow-up are clinic visits",
+   "changes": "yes"
+  },
+  {
+   "blocks": [
+    "p18_b6"
+   ],
+   "kind": "condition",
+   "applies": [
+    "D30",
+    "Y1",
+    "Y5"
+   ],
+   "when": "always",
+   "then": "If the participant lives out of town or cannot attend, the 30 day, 1 year and 5 year clinic visit may be done by telephone",
+   "changes": "no"
+  },
+  {
+   "blocks": [
+    "p19_b4"
+   ],
+   "kind": "stop",
+   "applies": [
+    "Y2",
+    "Y3",
+    "Y4",
+    "Y5",
+    "Y6",
+    "Y7",
+    "FINAL"
+   ],
+   "when": "common_end_date entered",
+   "then": "Yearly telephone follow-ups continue until the common end date, when the final follow-up visit is done (first patients up to 7 years, last patients 3 years)",
+   "changes": "yes"
+  },
+  {
+   "blocks": [
+    "p14_b7"
+   ],
+   "kind": "timing",
+   "applies": [
+    "FINAL"
+   ],
+   "when": "always",
+   "then": "Follow-up is a minimum of 4 years and a maximum of 6 years, average 5 years (C1)",
+   "changes": "yes"
+  },
+  {
+   "blocks": [
+    "p18_b2"
+   ],
+   "kind": "condition",
+   "applies": [
+    "D1",
+    "PRE"
+   ],
+   "when": "eligible yes",
+   "then": "Once all eligibility criteria and informed consent are confirmed the patient is randomized and the surgical allocation given",
+   "changes": "yes"
+  },
+  {
+   "blocks": [
+    "p18_b2"
+   ],
+   "kind": "stop",
+   "applies": [
+    "D1"
+   ],
+   "when": "eligible no",
+   "then": "A patient who does not meet every inclusion and exclusion criterion is not randomized",
+   "changes": "yes"
+  },
+  {
+   "blocks": [
+    "p14_b9"
+   ],
+   "kind": "condition",
+   "applies": [
+    "PRE"
+   ],
+   "when": "arm entered",
+   "then": "Randomized by the central IVRS to off-pump or on-pump CABG; randomized as soon as the allocation is given",
+   "changes": "no"
+  },
+  {
+   "blocks": [
+    "p18_b4"
+   ],
+   "kind": "activity",
+   "applies": [
+    "PRE",
+    "D1",
+    "D2",
+    "D30"
+   ],
+   "when": "always",
+   "then": "ECG pre-op and at 30 days; CK-MB pre-op and on post-op days 1 and 2; creatinine pre-op and peak post-op value recorded",
+   "changes": "no"
+  },
+  {
+   "blocks": [
+    "p18_b6"
+   ],
+   "kind": "activity",
+   "applies": [
+    "Y1",
+    "Y5",
+    "FINAL"
+   ],
+   "when": "always",
+   "then": "Creatinine at the 1 year and 5 year/final follow-up visits",
+   "changes": "no"
+  },
+  {
+   "blocks": [
+    "p18_b7"
+   ],
+   "kind": "condition",
+   "applies": [
+    "D2",
+    "PRE",
+    "DIS",
+    "D30",
+    "Y1",
+    "FINAL"
+   ],
+   "when": "do_tests yes",
+   "then": "EuroQoL and neurocognitive tests at baseline, discharge, 30 day, 1 year and final visit; once started all later tests must be done; decided before randomization",
+   "changes": "no"
+  },
+  {
+   "blocks": [
+    "p22_b5"
+   ],
+   "kind": "activity",
+   "applies": [
+    "PRE",
+    "DIS",
+    "D30",
+    "Y1",
+    "FINAL"
+   ],
+   "when": "always",
+   "then": "Neurocognitive tests administered to all patients prior to surgery, at discharge, 30 days, 1 year and 5 years (C5)",
+   "changes": "no"
+  },
+  {
+   "blocks": [
+    "p18_b6"
+   ],
+   "kind": "activity",
+   "applies": [
+    "FINAL"
+   ],
+   "when": "always",
+   "then": "Adverse event data collected until 5 years after surgery",
+   "changes": "no"
+  },
+  {
+   "blocks": [
+    "p24_b5"
+   ],
+   "kind": "stop",
+   "applies": [
+    "E1"
+   ],
+   "when": "discontinued_date entered",
+   "then": "Participants who prematurely discontinue follow-up are censored at their last follow-up",
+   "changes": "yes"
+  },
+  {
+   "blocks": [
+    "p19_b9",
+    "p20_b1"
+   ],
+   "kind": "condition",
+   "applies": [
+    "OR"
+   ],
+   "when": "always",
+   "then": "Conversion from off-pump to on-pump (or the reverse) during surgery is possible; analysis stays by the randomized group; no schedule change",
+   "changes": "no"
+  },
+  {
+   "blocks": [
+    "p25_b5"
+   ],
+   "kind": "stop",
+   "applies": [
+    "E3"
+   ],
+   "when": "common_end_date entered",
+   "then": "If an intervention crosses the modified Haybittle-Peto boundary the DSMB may recommend stopping the whole study; follow-up would then end early (an earlier common end date)",
+   "changes": "yes"
+  },
+  {
+   "blocks": [
+    "p28_b4"
+   ],
+   "kind": "event_effect",
+   "applies": [
+    "E1",
+    "E2"
+   ],
+   "when": "discontinued_date entered",
+   "then": "Permission will be sought to follow participants for mortality through national death registries or administrative databases where possible; no study visit",
+   "changes": "no"
+  }
+ ],
+ "ends": [
+  {
+   "input": "eligible",
+   "value": false,
+   "why": "not eligible (not randomized)",
+   "after": "PRE",
+   "after_all": true,
+   "keep": [
+    "PRE"
+   ]
+  },
+  {
+   "input": "discontinued_date",
+   "value": null,
+   "why": "follow-up discontinued",
+   "after": null,
+   "after_all": false,
+   "keep": []
+  },
+  {
+   "input": "death_date",
+   "value": null,
+   "why": "death",
+   "after": null,
+   "after_all": false,
+   "keep": []
+  },
+  {
+   "input": "common_end_date",
+   "value": null,
+   "why": "study common end date",
+   "after": null,
+   "after_all": false,
+   "keep": [],
+   "add": [
+    {
+     "visit": "FINAL",
+     "offset": 0,
+     "from": null,
+     "wb": 0,
+     "wa": 0,
+     "note": "final follow-up visit at the common end date"
+    }
+   ]
+  }
+ ],
+ "holds": [],
+ "arms": [
+  {
+   "id": "A1",
+   "at_visit": "PRE",
+   "ratio": "1:1 (permuted blocks of 2, 4 or 6, stratified by centre)",
+   "arms": [
+    "off-pump CABG",
+    "on-pump CABG"
+   ],
+   "rule": "randomized by IVRS before surgery; surgery by an expert in the allocated technique",
+   "changes_dates": false,
+   "blocks": [
+    "p14_b9",
+    "p15_b2"
+   ]
+  }
+ ],
+ "dosing": {
+  "route": null,
+  "every": null,
+  "total_doses": null,
+  "at_visits": [
+   "OR"
+  ],
+  "rules": [
+   "The intervention (off-pump or on-pump CABG) is the surgery on OR Day"
+  ],
+  "line": "the surgery on OR Day is the only intervention; it moves no other visit",
+  "blocks": [
+   "p15_b5"
+  ]
+ },
+ "conflicts": [
+  {
+   "id": "C1",
+   "issue": "Two different follow-up lengths are stated: 4 to 6 years in Section 3.2, 3 to 7 years (until the common end date) in Section 5.3.",
+   "a": [
+    "The follow-up will be a minimum of 4 years and a maximum of 6 years, for an average of 5 years.",
+    [
+     "p14_b7"
+    ]
+   ],
+   "b": [
+    "the first patients recruited into the study may be followed-up for a period of 7 years and the last patients recruited into the study may only be followed-up for a period of 3 years",
+    [
+     "p19_b4"
+    ]
+   ],
+   "assumption": "Yearly telephone calls are shown up to Year 7 and stop at the common end date once it is entered (Section 5.3).",
+   "human": true,
+   "question": "How long are participants followed: until the common end date (3 to 7 years) or 4 to 6 years?",
+   "options": [
+    "Until the common end date, up to 7 years (Section 5.3)",
+    "4 to 6 years (Section 3.2): no calls after Year 6"
+   ]
+  },
+  {
+   "id": "C2",
+   "issue": "No visit windows are stated for any visit.",
+   "a": [
+    "Patients will be followed on Day 30, 6 months, and 1-5 years for outcome events which will be collected on the CRFs.",
+    [
+     "p18_b6"
+    ]
+   ],
+   "b": null,
+   "assumption": "No windows: each visit shows its target date only.",
+   "human": false,
+   "question": "Do the follow-up visits have windows?",
+   "options": [
+    "No windows (target date only)",
+    "Add a window"
+   ]
+  },
+  {
+   "id": "C3",
+   "issue": "The pre-op baseline visit has no day relative to surgery.",
+   "a": [
+    "Informed consent must be obtained from the patients prior to randomization and study-specific procedure.",
+    [
+     "p18_b2"
+    ]
+   ],
+   "b": null,
+   "assumption": "Staff enter the baseline visit date; it is before surgery.",
+   "human": false,
+   "question": "When is the pre-op baseline visit?",
+   "options": [
+    "Date entered by staff (before surgery)",
+    "A set number of days before surgery"
+   ]
+  },
+  {
+   "id": "C4",
+   "issue": "Discharge has no fixed day.",
+   "a": [
+    "at the baseline (preoperative) visit, at discharge, and at 30 day, 1 year and 5 year visits",
+    [
+     "p18_b7"
+    ]
+   ],
+   "b": null,
+   "assumption": "Staff enter the discharge date.",
+   "human": false,
+   "question": "How is the discharge visit dated?",
+   "options": [
+    "Date entered by staff",
+    "A fixed post-op day"
+   ]
+  },
+  {
+   "id": "C5",
+   "issue": "The EuroQoL and neurocognitive tests are optional in Section 5.2 but 'administered to all patients' in Section 5.6.2.",
+   "a": [
+    "however, they are not mandatory",
+    [
+     "p18_b7"
+    ]
+   ],
+   "b": [
+    "The neurocognitive tests will be administered to all patients",
+    [
+     "p22_b5"
+    ]
+   ],
+   "assumption": "Optional, decided with the participant before randomization (input do_tests).",
+   "human": true,
+   "question": "Are the EuroQoL and neurocognitive tests optional or for every patient?",
+   "options": [
+    "Optional, decided before randomization",
+    "Done for every patient"
+   ]
+  },
+  {
+   "id": "C6",
+   "issue": "The protocol does not say what happens to the remaining visits after death or when follow-up is discontinued.",
+   "a": [
+    "Participants who prematurely discontinue follow-up before a major cardiovascular event will be censored as to their last follow-up data.",
+    [
+     "p24_b5"
+    ]
+   ],
+   "b": null,
+   "assumption": "All visits after the date of death or discontinuation are cancelled.",
+   "human": true,
+   "question": "After death or discontinuation of follow-up, are the remaining visits cancelled?",
+   "options": [
+    "Cancel every later visit",
+    "Keep the final visit (e.g. vital status from registries)"
+   ]
+  },
+  {
+   "id": "C7",
+   "issue": "6 months and yearly follow-ups are given in months/years, not days.",
+   "a": [
+    "Patients will be followed on Day 30, 6 months, and 1-5 years",
+    [
+     "p18_b6"
+    ]
+   ],
+   "b": null,
+   "assumption": "Calendar months after the surgery date (6, 12, 24, ... months).",
+   "human": false,
+   "question": "How are 6 months and the yearly follow-ups counted?",
+   "options": [
+    "Calendar months after surgery",
+    "182 / 365 days after surgery"
+   ]
+  },
+  {
+   "id": "C8",
+   "issue": "The table lists OR Day, Day 1 and Day 2; the text says post-operative day 1 and 2.",
+   "a": [
+    "CK-MB will be measured preoperatively, on postoperative day 1 and 2.",
+    [
+     "p18_b4"
+    ]
+   ],
+   "b": null,
+   "assumption": "Surgery day is Day 0; Day 1 and Day 2 are the next two days.",
+   "human": false,
+   "question": "Is the surgery day Day 0 or Day 1?",
+   "options": [
+    "Surgery day = Day 0",
+    "Surgery day = Day 1"
+   ]
+  },
+  {
+   "id": "C9",
+   "issue": "Section 5.2 names a 5 year clinic visit and '5 year/final' creatinine, but the table and Section 5.3 have yearly telephone calls after Year 1 and one final clinic visit at the common end date.",
+   "a": [
+    "The 30 day, 1 year and final follow-up visits will be clinic visits.",
+    [
+     "p18_b6"
+    ]
+   ],
+   "b": [
+    "The yearly follow-up visits occurring after year 1 will be conducted by telephone.",
+    [
+     "p19_b4"
+    ]
+   ],
+   "assumption": "Year 5 is a telephone call like the other years; the final visit at the common end date is the clinic visit with creatinine.",
+   "human": true,
+   "question": "Is Year 5 a clinic visit (with creatinine) or a telephone call when it is not the final visit?",
+   "options": [
+    "Telephone call; the final visit is the clinic visit",
+    "Clinic visit with creatinine at Year 5"
+   ]
+  },
+  {
+   "id": "C10",
+   "issue": "ECG visits (rule R9): the spec says 'ECG pre-op and at 30 days', the protocol says 'the schedule table also marks ECG at the Final Visit' (sweep p17-20).",
+   "a": [
+    "ECG",
+    [
+     "p19_b3"
+    ]
+   ],
+   "b": null,
+   "from_disagreement": true,
+   "assumption": "ECG at Pre-op, 30 Day and Final Visit (the table)",
+   "human": true,
+   "question": "Is an ECG done at the final follow-up visit?",
+   "options": [
+    "Yes, as the table shows (Pre-op, 30 Day, Final Visit)",
+    "No, only pre-op and 30 days as Section 5.2 says"
+   ]
+  }
+ ],
+ "paths": [
+  {
+   "src": "routine",
+   "text": "Routine: PRE (baseline, randomization) -> OR Day 0 (surgery) -> D1 -> D2 -> DIS (entered) -> D30 Day 30 -> M6 6 months -> Y1 12 months -> Y2..Y7 yearly calls until the common end date -> FINAL at the common end date",
+   "if": null
+  },
+  {
+   "src": "D1",
+   "text": "D1 not eligible: not randomized; every visit after the baseline cancelled",
+   "if": [
+    "eligible",
+    false
+   ]
+  },
+  {
+   "src": "E1",
+   "text": "E1 follow-up discontinued: later visits cancelled",
+   "if": [
+    "discontinued_date"
+   ]
+  },
+  {
+   "src": "E2",
+   "text": "E2 death: later visits cancelled",
+   "if": [
+    "death_date"
+   ]
+  },
+  {
+   "src": "E3",
+   "text": "E3 common end date: later yearly calls cancelled; FINAL visit on the common end date",
+   "if": [
+    "common_end_date"
+   ]
+  }
+ ],
+ "notes": "The schedule counts from the surgery date. The pre-op baseline and discharge are dated by staff. The common end date is a study-wide date entered per participant.",
+ "tables": {
+  "p19_b3": {
+   "cols": [
+    "PRE",
+    "OR",
+    "D1",
+    "D2",
+    "DIS",
+    "D30",
+    "M6",
+    "Y1",
+    "Y2",
+    "FINAL"
+   ],
+   "skip_rows": 1,
+   "notes": "The 'Yrs 2-4*' column is one column for the Year 2, 3 and 4 telephone calls; the answer format allows one visit per column, so it is mapped to Y2 (its marks also apply to Y3 and Y4). The table has no columns for Years 5-7; footnote p19_b4 covers them."
+  }
+ },
+ "_reading": {
+  "problems_left": [],
+  "tables": [
+   "p19_b3"
+  ],
+  "merge_log": [
+   "sweep p25-28: added rule",
+   "sweep p25-28: added rule",
+   "disagreement -> question C10 (ECG visits (rule R9))"
+  ]
+ }
+}
