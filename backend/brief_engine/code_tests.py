@@ -16,6 +16,7 @@ import os
 import re
 from pathlib import Path
 
+from anchor import anchor_input_of, unresolved_text  # noqa: F401  (anchor_input_of kept importable here)
 from specmethod import expect
 from specmethod.reader import pages, quote_problem
 
@@ -24,34 +25,12 @@ def enabled() -> bool:
     return (os.getenv("BRIEF_CODE_TESTS") or "1").strip() not in ("0", "false", "off", "no")
 
 
-def anchor_input_of(brief: dict) -> str:
-    """The date input that dates the anchor visit (Day 1 / Day 0). Not simply the first initial date input: a
-    protocol with a screening date entered first (NCT03421431: screening_date, then day1_date) would count every
-    visit from screening. Scored from the brief: relations counted from the anchor visit that name the input, and
-    the input's own note naming the anchor visit or Day 1/0."""
-    tc = brief.get("time_convention") or {}
-    anchor = tc.get("anchor_visit") or ""
-    dates = [i for i in brief.get("inputs") or [] if i.get("type") == "date"]
-    if not dates:
-        return "start_date"
-    rules = [str(r.get("rule") or "") for r in brief.get("relations") or [] if r.get("frm") == anchor]
-    day = "day 0" if tc.get("day_zero_exists") else "day 1"
-
-    def score(i):
-        iid, note = i["id"], str(i.get("note") or "").lower()
-        s = 2 * sum(bool(re.search(rf"\b{re.escape(iid)}\b", r)) for r in rules)
-        s += 1 if (anchor and re.search(rf"\b{re.escape(anchor.lower())}\b", note)) or day in note or "anchor" in note else 0
-        return s + (0.5 if i.get("stage") == "initial" else 0)
-
-    best = max(dates, key=score)   # max keeps the first of equal scores: the old choice when nothing tells them apart
-    return best["id"]
-
-
 def ids_from_brief(brief: dict) -> dict:
     """The brief's ids in the shape expect.py reads."""
     tc = brief.get("time_convention") or {}
     inputs = brief.get("inputs") or []
     return {"anchor": tc.get("anchor_visit"), "anchor_input": anchor_input_of(brief), "screen_input": None,
+            "anchor_unresolved": None if anchor_input_of(brief) else unresolved_text(brief),
             "day_zero": bool(tc.get("day_zero_exists")),
             "visits": [{"id": v["id"], "name": v.get("name") or v["id"]} for v in brief.get("visits") or []],
             "inputs": [{"id": i["id"], "type": i.get("type"), "choices": i.get("choices")} for i in inputs],

@@ -25,6 +25,18 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
+
+def _sibling(name: str):
+    """A module next to this file, loaded by path: the app runs this file with ``python -I``, which leaves its own
+    folder off sys.path."""
+    spec = importlib.util.spec_from_file_location(f"brief_{name}", Path(__file__).with_name(f"{name}.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+enrolment_dates = _sibling("anchor").enrolment_dates     # the protocol's own gaps between the enrolment dates
+
 MAX_SOURCE = 400_000
 ALLOWED_MODULES = {"__future__", "datetime", "calendar", "math", "json", "re", "typing", "collections", "dataclasses",
                    "enum", "functools", "itertools", "copy", "decimal", "operator", "string"}
@@ -427,7 +439,7 @@ def check_enrolment(m, brief: dict) -> tuple[bool, list[str]]:
     fixed = [str(v["id"]) for v in brief.get("visits") or [] if v.get("id") and v.get("day") is not None]
     if not start or not fixed:
         return True, ["Enrolment skipped: nothing dated is asked when a patient is added"]
-    inp = {k: CHECK_ANCHOR.isoformat() for k in start}
+    inp, review = enrolment_dates(brief, CHECK_ANCHOR)    # each date at the gap the protocol states, not all one day
     inp.update({"events": [], "actual_visit_dates": {}, "missed_visits": {}, "horizon_days": 182})
     try:
         out = m.generate_schedule(inp, CHECK_ANCHOR.isoformat())
@@ -438,7 +450,7 @@ def check_enrolment(m, brief: dict) -> tuple[bool, list[str]]:
     dated = {_visit_of(e) for e in (out or {}).get("visits") or [] if isinstance(e, dict) and e.get("target")}
     missing = [v for v in fixed if v not in dated]
     return not missing, [f"Enrolment {len(fixed) - len(missing)}/{len(fixed)} fixed-day visits dated for a new patient "
-                         f"with only {start}" + (f"  undated: {missing}" if missing else "")]
+                         f"with only {start}" + (f"  undated: {missing}" if missing else "")] + [f"  REVIEW {r}" for r in review]
 
 
 # ------------------------------------------------------------------------------------------------
@@ -500,10 +512,10 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
     anchor = str((brief.get("time_convention") or {}).get("anchor_visit") or fixed[0])
     repeating = set(brief_repeats(brief))
     start_day = nominal.get(anchor) or nominal[fixed[0]]
-    start = {i["id"]: start_day for i in brief.get("inputs") or [] if i.get("stage") == "initial" and i.get("type") == "date"}
+    start, start_review = enrolment_dates(brief, date.fromisoformat(start_day))   # protocol's own gaps between them
     day = lambda iso, n: (date.fromisoformat(iso) + timedelta(days=n)).isoformat()  # noqa: E731
     problems: list[str] = []
-    review: list[str] = []
+    review: list[str] = list(start_review)
     scenarios: list[dict] = []
     last_out: dict = {}
     # visits counted from another visit (the brief's relations): when that visit is on hold, they cannot be firm either

@@ -79,3 +79,42 @@ def test_memory_code_tests_anchor_is_the_day1_input_not_the_first_date():
     assert ct.anchor_input_of(brief) == "day1_date"
     one = {"time_convention": {"anchor_visit": "V2"}, "inputs": [{"id": "surgery_date", "type": "date", "stage": "initial"}]}
     assert ct.anchor_input_of(one) == "surgery_date"
+
+
+def test_anchor_day0_protocol_and_no_guess_when_the_brief_is_silent():
+    """2026-12-10 (owner): Day 0 vs Day 1 comes from the protocol (brief), and an unsettled anchor is never guessed."""
+    from datetime import date
+    import anchor as an
+    day0 = {"time_convention": {"anchor_visit": "V1", "day_zero_exists": True},
+            "inputs": [{"id": "consent_date", "type": "date", "stage": "initial", "note": "informed consent"},
+                       {"id": "surgery_date", "type": "date", "stage": "initial", "note": "Day 0 = surgery"}]}
+    assert an.anchor_input_of(day0) == "surgery_date"                     # its note says Day 0, the protocol's count
+    silent = {"time_convention": {"anchor_visit": "V2", "day_zero_exists": False},
+              "inputs": [{"id": "a_date", "type": "date", "stage": "initial"}, {"id": "b_date", "type": "date", "stage": "initial"}]}
+    assert an.anchor_input_of(silent) is None                             # two candidates, nothing tells: not the first
+    dates, review = an.enrolment_dates(silent, date(2026, 1, 15))
+    assert dates == {"a_date": "2026-01-15", "b_date": "2026-01-15"} and "does not say" in review[0]
+    import code_tests as ct
+    P = ct.ids_from_brief(silent)
+    assert P["anchor_input"] is None and "a_date" in P["anchor_unresolved"]
+    from specmethod import expect
+    assert "NOT SETTLED" in expect.ids_text(P)                            # the test writer reads it in the protocol
+
+
+def test_enrolment_dates_use_the_protocols_gap():
+    """NCT03421431: Day 1 in [screening + 1, screening + 28] -> the test patient's screening is 1 day before Day 1,
+    not the same day; NCT02802228's [screening, screening + 14] allows the same day."""
+    from datetime import date
+    import anchor as an
+    b = {"time_convention": {"anchor_visit": "V2", "day_zero_exists": False},
+         "inputs": [{"id": "screening_date", "type": "date", "stage": "initial", "note": "Screening visit (V1)"},
+                    {"id": "day1_date", "type": "date", "stage": "initial", "note": "Day 1 = first dose"},
+                    {"id": "rescue_date", "type": "date", "stage": "any"}],
+         "relations": [{"frm": "screening_date", "to": "V2", "rule": "day1_date in [screening_date + 1, screening_date + 28]"},
+                       {"frm": "V2", "to": "V3", "rule": "V3 target = day1_date + 2"}]}
+    assert an.enrolment_dates(b, date(2026, 1, 15)) == ({"screening_date": "2026-01-14", "day1_date": "2026-01-15"}, [])
+    b["relations"][0]["rule"] = "day1_date in [screening_date, screening_date + 14]"
+    assert an.enrolment_dates(b, date(2026, 1, 15))[0]["screening_date"] == "2026-01-15"
+    b["relations"][0]["rule"] = "screening up to 4 weeks before"
+    dates, review = an.enrolment_dates(b, date(2026, 1, 15))
+    assert dates["screening_date"] == "2026-01-15" and "no relation" in review[0]

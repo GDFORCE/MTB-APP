@@ -16,8 +16,13 @@ TIMEOUT_S = 120
 
 
 def ids_text(P: dict) -> str:
-    L = [f"Anchor date input: `{P['anchor_input']}` (visit {P['anchor']}, Day {0 if P.get('day_zero') else 1})."
-         + (f" Screening date input: `{P['screen_input']}`." if P.get("screen_input") else "")]
+    day = f"Day {0 if P.get('day_zero') else 1}"
+    if P.get("anchor_input"):
+        first = f"Anchor date input: `{P['anchor_input']}` (visit {P['anchor']}, {day})."
+    else:   # the brief does not settle it: the protocol decides, never a default (2026-12-10)
+        first = (f"Anchor date input: NOT SETTLED by the brief ({P.get('anchor_unresolved') or 'no candidate'}). Read in the "
+                 f"protocol which entered date is {day} (visit {P['anchor']}) and count each expected date `from` that input.")
+    L = [first + (f" Screening date input: `{P['screen_input']}`." if P.get("screen_input") else "")]
     L += [f"visit {v['id']}: {v['name']}" for v in P["visits"]]
     L += [f"input {i['id']} ({i['type']}{', choices ' + str(i['choices']) if i.get('choices') else ''})" for i in P["inputs"]
           if i["id"] not in ("actual_visit_dates", "missed_visits")]
