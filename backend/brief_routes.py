@@ -107,11 +107,13 @@ TEMPLATE_TIMEOUT_S = 2 * 3600
 
 
 def readiness_checks(env=os.environ) -> List[Dict[str, Any]]:
-    key = (env.get("OPENAI_API_KEY") or "").strip()
+    provider = (env.get("BRIEF_LLM_PROVIDER") or "openai").strip().lower()
+    names = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN") if provider == "anthropic" else ("OPENAI_API_KEY",)
+    key = next((n for n in names if (env.get(n) or "").strip()), None)
     llama = (env.get("LLAMA_CLOUD_API_KEY") or "").strip()
     out = [{"id": "ai_key", "ok": bool(key), "blocking": True,
-            "detail": "OPENAI_API_KEY is set" if key
-            else "OPENAI_API_KEY is not set: the brief and template are written by the model."},
+            "detail": f"{key} is set ({provider})" if key
+            else f"{names[0]} is not set (BRIEF_LLM_PROVIDER={provider}): the brief and template are written by the model."},
            {"id": "llamaparse", "ok": bool(llama), "blocking": False,
             "detail": "LLAMA_CLOUD_API_KEY is set: schedule tables keep their layout" if llama else
             "LLAMA_CLOUD_API_KEY is not set: pages are read from the PDF's own text, so schedule tables lose their layout."}]
@@ -130,7 +132,12 @@ KNOWN_FAILURES = (
      "platform.openai.com (Settings > Billing), then upload the same file again."),
     ("invalid_api_key", "bad_key", "The OpenAI API key is not valid. Fix OPENAI_API_KEY in backend/.env and restart the API."),
     ("model_not_found", "bad_model", "The OpenAI model is not available to this account (MODEL_STRONG / MODEL_CHEAP)."),
-    ("RateLimitError", "rate_limited", "OpenAI is limiting requests right now. Wait a few minutes, then upload the same file again."),
+    ("credit balance is too low", "no_credits", "The Anthropic account has no credits left. Add credits at "
+     "platform.claude.com (Settings > Billing), then upload the same file again."),
+    ("authentication_error", "bad_key", "The Anthropic API key is not valid. Fix ANTHROPIC_API_KEY in backend/.env and restart the API."),
+    ("not_found_error", "bad_model", "The Claude model is not available to this account (MODEL_STRONG / MODEL_CHEAP)."),
+    ("overloaded_error", "rate_limited", "Claude is overloaded right now. Wait a few minutes, then upload the same file again."),
+    ("RateLimitError", "rate_limited", "The AI service is limiting requests right now. Wait a few minutes, then upload the same file again."),
     ("Timeout", "timeout", "An AI call took too long. Upload the same file again to continue."),
     ("LLAMA", "parse_failed", "Reading the PDF with LlamaParse failed. Check LLAMA_CLOUD_API_KEY and its credits."),
 )

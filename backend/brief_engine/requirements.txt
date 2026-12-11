@@ -1,6 +1,7 @@
 pydantic>=2
 llama-cloud>=2.8
 openai>=1.40
+anthropic>=0.77.0
 pyyaml
 rapidfuzz
 pypdf          # dev converter only

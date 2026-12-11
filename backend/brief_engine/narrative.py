@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import hashlib
 import json
 import re
@@ -76,6 +77,12 @@ def _needs(brief: Brief, sources: dict[str, dict]) -> None:
 def _rule_problems(fact: dict, lines: list[str]) -> list[str]:
     if not lines:
         return ["no rule was written"]
+    ids = covered_only(lines)
+    if ids is not None:                    # checked against the owners' rules once every batch is written
+        wrong = [i for i in ids if i not in (fact.get(COVERED) or [])]
+        return [f"`covered:` may name only this record's covered_by ids, not {', '.join(wrong)}"] if wrong or not ids else []
+    if any(_COVERED_LINE.match(line) for line in lines):
+        return ["`covered:` must be the record's only line"]
     text = "\n".join(lines)
     return [f"does not name `{t}`" for t in fact.get(MUST, []) if not _named(t, text)]
 
@@ -94,7 +101,99 @@ def rule_sources(brief: Brief) -> dict[str, dict]:
             "pages": sorted({page for side in (conflict.side_a, conflict.side_b) if side for page in side.src.pages}),
         }
     _needs(brief, sources)
+    _covered_by(brief, sources)
     return sources
+
+
+COVERED = "covered_by"   # decisions/events a record mentions: their branches and effects are written by them only
+_COVERED_LINE = re.compile(r"^\s*covered:\s*(.+)$", re.I)
+OWNED_KINDS = ("decisions", "events")
+MISSING = "missing_from_owner_rules"
+_SKIP_KEYS = {"id", "name", "pages", "src", "frm", "to", MUST, COVERED, MISSING}
+_WORD = re.compile(r"[A-Za-z][A-Za-z-]*")
+_KEEP_SHORT = {"no", "not", "nor"}          # a lost "not" flips a rule
+_STOP = set("""a an and are as at be been before being both but by can could did do does each either for from had has
+have if in into is it its may might more most must of on or other same shall should so such than that the their them
+then there these they this those through to under upon was were what when where whether which while who will with
+within would also any all per via up out over after again only one two three""".split()) - {"only", "after", "before",
+                                                                                            "within"}
+
+
+_NEGATION = {"no", "not", "nor", "never", "none", "without", "cannot"}   # one negation written another way is the same
+
+
+def _stem(word: str) -> str:
+    w = word.lower().strip("-")
+    if w in _NEGATION:
+        return "not"
+    for end in ("ing", "ies", "ed", "es", "s", "ly"):
+        if len(w) > len(end) + 3 and w.endswith(end):
+            return w[: -len(end)]
+    return w
+
+
+def _strings(value, key=None):
+    if key in _SKIP_KEYS:
+        return
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from _strings(v, k)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v, key)
+
+
+def _words(text: str) -> set[str]:
+    return {_stem(w) for w in _WORD.findall(text)
+            if (len(w) >= 4 or w.lower() in _KEEP_SHORT) and w.lower() not in _STOP} | (
+        {"not"} if re.search(r"n't\b", text, re.I) else set())
+
+
+def _not_in(record: dict, text: str, only: dict | None = None) -> dict[str, list[str]]:
+    """What a record states that `text` lacks: ids it must name, numbers (days, windows, doses, counts) and words
+    (2026-12-11, owner: nothing may be lost when a record answers `covered:`; a plain-word detail such as "by
+    telephone", "onsite" or "not at T5" counts as much as a number). `only` limits the check to an earlier result."""
+    own = " ".join(_strings(record))
+    have_words = _words(text)
+    named_ids = list(dict.fromkeys([*record.get(MUST, []), *_ID.findall(own)]))
+    gaps = {"ids": [t for t in named_ids if not _named(t, text)],
+            "numbers": sorted(set(_NUMBER.findall(own)) - set(_NUMBER.findall(text)), key=lambda n: float(n)),
+            "words": sorted(_words(own) - have_words)}
+    if only is not None:
+        gaps = {k: [x for x in v if x in (only.get(k) or [])] for k, v in gaps.items()}
+    return {k: v for k, v in gaps.items() if v}
+
+
+_ID = re.compile(r"(?<![A-Za-z0-9_])[A-Z]{1,5}\d+[A-Za-z]?(?:_[A-Z0-9]+)*(?![A-Za-z0-9_])")    # T5, E25, CYC_D8_15-style ids
+_NUMBER = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+
+
+def _covered_by(brief: Brief, sources: dict[str, dict]) -> None:
+    """Duplicate rules (2026-12-11, owner): CG03's 930 rules restated one fact up to 6 times (decision D3's
+    'failed' branch was written again by a relation, an event, two activities and a visit), because every record's
+    batch wrote every rule it touched. A decision's branches and an event's effects now belong to that decision or
+    event record; every other record mentioning it gets `covered_by` and writes only what it adds itself."""
+    owners = {r.id for kind in OWNED_KINDS for r in getattr(brief, kind)}
+    for ref, record in sources.items():
+        if ref.split("/")[0] in OWNED_KINDS:
+            continue
+        text = _json({k: v for k, v in record.items() if k not in (MUST, COVERED)})
+        named = [i for i in sorted(owners) if _named(i, text)]
+        if named:
+            record[COVERED] = named
+
+
+def owner_refs(brief: Brief) -> dict[str, str]:
+    return {r.id: f"{kind}/{n}" for kind in OWNED_KINDS for n, r in enumerate(getattr(brief, kind), 1)}
+
+
+def covered_only(lines: list[str]) -> list[str] | None:
+    """The ids of a record answered `covered: D3, E25` (nothing of its own to add), else None."""
+    if len(lines) == 1 and (m := _COVERED_LINE.match(lines[0])):
+        return [t for t in re.split(r"[,\s]+", m.group(1)) if t]
+    return None
 
 
 def batches(sources: dict[str, dict], max_items: int = 12, max_chars: int = 7_000):
@@ -113,6 +212,9 @@ def batches(sources: dict[str, dict], max_items: int = 12, max_chars: int = 7_00
 
 
 ATTEMPTS = 3
+# Batches of one narrative step written at once (2026-12-11: was 3; CG03's 25 rule batches took ~11 min of wall
+# time at 3). The client's own MAX_PARALLEL still caps all calls together; retries cover rate limits.
+PARALLEL = max(1, int(os.getenv("BRIEF_NARRATIVE_PARALLEL", "8")))
 
 
 async def _write_batch(llm, folder: Path, stage: str, common: str, task: str, sources: dict[str, dict],
@@ -156,7 +258,7 @@ async def _write_batch(llm, folder: Path, stage: str, common: str, task: str, so
 
 async def _write_batches(llm, folder: Path, stage: str, common: str, task: str, sources: dict[str, dict],
                          problems_of) -> dict[str, list[str]]:
-    parallel = asyncio.Semaphore(3)
+    parallel = asyncio.Semaphore(PARALLEL)
 
     async def write(batch):
         async with parallel:
@@ -205,13 +307,26 @@ Reviewer resolutions are authoritative. Account for cross-period effects and sta
 Use the record's actual IDs and source pages. Leave unspecified behavior pending.
 Write what the programmer needs to compute dates and choose branches: no background, no block ids, no activity lists
 unless an activity changes a date or a branch. Logic that applies differently per schedule, arm, substudy or path gets
-one rule per case, naming it. Every `more` item of a record is logic: write it as rules in full, never shortened."""
+one rule per case, naming it. Every `more` item of a record is logic: write it as rules in full, never shortened.
+WRITE EACH RULE ONCE. A decision's branches and an event's effects are written by that decision or event record only.
+A record with a `covered_by` list mentions those decisions/events: do not restate their branches, thresholds or effects.
+Write only what this record itself adds (its own day, window, anchor, look-back, activity condition, precedence or
+exception), naming the decision/event id in the condition, e.g. `[T3] WHEN D4 is ready -> T3 is site-dated, no offset`.
+If the record adds nothing beyond its covered_by records, return exactly one line `covered: <ids>` (e.g.
+`covered: D3, E25`); it is then checked that those records' rules name everything in this record's must_name."""
+
+RULE_TASK_UNCOVERED = (RULE_TASK.split("WRITE EACH RULE ONCE.")[0] + """Some of these records answered `covered:` but the
+decision/event rules do not hold everything the record states: its `missing_from_owner_rules` lists the ids, numbers
+and words they lack. Write this record's own rules now (no `covered:` line) stating each of those in full, with its
+condition and effect; still do not restate branches or effects the covered_by records already give.""")
 
 PATH_TASK = """Describe the patient paths for the assigned scenarios only. Return one item for each assigned ref.
 Give each distinct path as one concise line with its trigger, ordered visit IDs, dates or timing rules, end condition,
 and relevant S-rule IDs. Omit P-numbers. Keep the routine path in its routine scenario. For a linked branch, describe it
 under the event, decision, or arm that initiates it. Return an empty lines list if the branch leaves the path unchanged.
-Describe waiting or unresolved behavior from the reviewed brief without inventing timing or combinations of events."""
+Describe waiting or unresolved behavior from the reviewed brief without inventing timing or combinations of events.
+Only paths the protocol allows: never a path for a case it rules out (e.g. cycles not starting after T5 when it says
+they start there)."""
 
 
 WHERE_TASK = """For every assigned record write where and when it applies on EACH schedule, arm or path, in full:
@@ -269,7 +384,27 @@ async def write_narrative(run: Path, llm, brief: Brief) -> str:
     sources = rule_sources(brief)
     by_source = await _write_batches(llm, folder, "narrative_rules", common, RULE_TASK, sources,
                                      lambda ref, fact, lines: _rule_problems(fact, lines))
-    ruled = list(dict.fromkeys(line for lines in by_source.values() for line in lines))
+    owner = owner_refs(brief)
+    redo = {}
+    for ref, lines in by_source.items():
+        ids = covered_only(lines)
+        if ids is None:
+            continue
+        text = "\n".join(line for i in ids for line in by_source.get(owner.get(i, ""), []))
+        gaps = _not_in(sources[ref], text)
+        if gaps:
+            redo[ref] = {**sources[ref], MISSING: gaps}
+    if redo:
+        def own_rules(ref, fact, lines):
+            if covered_only(lines) is not None:
+                return ["write this record's own rules, not `covered:`"]
+            still = _not_in({k: v for k, v in fact.items() if k != MISSING}, "\n".join(lines),
+                            only=fact.get(MISSING))
+            return _rule_problems(fact, lines) + [f"does not state: {', '.join(still[k])}" for k in still]
+        by_source.update(await _write_batches(llm, folder, "narrative_rules", common, RULE_TASK_UNCOVERED, redo,
+                                              own_rules))
+    ruled = list(dict.fromkeys(line for lines in by_source.values() for line in lines
+                               if not _COVERED_LINE.match(line)))
     rules = [f"S{n} {line}" for n, line in enumerate(ruled, 1)]
 
     def path_problems(ref, fact, lines):
@@ -282,14 +417,17 @@ async def write_narrative(run: Path, llm, brief: Brief) -> str:
     routine = {f"routine/{index}": _source(s) for index, s in enumerate(brief.schedules, 1)} or {"routine/main": {}}
     scenarios = {**routine, **{ref: {k: v for k, v in record.items() if k != MUST} for ref, record in sources.items()
                                if ref.startswith(("decisions/", "events/", "arms/"))}}
-    by_scenario = await _write_batches(llm, folder, "narrative_paths",
-                                       common + "\n\nNUMBERED RULES:\n" + "\n".join(rules),
-                                       PATH_TASK, scenarios, path_problems)
-    paths = list(dict.fromkeys(line for lines in by_scenario.values() for line in lines))
     where, multi = where_sources(brief)
-    by_record = await _write_batches(llm, folder, "narrative_where",
-                                     common + "\n\nNUMBERED RULES:\n" + "\n".join(rules),
-                                     WHERE_TASK, where, _where_problems(multi)) if where else {}
+    numbered = common + "\n\nNUMBERED RULES:\n" + "\n".join(rules)
+
+    async def no_where():
+        return {}
+    # paths and where both read only the numbered rules, never each other: written together (2026-12-11)
+    by_scenario, by_record = await asyncio.gather(
+        _write_batches(llm, folder, "narrative_paths", numbered, PATH_TASK, scenarios, path_problems),
+        _write_batches(llm, folder, "narrative_where", numbered, WHERE_TASK, where, _where_problems(multi))
+        if where else no_where())
+    paths = list(dict.fromkeys(line for lines in by_scenario.values() for line in lines))
     where_md: list[str] = []
     for title, kind in (("Inputs", "input"), ("Visits", "visit"), ("Events", "event")):
         rows = [(ref.split("/", 2)[2], lines) for ref, lines in by_record.items() if ref.startswith(f"where/{kind}/")]

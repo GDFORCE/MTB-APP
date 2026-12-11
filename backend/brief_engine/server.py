@@ -1,7 +1,7 @@
 """Small local web app: upload a protocol PDF -> parse -> extract -> answer questions -> brief.
 
     pip install -r requirements.txt
-    export LLAMA_CLOUD_API_KEY=llx-...  OPENAI_API_KEY=sk-...   # models default to gpt-6.2-sol / gpt-6.1-terra
+    export LLAMA_CLOUD_API_KEY=llx-...  BRIEF_LLM_PROVIDER=anthropic ANTHROPIC_API_KEY=sk-ant-...   # Claude: claude-opus-5-5 / claude-sonnet-5-5 (or OPENAI_API_KEY with provider openai)
     uvicorn server:app --port 8000          # then open http://localhost:8000
 
 Endpoints (all under /api):

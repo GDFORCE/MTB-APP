@@ -8,8 +8,8 @@ import re
 from llm import CHEAP, STRONG, prompt
 from render import block_index, chunks, full_doc, tables as doc_tables
 from apply_decisions import apply_all
-from schema import (Brief, BriefA, BriefB1, BriefB2, Edits, RuleRecord, Skeleton, SweepOut,
-                    TableResult)
+from schema import (Brief, BriefA, BriefADetails, BriefAVisitPlan, BriefB1, BriefB2, Edits,
+                    RuleRecord, Skeleton, SweepOut, TableResult)
 
 SYSTEM = prompt("system")
 
@@ -80,11 +80,31 @@ async def sweep(llm, doc, sk: Skeleton, size: int = 4, overlap: int = 1) -> list
 
 
 # ------------------------------------------------------------------ 4. merge
+async def _merge_structure(llm, base: str) -> BriefA:
+    instructions = prompt("merge_a")
+    if getattr(llm, "provider", None) != "anthropic":
+        return await llm.call(stage="merge_a", model=STRONG, system=SYSTEM,
+                              prefix=instructions, payload=base, out=BriefA)
+
+    # Claude limits strict schemas to 16 union fields. These two responses share the source material.
+    prefix = instructions + "\n\n" + base
+    plan = await llm.call(
+        stage="merge_a_visits", model=STRONG, system=SYSTEM, prefix=prefix, out=BriefAVisitPlan,
+        payload=("For this call, return only protocol, time_convention, schedules, and visits. "
+                 "Reuse the skeleton's visit, schedule, and period IDs where applicable."))
+    details = await llm.call(
+        stage="merge_a_details", model=STRONG, system=SYSTEM, prefix=prefix, out=BriefADetails,
+        payload=("For this call, return only periods, arms, dosing, and activities. "
+                 "Use the finalized visit and schedule IDs below for all references. "
+                 "Keep the period IDs used by the visits and the skeleton.\n\n"
+                 "FINAL VISIT PLAN:\n" + plan.model_dump_json()))
+    return BriefA(**plan.model_dump(), **details.model_dump())
+
+
 async def merge(llm, sk: Skeleton, tabs: list[TableResult], rules: list[RuleRecord]) -> Brief:
     base = ("SKELETON:\n" + sk.model_dump_json() + "\n\nTABLE RESULTS:\n" + _dump(tabs)
             + "\n\nRULES:\n" + _dump(rules))
-    a: BriefA = await llm.call(stage="merge_a", model=STRONG, system=SYSTEM,
-                               prefix=prompt("merge_a"), payload=base, out=BriefA)
+    a = await _merge_structure(llm, base)
     used_a = sorted(used_rule_ids(a))
     # B1 and B2 start with the same block (part A + inputs) -> B2 reuses B1's prompt cache.
     # The task instructions come after it, in the payload.

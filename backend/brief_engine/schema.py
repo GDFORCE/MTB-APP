@@ -305,6 +305,20 @@ class BriefA(BaseModel):       # merge call 1: structure
     activities: list[Activity]
 
 
+class BriefAVisitPlan(BaseModel):
+    protocol: ProtocolInfo
+    time_convention: TimeConvention
+    schedules: list[Schedule]
+    visits: list[Visit]
+
+
+class BriefADetails(BaseModel):
+    periods: list[Period]
+    arms: list[Arm]
+    dosing: Dosing
+    activities: list[Activity]
+
+
 class Dropped(BaseModel):
     """A skeleton event/decision id deliberately left out of the brief (e.g. reporting-only)."""
     id: str
