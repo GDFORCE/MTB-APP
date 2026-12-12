@@ -164,8 +164,8 @@ def recheck(run: Path) -> dict:
     if docs:                                  # the saved test patients run again too (no model call)
         tests = code_tests.evaluate(run, template_dir / "schedule.py", docs)
         metadata["check"]["report"] += code_tests.report_lines(tests, docs)
-        metadata["tests"] = {k: tests[k] for k in ("fails", "second_fails", "disputes", "tests", "second_tests")}
-        if tests["fails"] or tests["second_fails"]:
+        metadata["tests"] = {k: tests[k] for k in ("fails", "second_fails", "disputes", "tests", "second_tests", "coverage_missing")}
+        if tests["fails"] or tests["second_fails"] or tests["coverage_missing"]:
             metadata["check"]["passed"] = False
     if result.get("simulation"):
         write_atomic(template_dir / "simulation.json", json.dumps(result["simulation"], ensure_ascii=False))

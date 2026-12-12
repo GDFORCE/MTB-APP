@@ -55,7 +55,7 @@ def test_the_writer_is_tested_against_the_protocol_and_fixes_what_fails(tmp_path
             if stage == "spec_second":
                 return out(reply_json=(FIX / "second_reply.json").read_text(encoding="utf-8"))
             payloads.append(payload)
-            return out(code=codes[len(payloads) - 1], notes="ok")
+            return out(code=codes[len(payloads) - 1], notes="ok", **({"edits": []} if "edits" in out.model_fields else {}))
 
     meta = asyncio.run(tw.write_template(run, Fake()))
     assert "LOCKED TESTS" in payloads[0] and "T7" in payloads[0]           # the writer sees the locked tests

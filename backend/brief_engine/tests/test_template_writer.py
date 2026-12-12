@@ -39,7 +39,7 @@ class FakeLLM:
 
     async def call(self, *, payload, out, **_):
         self.payloads.append(payload)
-        return out(code=self.codes.pop(0), notes=f"attempt {len(self.payloads)}")
+        return out(code=self.codes.pop(0), notes=f"attempt {len(self.payloads)}", **({"edits": []} if "edits" in out.model_fields else {}))
 
 
 def _run(tmp_path, monkeypatch, codes, rounds="2"):
@@ -190,3 +190,66 @@ def test_whole_paths_catch_a_hold_that_skips_later_visits_and_questions_left_for
     ok, lines, sim = tr.simulate(tr.load(good), PATH_BRIEF)
     assert ok, sim["problems"]
     assert not [r for r in sim["review"] if r.startswith("path ")], sim["review"]
+
+
+# ---- fix rounds return edits (2026-12-11): only the failing part changes, everything else stays as it was
+
+class EditLLM:
+    """Round 1 returns a whole file; later rounds return the given TemplateFix-shaped answers."""
+
+    def __init__(self, first, fixes):
+        self.first, self.fixes, self.payloads = first, list(fixes), []
+
+    async def call(self, *, payload, out, **_):
+        self.payloads.append(payload)
+        if out is tw.TemplateOut:
+            return out(code=self.first, notes="first")
+        edits, code = self.fixes.pop(0)
+        return out(edits=[tw.CodeEdit(old=o, new=n, why="fix") for o, n in edits], code=code, notes="fix")
+
+
+PARTIAL_LINE = 'COND = {"V1": [{"rule": "S1", "state": "always"}]}  # S2\n'
+FULL_TAIL = FULL[len(BASE):]
+
+
+def _run_edits(tmp_path, monkeypatch, llm, rounds="3"):
+    monkeypatch.setenv("BRIEF_TEMPLATE_FIX_ROUNDS", rounds)
+    monkeypatch.setattr(tw, "prompt", lambda name: "PROMPT")
+    h = tmp_path / "handoff"
+    h.mkdir()
+    (h / "brief.md").write_text(MD, encoding="utf-8")
+    (h / "brief.json").write_text(json.dumps(BRIEF), encoding="utf-8")
+    return asyncio.run(tw.write_template(tmp_path, llm))
+
+
+def test_a_fix_round_returns_only_edits_and_the_rest_is_kept(tmp_path, monkeypatch):
+    llm = EditLLM(PARTIAL, [([(PARTIAL_LINE, FULL_TAIL)], "")])
+    meta = _run_edits(tmp_path, monkeypatch, llm)
+    assert meta["check"]["passed"] is True and meta["round"] == 2
+    assert (tmp_path / "template" / "schedule.py").read_text(encoding="utf-8").strip() == FULL.strip()
+    fix = llm.payloads[1]
+    assert "`edits`" in fix and "EARLIER ROUNDS" in fix and "round 1 (the whole file)" in fix and PARTIAL.strip() in fix
+
+
+def test_edits_that_do_not_match_are_not_applied_and_asked_again(tmp_path, monkeypatch):
+    llm = EditLLM(PARTIAL, [([("NOT IN THE CODE", "x")], ""), ([(PARTIAL_LINE, FULL_TAIL)], "")])
+    meta = _run_edits(tmp_path, monkeypatch, llm)
+    assert meta["check"]["passed"] is True and meta["round"] == 3
+    assert meta["rounds"][1]["applied"] is False
+    assert "were NOT applied" in llm.payloads[2] and PARTIAL.strip() in llm.payloads[2]
+
+
+def test_a_round_that_makes_it_worse_is_not_built_on(tmp_path, monkeypatch):
+    worse = BASE.replace('"rules": ["S1"]', '"rules": []') + "COND = {}\n"   # S1 neither acts nor shows: worse
+    llm = EditLLM(PARTIAL, [([], worse), ([(PARTIAL_LINE, FULL_TAIL)], "")])
+    meta = _run_edits(tmp_path, monkeypatch, llm)
+    assert "made things worse" in llm.payloads[2] and PARTIAL.strip() in llm.payloads[2]
+    assert worse.strip() not in llm.payloads[2]
+    assert meta["check"]["passed"] is True
+
+
+def test_apply_edits_all_or_nothing():
+    e = lambda o, n: tw.CodeEdit(old=o, new=n, why="")  # noqa: E731
+    assert tw.apply_edits("a b c", [e("b", "B"), e("c", "C")]) == ("a B C", [])
+    code, problems = tw.apply_edits("a b b", [e("a", "A"), e("b", "B")])
+    assert code == "a b b" and "found 2 times" in problems[0]

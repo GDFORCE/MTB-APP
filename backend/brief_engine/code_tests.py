@@ -1,21 +1,11 @@
-"""Coding test for the template writer (2026-12-10, owner): expected results from the protocol before any code.
-
-Before schedule.py is written, two requests that see the protocol (and only the ids and paths of the brief) write test
-patients with what the protocol says must happen to each visit, each with a word-for-word quote checked on its page:
-- the LOCKED tests (template/expectations.json) are given to the writer;
-- the SECOND READING (template/second_reading.json) is written separately and kept from the writer's first attempt.
-Expected dates are arithmetic ({from, days|months}) worked out by code, never by the model. Every attempt is run on
-both sets; failures go back to the writer with the app's check. The writer may dispute a test only in schedule.py's
-`TEST_DISPUTES = [{"test", "visit", "quote", "page", "reason"}]`; a dispute whose quote is on its page does not count
-as a failure but is listed to review. BRIEF_CODE_TESTS=0 turns this off.
-"""
+"""Run the locked protocol-specific tests and independent second reading on each template."""
 from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 
+import protocol_suite
 from anchor import anchor_input_of, unresolved_text  # noqa: F401  (anchor_input_of kept importable here)
 from specmethod import expect
 from specmethod.reader import pages, quote_problem
@@ -38,34 +28,32 @@ def ids_from_brief(brief: dict) -> dict:
             "events": [{"id": e["id"], "name": e.get("name"), "inputs": e.get("inputs")} for e in brief.get("events") or []]}
 
 
-def paths_text(brief_md: str) -> str:
-    """The brief's P-paths (one line each) so the tests cover every path."""
-    lines = [ln.strip() for ln in brief_md.splitlines() if re.match(r"^\s*[-*]?\s*\**P\d+\b", ln)]
-    return "\n".join(lines) or "(the brief lists no paths)"
-
-
 async def prepare(run: Path, llm) -> dict:
+    from template_writer import writer_brief_md
+
     handoff = run / "handoff"
     brief = json.loads((handoff / "brief.json").read_text(encoding="utf-8"))
     P = ids_from_brief(brief)
-    read = paths_text((handoff / "brief.md").read_text(encoding="utf-8"))
-    primary = await expect.write(run, llm, P, read_text=read)
-    second = await expect.write(run, llm, P, second=True)
-    return {"primary": primary, "second": second}
+    brief_md = writer_brief_md((handoff / "brief.md").read_text(encoding="utf-8"))
+    primary = await protocol_suite.write(run, llm, brief, brief_md, P)
+    second = await expect.write(run, llm, P, second=True, source=primary["source"])
+    return {"primary": primary, "second": second, "brief": brief}
 
 
 def tests_text(tests: list[dict]) -> str:
-    return json.dumps([{k: t[k] for k in ("id", "story", "record", "today", "expect", "quote", "page") if k in t}
-                       for t in tests], ensure_ascii=False)
+    return json.dumps([{k: t[k] for k in ("id", "story", "covers", "record", "today", "expect", "quote", "page") if k in t}
+                       for t in tests], ensure_ascii=False, separators=(",", ":"))
 
 
 def first_payload(docs: dict) -> str:
     return ("\n\n# LOCKED TESTS (written from the protocol before any code; your schedule.py must pass them)\n"
             "Each test is a patient record, the date `today`, and what the protocol says must happen to each visit "
-            "(`date` is arithmetic from a record date: {from, days} or {from, months} in calendar months). A separate set "
-            "of tests you do not see also runs. If a test contradicts the protocol, do not bend the code: add it to "
+            "(`date` is arithmetic from a record date: {from, days} or {from, months} in calendar months). "
+            "Each expected dated administration needs a visible calendar row with its activity. "
+            "Check occurrence numbers, windows, conditions and questions wherever asserted. A separate set "
+            "of tests you do not see also runs. If a test contradicts the protocol, add it to "
             "`TEST_DISPUTES = [{\"test\", \"visit\", \"quote\", \"page\", \"reason\"}]` (quote word for word, 4+ words) "
-            "and a person decides. Define `TEST_DISPUTES = []` when you have none.\n"
+            "for review. A dispute does not change the locked protocol tests. Define `TEST_DISPUTES = []` when you have none.\n"
             + tests_text(docs["primary"]["tests"]))
 
 
@@ -89,9 +77,27 @@ def evaluate(run: Path, code_path: Path, docs: dict) -> dict:
     def open_(fails):
         return [f for f in fails if (f["test"], f["visit"]) not in accepted and f["test"] not in accepted_tests]
 
-    f1, f2 = expect.compare(primary, res1), expect.compare(second, res2)
-    return {"fails": open_(f1), "second_fails": open_(f2), "disputed": [f for f in f1 + f2 if f not in open_(f1 + f2)],
-            "disputes": disputes, "tests": len(primary), "second_tests": len(second)}
+    brief = docs.get("brief") or {}
+    activities: dict[str, list[str]] = {}
+    for a in brief.get("activities") or []:
+        label = a["activity"].replace("_", " ") + (f" ({a['variant'].replace('_', ' ')})" if a.get("variant") else "")
+        for vid in a.get("visits") or []:
+            activities.setdefault(vid, []).append(label)
+    event_ids = {e["id"] for e in brief.get("events") or []}
+    inputs = {}
+    for i in brief.get("inputs") or []:
+        triggers = set(i.get("triggers") or [])
+        inputs[i["id"]] = None if triggers and triggers <= event_ids else i.get("stage")
+    f1 = expect.compare(primary, res1, activities=activities, inputs=inputs)
+    f2 = expect.compare(second, res2, activities=activities, inputs=inputs)
+    locked = "format" in docs["primary"]
+    missing = list(docs["primary"].get("missing") or [])
+    if locked and not second and "the independent reading of this protocol revision" not in missing:
+        missing.append("the independent reading has no usable tests")
+    return {"fails": f1 if locked else open_(f1), "second_fails": f2 if locked else open_(f2),
+            "disputed": [f for f in f1 + f2 if f not in open_(f1 + f2)],
+            "disputes": disputes, "tests": len(primary), "second_tests": len(second),
+            "coverage_missing": missing}
 
 
 def score(t: dict) -> int:
@@ -114,20 +120,45 @@ def failure_text(t: dict) -> str:
 
 
 def report_lines(t: dict, docs: dict) -> list[str]:
-    n1 = t["tests"] - len({f["test"] for f in t["fails"]})
-    n2 = t["second_tests"] - len({f["test"] for f in t["second_fails"]})
+    def passed(total, fails):
+        ids = {f["test"] for f in fails}
+        return 0 if "*" in ids else max(0, total - len(ids))
+
+    n1 = passed(t["tests"], t["fails"])
+    n2 = passed(t["second_tests"], t["second_fails"])
     L = [f"Tests  {n1}/{t['tests']} locked tests pass"
          + (f"; {len(docs['primary'].get('set_aside') or [])} set aside (unusable)" if docs["primary"].get("set_aside") else ""),
          *[f"  FAIL {f['test']} {f['visit']}: expected {f['expected']}, got {f['got']} (p{f.get('page')})" for f in t["fails"]],
          f"Tests  {n2}/{t['second_tests']} separate tests (second reading) pass",
          *[f"  FAIL {f['test']} {f['visit']}: expected {f['expected']}, got {f['got']} (p{f.get('page')})" for f in t["second_fails"]]]
+    if "format" in docs["primary"]:
+        total = len(docs["primary"]["requirements"])
+        gaps = t["coverage_missing"]
+        exact_missing = sum(case in docs["primary"]["requirements"] for case in gaps)
+        L += [f"Coverage {total - exact_missing}/{total} brief cases have protocol tests",
+              *(f"  FAIL no source-backed test for {case}" for case in gaps)]
     L += [f"  REVIEW dispute {d.get('test')} {d.get('visit') or ''}: {d.get('reason')} (p{d.get('page')})" for d in t["disputes"] if "refused" not in d]
     return L
 
 
 def load_docs(run: Path) -> dict | None:
-    a, b = run / "template" / "expectations.json", run / "template" / "second_reading.json"
+    directory = run / "template"
+    a, b = directory / protocol_suite.FILENAME, directory / "second_reading.json"
+    if not a.exists():
+        a = directory / "expectations.json"       # saved templates with the original locked tests
     if not a.exists():
         return None
-    return {"primary": json.loads(a.read_text(encoding="utf-8")),
-            "second": json.loads(b.read_text(encoding="utf-8")) if b.exists() else {"tests": [], "set_aside": []}}
+    primary = json.loads(a.read_text(encoding="utf-8"))
+    second = json.loads(b.read_text(encoding="utf-8")) if b.exists() else {"tests": [], "set_aside": []}
+    brief_file = run / "handoff" / "brief.json"
+    brief = json.loads(brief_file.read_text(encoding="utf-8")) if brief_file.exists() else {}
+    if "format" in primary:
+        from template_writer import writer_brief_md
+
+        brief_md = writer_brief_md((brief_file.parent / "brief.md").read_text(encoding="utf-8"))
+        if primary["source"] != protocol_suite.snapshot(brief, brief_md, pages(run)):
+            primary = {**primary, "missing": ["the locked tests belong to a different brief or protocol revision"]}
+        if second.get("source") != primary["source"]:
+            primary["missing"] = [*primary.get("missing", []), "the independent reading of this protocol revision"]
+            second = {"tests": [], "set_aside": []}
+    return {"primary": primary, "second": second, "brief": brief}

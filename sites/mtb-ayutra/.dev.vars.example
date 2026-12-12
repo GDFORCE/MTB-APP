@@ -1,0 +1,9 @@
+# Copy this file to `.dev.vars` to test the contact form locally with `npx wrangler pages dev dist`.
+# For the live site, set the same names in Cloudflare Pages > Settings > Variables and Secrets.
+# Never commit .dev.vars — it holds your Brevo key.
+
+BREVO_API_KEY=xkeysib-your-key-here
+SENDER_EMAIL=no-reply@mytrialboard.com
+SENDER_NAME=MTB by Ayutra
+TEAM_EMAIL=connect@mytrialboard.com
+# ALLOWED_ORIGIN=https://mytrialboard.com

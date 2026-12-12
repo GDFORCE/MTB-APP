@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0b1322">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="MTB (My Trial Board), a product by Ayutra, connects sponsors, CROs, SMOs, hospitals, investigators, research teams, ethics committees and patients, with AI-assisted protocol review, site readiness and patient visit scheduling.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="MTB, a product by Ayutra: the connected clinical research platform">
+  <meta property="og:description" content="One intelligent platform for clinical research teams, healthcare institutions, sponsors and patients.">
+  <title>MTB, a product by Ayutra: the connected clinical research platform</title>
+  <link rel="icon" href="./assets/ayutra-logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./assets/fonts.css">
+  <link rel="stylesheet" href="./styles.css">
+  <script>document.documentElement.classList.add('js');</script>
+  <script src="./main.js" defer></script>
+</head>
+<body id="home">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-network" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="m7 7 3 3m4 4 3 3m0-10-3 3m-4 4-3 3"/></symbol>
+    <symbol id="i-building" viewBox="0 0 24 24"><path d="M4 21V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v16M2 21h20M10 21v-4h4v4m-2-15v6M9 9h6"/></symbol>
+    <symbol id="i-trial" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V4h8v3M3 13h18m-10 0v2h2v-2"/></symbol>
+    <symbol id="i-team" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M2 21v-3a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v3m1-17a3 3 0 0 1 0 6m5 11v-3a4 4 0 0 0-3-4"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/></symbol>
+    <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 21 3.7 12.6a5.5 5.5 0 0 1 7.8-7.8l.5.5.5-.5a5.5 5.5 0 0 1 7.8 7.8Z"/><path d="M3 12h5l2-4 3 7 2-3h6"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M8 13h8m-8 4h8"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h2m4 0h2"/></symbol>
+    <symbol id="i-checklist" viewBox="0 0 24 24"><path d="M8 5H5v16h14V5h-3"/><rect x="8" y="2" width="8" height="5" rx="1"/><path d="m8 14 2 2 5-5"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M10 2l2.2 6L18 10l-5.8 2L10 18l-2.2-6L2 10l5.8-2L10 2Zm8 12 1.3 3.7L23 19l-3.7 1.3L18 24l-1.3-3.7L13 19l3.7-1.3Z"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 6-3 8-3 8h18s-3-2-3-8m-8 12a2 2 0 0 0 4 0"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 4h16v13H9l-5 4V4Zm4 5h8m-8 4h5"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 3v17h17M9 16v-4m5 4V8m5 8V5"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3 2 21h20L12 3Zm0 7v4m0 3v.1"/></symbol>
+    <symbol id="i-megaphone" viewBox="0 0 24 24"><path d="M3 9h5l11-5v16L8 15H3Zm5 6 2 6h3l-2-5m10-6h2m-2 4h2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-grad" viewBox="0 0 24 24"><path d="M2 9l10-5 10 5-10 5L2 9Zm4 2v5c3 2.5 9 2.5 12 0v-5M22 9v6"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M14 4l6 6L9 21H3v-6L14 4Zm-3 3 6 6"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5 21V4m0 0h11l-2 4 2 4H5"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1v-9Z"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  </svg>
+
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="header">
+    <div class="wrap header-inner">
+      <a class="brand" href="#home" aria-label="MTB, a product by Ayutra, home">
+        <img src="./assets/ayutra-logo.svg" width="36" height="36" alt="">
+        <span class="brand-text"><b>MTB</b><small>A product by Ayutra</small></span>
+      </a>
+      <button class="menu-toggle" type="button" aria-controls="navigation" aria-expanded="false" hidden>Menu</button>
+      <nav class="navigation" id="navigation" aria-label="Main navigation">
+        <a href="#ecosystem">Who we serve</a>
+        <a href="#platform">Features</a>
+        <a href="#intelligence">AI</a>
+        <a href="#journey">Lifecycle</a>
+        <a href="#scheduling">Scheduling</a>
+        <a href="#about">About</a>
+        <a class="mobile-only" href="#contact" data-contact="demo">Request a demo</a>
+      </nav>
+      <div class="header-actions">
+        <a class="button small" href="#contact" data-contact="demo">Request a demo</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+
+    <!-- ================= HERO ================= -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="pill"><span class="live-dot" aria-hidden="true"></span>MTB · My Trial Board <span class="pill-sep">|</span> A product by Ayutra</p>
+          <h1 id="hero-title" class="hero-title">
+            <span class="line"><span>The future of</span></span>
+            <span class="line"><span>clinical research</span></span>
+            <span class="line"><span>is <em>connected.</em></span></span>
+          </h1>
+          <p class="lead">One intelligent platform that connects every clinical research stakeholder, simplifies study operations, and brings AI-powered automation to the whole study lifecycle.</p>
+          <div class="actions">
+            <a class="button" href="#contact" data-contact="demo">Request a demo <svg class="i"><use href="#i-arrow"/></svg></a>
+            <a class="button glass" href="#platform">Explore the platform</a>
+          </div>
+          <dl class="hero-stats">
+            <div><dt>Stakeholders connected</dt><dd data-count="8">8</dd></div>
+            <div><dt>Features live today</dt><dd data-count="11">11</dd></div>
+            <div><dt>Features in development</dt><dd data-count="12">12</dd></div>
+            <div><dt>Study stages covered</dt><dd data-count="11">11</dd></div>
+          </dl>
+        </div>
+
+        <figure class="app" aria-label="Illustrative preview of the MTB study workspace">
+          <div class="app-bar">
+            <span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="app-url">MTB · Study workspace</span>
+            <span class="app-tag">Illustrative preview</span>
+          </div>
+          <div class="app-body">
+            <nav class="app-side" aria-hidden="true">
+              <img src="./assets/ayutra-logo.svg" width="26" height="26" alt="">
+              <span class="on"><svg class="i"><use href="#i-home"/></svg>Overview</span>
+              <span><svg class="i"><use href="#i-trial"/></svg>Trials</span>
+              <span><svg class="i"><use href="#i-building"/></svg>Sites</span>
+              <span><svg class="i"><use href="#i-team"/></svg>Patients</span>
+              <span><svg class="i"><use href="#i-calendar"/></svg>Calendar</span>
+              <span><svg class="i"><use href="#i-file"/></svg>Documents</span>
+              <span><svg class="i"><use href="#i-chat"/></svg>Messages</span>
+            </nav>
+            <div class="app-main">
+              <div class="app-head">
+                <div><small>Study workspace</small><strong>Clinical trial operations</strong></div>
+                <span class="status-chip"><span class="live-dot" aria-hidden="true"></span>Active</span>
+              </div>
+              <div class="tiles">
+                <div class="tile"><small>Sites</small><b data-count="6">6</b><span>Coordinating access</span></div>
+                <div class="tile"><small>Enrolled</small><b><span data-count="48">48</span><i>/60</i></b><span class="bar"><span style="--p:.8"></span></span></div>
+                <div class="tile"><small>Visits this week</small><b data-count="23">23</b><span>3 due today</span></div>
+              </div>
+              <div class="app-panels">
+                <div class="visits">
+                  <p class="panel-title">Upcoming visits</p>
+                  <ul>
+                    <li><b>P-014</b><span>Day 8</span><em class="due">Due</em></li>
+                    <li><b>P-022</b><span>Day 15</span><em>Scheduled</em></li>
+                    <li><b>P-031</b><span>Screening</span><em>Confirmed</em></li>
+                    <li><b>P-009</b><span>Day 28</span><em>Scheduled</em></li>
+                  </ul>
+                </div>
+                <div class="checks">
+                  <p class="panel-title">Study progress</p>
+                  <ul>
+                    <li class="done"><svg class="i"><use href="#i-check"/></svg>Protocol review</li>
+                    <li class="done"><svg class="i"><use href="#i-check"/></svg>Site assignments</li>
+                    <li class="now"><svg class="i"><use href="#i-calendar"/></svg>Enrollment visits</li>
+                    <li><svg class="i"><use href="#i-chart"/></svg>Monitoring</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="toast" aria-hidden="true"><svg class="i"><use href="#i-bell"/></svg><span data-toast>Visit window opens tomorrow · P-014</span></div>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ================= MARQUEE ================= -->
+    <div class="marquee" aria-hidden="true">
+      <div class="marquee-track">
+        <span>Sponsors</span><span>CROs</span><span>SMOs</span><span>Hospitals</span><span>Principal investigators</span><span>Research teams</span><span>Ethics committees</span><span>Patients</span><span>Protocol intelligence</span><span>Visit scheduling</span><span>Audit trails</span><span>Research analytics</span>
+        <span>Sponsors</span><span>CROs</span><span>SMOs</span><span>Hospitals</span><span>Principal investigators</span><span>Research teams</span><span>Ethics committees</span><span>Patients</span><span>Protocol intelligence</span><span>Visit scheduling</span><span>Audit trails</span><span>Research analytics</span>
+      </div>
+    </div>
+
+    <!-- ================= ECOSYSTEM ================= -->
+    <section class="section" id="ecosystem" aria-labelledby="ecosystem-title">
+      <div class="wrap eco" data-switch data-autoplay="4200">
+        <div class="eco-copy">
+          <p class="kicker" data-reveal>Who we serve</p>
+          <h2 id="ecosystem-title" data-reveal>Built for every clinical research stakeholder.</h2>
+          <p class="sub" data-reveal>Eight groups take part in a clinical trial. MTB puts them on one connected platform, and each one sees the part of the study they own. Select a group to see how it fits in.</p>
+          <div class="eco-detail" aria-live="polite" data-reveal>
+            <span class="eco-icon"><svg class="i"><use href="#i-trial" data-choice-icon/></svg></span>
+            <div>
+              <p class="tag" data-choice-status hidden></p>
+              <strong data-choice-title>Sponsors</strong>
+              <p data-choice-detail>Oversee trials, assign participating sites, and follow recruitment and visit progress across studies.</p>
+            </div>
+            <span class="eco-timer" aria-hidden="true"><span></span></span>
+          </div>
+        </div>
+
+        <div class="eco-map" data-reveal>
+          <svg class="eco-lines" viewBox="0 0 800 560" aria-hidden="true">
+            <defs>
+              <radialGradient id="hubglow"><stop offset="0" stop-color="#1b5fc1" stop-opacity=".25"/><stop offset="1" stop-color="#1b5fc1" stop-opacity="0"/></radialGradient>
+            </defs>
+            <circle cx="400" cy="280" r="190" fill="url(#hubglow)"/>
+            <ellipse cx="400" cy="280" rx="300" ry="215" class="orbit"/>
+            <ellipse cx="400" cy="280" rx="170" ry="122" class="orbit"/>
+            <path id="p0" d="M400 280 L400 65"/>
+            <path id="p1" d="M400 280 L612 128"/>
+            <path id="p2" d="M400 280 L700 280"/>
+            <path id="p3" d="M400 280 L612 432"/>
+            <path id="p4" d="M400 280 L400 495"/>
+            <path id="p5" d="M400 280 L188 432"/>
+            <path id="p6" d="M400 280 L100 280"/>
+            <path id="p7" d="M400 280 L188 128"/>
+            <g class="packets">
+              <circle r="4"><animateMotion dur="2.6s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#p0"/></animateMotion></circle>
+              <circle r="4"><animateMotion dur="3.1s" begin=".4s" repeatCount="indefinite"><mpath href="#p1"/></animateMotion></circle>
+              <circle r="4"><animateMotion dur="2.8s" begin=".9s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#p2"/></animateMotion></circle>
+              <circle r="4"><animateMotion dur="3.3s" begin=".2s" repeatCount="indefinite"><mpath href="#p3"/></animateMotion></circle>
+              <circle r="4"><animateMotion dur="2.7s" begin="1.1s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#p4"/></animateMotion></circle>
+              <circle r="4"><animateMotion dur="3s" begin=".6s" repeatCount="indefinite"><mpath href="#p5"/></animateMotion></circle>
+              <circle r="4"><animateMotion dur="2.9s" begin="1.4s" repeatCount="indefinite" keyPoints="1;0" keyTimes="0;1" calcMode="linear"><mpath href="#p6"/></animateMotion></circle>
+              <circle r="4"><animateMotion dur="3.2s" begin=".8s" repeatCount="indefinite"><mpath href="#p7"/></animateMotion></circle>
+            </g>
+          </svg>
+          <div class="hub" aria-hidden="true">
+            <span class="ring"></span><span class="ring r2"></span>
+            <img src="./assets/ayutra-logo.svg" width="56" height="56" alt="">
+            <b>MTB</b><small>by Ayutra</small>
+          </div>
+          <div class="nodes" role="group" aria-label="Stakeholders">
+            <button type="button" class="node" style="--x:50%;--y:11.6%" data-line="0" data-choice data-icon="i-trial" aria-pressed="true" data-detail="Oversee trials, assign participating sites, and follow recruitment and visit progress across studies."><svg class="i"><use href="#i-trial"/></svg>Sponsors</button>
+            <button type="button" class="node" style="--x:76.5%;--y:22.9%" data-line="1" data-choice data-icon="i-checklist" aria-pressed="false" data-detail="Coordinate study teams and sites, follow up on outstanding work, and organize sponsor oversight."><svg class="i"><use href="#i-checklist"/></svg>CROs</button>
+            <button type="button" class="node" style="--x:87.5%;--y:50%" data-line="2" data-choice data-icon="i-network" aria-pressed="false" data-detail="Organize site teams, investigator relationships and trial assignments across participating institutions."><svg class="i"><use href="#i-network"/></svg>SMOs</button>
+            <button type="button" class="node" style="--x:76.5%;--y:77.1%" data-line="3" data-choice data-icon="i-building" aria-pressed="false" data-detail="Document research readiness and connect investigators, coordinators and departments to study opportunities."><svg class="i"><use href="#i-building"/></svg>Hospitals</button>
+            <button type="button" class="node" style="--x:50%;--y:88.4%" data-line="4" data-choice data-icon="i-user" aria-pressed="false" data-detail="Review the protocol, oversee participant schedules, and work with the research team on study decisions."><svg class="i"><use href="#i-user"/></svg>Principal investigators</button>
+            <button type="button" class="node" style="--x:23.5%;--y:77.1%" data-line="5" data-choice data-icon="i-team" aria-pressed="false" data-detail="Coordinate visit windows, assignments, study communication and day-to-day follow-up."><svg class="i"><use href="#i-team"/></svg>Research teams</button>
+            <button type="button" class="node" style="--x:12.5%;--y:50%" data-line="6" data-choice data-icon="i-shield" aria-pressed="false" data-status="Workflows in development" data-detail="Ethics review is part of the study journey. Dedicated ethics approval workflows are in development."><svg class="i"><use href="#i-shield"/></svg>Ethics committees</button>
+            <button type="button" class="node" style="--x:23.5%;--y:22.9%" data-line="7" data-choice data-icon="i-heart" aria-pressed="false" data-detail="See upcoming visits, preparation details and study information to help navigate participation."><svg class="i"><use href="#i-heart"/></svg>Patients</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= FEATURES ================= -->
+    <section class="section tint" id="platform" aria-labelledby="platform-title">
+      <div class="wrap">
+        <div class="head-row">
+          <div>
+            <p class="kicker" data-reveal>The platform</p>
+            <h2 id="platform-title" data-reveal>Everything you need. All in one platform.</h2>
+          </div>
+          <div class="legend-card" data-reveal>
+            <span><i class="st live"></i><b data-count="11">11</b> live today</span>
+            <span><i class="st dev"></i><b data-count="12">12</b> in development</span>
+          </div>
+        </div>
+
+        <div class="filters" role="group" aria-label="Filter features by area" data-reveal>
+          <button type="button" class="filter" aria-pressed="true" data-filter="all">All features <span>23</span></button>
+          <button type="button" class="filter" aria-pressed="false" data-filter="setup">Study setup <span>8</span></button>
+          <button type="button" class="filter" aria-pressed="false" data-filter="patients">Patients &amp; visits <span>5</span></button>
+          <button type="button" class="filter" aria-pressed="false" data-filter="team">Team &amp; collaboration <span>4</span></button>
+          <button type="button" class="filter" aria-pressed="false" data-filter="compliance">Compliance &amp; insights <span>6</span></button>
+          <button type="button" class="filter" aria-pressed="false" data-filter="live">Live only <span>11</span></button>
+        </div>
+
+        <ul class="features" data-features>
+          <li class="feature live" data-cat="setup"><svg class="i"><use href="#i-trial"/></svg><div><h3>Trial management</h3><p>Create studies, add the protocol, and manage participating sites and team access from one place.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="setup"><svg class="i"><use href="#i-user"/></svg><div><h3>Research profiles</h3><p>Profiles for investigators, coordinators and institutions, showing specialties and research experience.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="patients"><svg class="i"><use href="#i-calendar"/></svg><div><h3>Patient visit scheduling</h3><p>Calculate each participant’s visit dates and windows from the reviewed protocol, and update them as events happen.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="patients"><svg class="i"><use href="#i-team"/></svg><div><h3>Patient registry</h3><p>A trial roster of enrolled participants, their study status and their upcoming visits.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="patients"><svg class="i"><use href="#i-calendar"/></svg><div><h3>Calendar &amp; scheduling</h3><p>One shared calendar of visits, deadlines and study events for the whole team.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="team"><svg class="i"><use href="#i-checklist"/></svg><div><h3>Assignments</h3><p>Assign study tasks to team members and follow them through to completion.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="team"><svg class="i"><use href="#i-bell"/></svg><div><h3>Notifications</h3><p>Alerts for upcoming visits, new assignments and changes to the study.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="team"><svg class="i"><use href="#i-chat"/></svg><div><h3>Communication</h3><p>Message study teams in the context of the trial, so decisions stay with the study.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="compliance"><svg class="i"><use href="#i-file"/></svg><div><h3>Document management</h3><p>Keep study documents organized and shared with the right people at each site.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="compliance"><svg class="i"><use href="#i-shield"/></svg><div><h3>Audit trails</h3><p>A traceable record of who changed what in a study, and when.</p></div><span class="badge">Live</span></li>
+          <li class="feature live" data-cat="compliance"><svg class="i"><use href="#i-chart"/></svg><div><h3>Research analytics</h3><p>Trial reporting on enrollment, visits and study progress across sites.</p></div><span class="badge">Live</span></li>
+
+          <li class="feature dev" data-cat="setup"><svg class="i"><use href="#i-spark"/></svg><div><h3>Protocol synopsis</h3><p>AI-assisted summary of the protocol’s visits, procedures and rules, laid out for your team to review.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="setup"><svg class="i"><use href="#i-search"/></svg><div><h3>Site discovery</h3><p>Find institutions with the clinical specialty and patient populations a study needs.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="setup"><svg class="i"><use href="#i-lock"/></svg><div><h3>Digital NDA / CDA</h3><p>Send, review and track confidentiality agreements before sharing study materials.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="setup"><svg class="i"><use href="#i-checklist"/></svg><div><h3>Site feasibility</h3><p>Review patient access, investigator capacity, equipment, pharmacy, lab and visit requirements.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="setup"><svg class="i"><use href="#i-shield"/></svg><div><h3>Ethics approvals</h3><p>Track the documentation and ethics approvals needed before a study is activated.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="setup"><svg class="i"><use href="#i-flag"/></svg><div><h3>Study initiation</h3><p>Confirm study roles, training and readiness before a site opens to enrollment.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="patients"><svg class="i"><use href="#i-megaphone"/></svg><div><h3>Advertisements</h3><p>Let people know a study is recruiting, so eligible participants can find it.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="patients"><svg class="i"><use href="#i-heart"/></svg><div><h3>AE / SAE tracking</h3><p>Record adverse and serious adverse events and follow them up with the study team.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="team"><svg class="i"><use href="#i-grad"/></svg><div><h3>Training management</h3><p>Track protocol and study training for every member of the site team.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="compliance"><svg class="i"><use href="#i-alert"/></svg><div><h3>Deviation management</h3><p>Log protocol deviations and follow them through to resolution.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="compliance"><svg class="i"><use href="#i-pen"/></svg><div><h3>Digital logs</h3><p>Electronic versions of the logs a site keeps during a study.</p></div><span class="badge">In development</span></li>
+          <li class="feature dev" data-cat="compliance"><svg class="i"><use href="#i-check"/></svg><div><h3>Study closeout</h3><p>Reconcile open actions and make sure study records are ready for closeout.</p></div><span class="badge">In development</span></li>
+          <li class="feature ask" data-cat="always"><svg class="i"><use href="#i-chat"/></svg><div><h3>Need something else?</h3><p>Tell us how your studies run. Our roadmap is shaped by research teams.</p></div><a href="mailto:connect@mytrialboard.com?subject=MTB%20feature%20request" data-contact="feature">Suggest a feature <svg class="i"><use href="#i-arrow"/></svg></a></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ================= AI ================= -->
+    <section class="section night" id="intelligence" aria-labelledby="intel-title">
+      <div class="wrap">
+        <div class="head-row">
+          <div>
+            <p class="kicker" data-reveal>AI-powered intelligence</p>
+            <h2 id="intel-title" data-reveal>Intelligence at every step of clinical research.</h2>
+          </div>
+          <p class="sub" data-reveal>Turn complex research information into structured outputs that study teams can review and use. Every AI result is checked by your team before it drives a schedule.</p>
+        </div>
+
+        <div class="pipeline" data-pipeline data-reveal>
+          <div class="stage">
+            <p class="stage-label"><span>1</span>Protocol PDF</p>
+            <div class="pdf">
+              <span class="scan" aria-hidden="true"></span>
+              <p class="pdf-ref">Protocol v3.2 · page 47</p>
+              <span class="ln" style="--w:92%"></span><span class="ln" style="--w:78%"></span>
+              <p>Screening within 7 days before <u>Day 1</u>. Return on <u>Day 8 (±1)</u> and <u>Day 15 (±2)</u>.</p>
+              <span class="ln" style="--w:86%"></span><span class="ln" style="--w:64%"></span>
+              <p><sup>b</sup> Repeat labs <u>only if grade ≥2 AE</u>.</p>
+              <span class="ln" style="--w:72%"></span><span class="ln" style="--w:45%"></span>
+            </div>
+            <p class="stage-note">Tables, footnotes and conditional rules</p>
+          </div>
+          <span class="flow" aria-hidden="true"><i></i></span>
+          <div class="stage">
+            <p class="stage-label"><span>2</span>Structured brief</p>
+            <dl class="brief">
+              <div><dt>Anchor</dt><dd>Day 1</dd></div>
+              <div><dt>Screening</dt><dd>D−7 to D−1</dd></div>
+              <div><dt>Visit</dt><dd>Day 8 · ±1 day</dd></div>
+              <div><dt>Visit</dt><dd>Day 15 · ±2 days</dd></div>
+              <div><dt>Condition</dt><dd>Labs if AE ≥ grade 2</dd></div>
+            </dl>
+            <p class="stage-note">Visits, conditions and decisions, flagged for review</p>
+          </div>
+          <span class="flow" aria-hidden="true"><i></i></span>
+          <div class="stage">
+            <p class="stage-label"><span>3</span>Visit schedule</p>
+            <div class="mini-soa" aria-hidden="true">
+              <span></span><b>Scr</b><b>D1</b><b>D8</b><b>D15</b>
+              <em>Consent</em><i class="m"></i><i></i><i></i><i></i>
+              <em>Vitals</em><i class="m"></i><i class="m"></i><i class="m"></i><i class="m"></i>
+              <em>Dose</em><i></i><i class="m"></i><i class="m"></i><i class="m"></i>
+              <em>Labs</em><i class="m"></i><i></i><i class="m c"></i><i class="m"></i>
+            </div>
+            <p class="stage-note">A participant calendar your team can act on</p>
+          </div>
+        </div>
+
+        <ul class="intel-grid">
+          <li class="live" data-reveal><svg class="i"><use href="#i-file"/></svg><h3>Protocol intelligence</h3><p>Reads protocol text, tables and footnotes into a structured synopsis.</p><span class="badge">Live</span></li>
+          <li class="live" data-reveal><svg class="i"><use href="#i-calendar"/></svg><h3>Schedule intelligence</h3><p>Turns visit rules and windows into participant calendars.</p><span class="badge">Live</span></li>
+          <li data-reveal><svg class="i"><use href="#i-building"/></svg><h3>Site intelligence</h3><p>Compares study requirements with documented site capabilities.</p><span class="badge">In development</span></li>
+          <li data-reveal><svg class="i"><use href="#i-checklist"/></svg><h3>Feasibility intelligence</h3><p>Helps assess whether a site can deliver a specific study.</p><span class="badge">In development</span></li>
+          <li data-reveal><svg class="i"><use href="#i-search"/></svg><h3>Document intelligence</h3><p>Organizes and checks study documents as they arrive.</p><span class="badge">In development</span></li>
+          <li data-reveal><svg class="i"><use href="#i-heart"/></svg><h3>Patient intelligence</h3><p>Helps participants prepare for visits and stay on schedule.</p><span class="badge">In development</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ================= LIFECYCLE ================= -->
+    <section class="section" id="journey" aria-labelledby="journey-title">
+      <div class="wrap">
+        <div class="head-row">
+          <div>
+            <p class="kicker" data-reveal>The study lifecycle</p>
+            <h2 id="journey-title" data-reveal>From protocol to patient. One connected journey.</h2>
+          </div>
+          <p class="sub" data-reveal>Eleven stages from setting up a trial to closing it out. The journey plays on its own; select any stage to stop and read it. Solid stops are live today.</p>
+        </div>
+
+        <div class="journey" data-switch data-autoplay="3200" data-reveal>
+          <div class="track" aria-hidden="true"><span class="track-fill"></span></div>
+          <ol class="stops" aria-label="Study lifecycle stages">
+            <li class="live"><button type="button" data-choice aria-pressed="true" data-status="Live" data-detail="Set up the study, add its protocol and organize trial access."><span class="n">01</span><span class="t">Trial creation</span></button></li>
+            <li><button type="button" data-choice aria-pressed="false" data-status="In development" data-detail="Identify institutions with the clinical specialty and patient populations the study needs."><span class="n">02</span><span class="t">Site discovery</span></button></li>
+            <li><button type="button" data-choice aria-pressed="false" data-status="In development" data-detail="Coordinate NDA and CDA review before sharing confidential study materials."><span class="n">03</span><span class="t">Confidentiality agreements</span></button></li>
+            <li><button type="button" data-choice aria-pressed="false" data-status="In development" data-detail="Review patient access, investigator capacity, equipment, pharmacy, lab and visit requirements."><span class="n">04</span><span class="t">Site feasibility</span></button></li>
+            <li><button type="button" data-choice aria-pressed="false" data-status="In development" data-detail="Compare study requirements with documented site capabilities. Sponsors and CROs make the final selection."><span class="n">05</span><span class="t">Site selection</span></button></li>
+            <li><button type="button" data-choice aria-pressed="false" data-status="In development" data-detail="Track the documentation and applicable ethics approvals needed before activating a study."><span class="n">06</span><span class="t">Ethics approval</span></button></li>
+            <li><button type="button" data-choice aria-pressed="false" data-status="In development" data-detail="Confirm study roles, training and readiness before opening the site to enrollment."><span class="n">07</span><span class="t">Study initiation</span></button></li>
+            <li class="live"><button type="button" data-choice aria-pressed="false" data-status="Live" data-detail="Add and invite participants after the applicable study and site requirements have been met."><span class="n">08</span><span class="t">Patient enrollment</span></button></li>
+            <li class="live"><button type="button" data-choice aria-pressed="false" data-status="Live" data-detail="Use the protocol schedule, recorded decisions and participant dates to plan visits."><span class="n">09</span><span class="t">Patient visits</span></button></li>
+            <li class="live"><button type="button" data-choice aria-pressed="false" data-status="Live" data-detail="Review study progress, visit records and open follow-up with the appropriate study teams. Real-time monitoring is in development."><span class="n">10</span><span class="t">Monitoring</span></button></li>
+            <li><button type="button" data-choice aria-pressed="false" data-status="In development" data-detail="Reconcile open actions and make sure study records are ready for closeout."><span class="n">11</span><span class="t">Study closeout</span></button></li>
+          </ol>
+          <div class="stage-card" aria-live="polite">
+            <span class="big-n" data-choice-num>01</span>
+            <div>
+              <p class="tag" data-choice-status>Live</p>
+              <strong data-choice-title>Trial creation</strong>
+              <p data-choice-detail>Set up the study, add its protocol and organize trial access.</p>
+            </div>
+            <button type="button" class="play" data-play aria-pressed="true">Pause</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= SCHEDULING ================= -->
+    <section class="section tint" id="scheduling" aria-labelledby="schedule-title">
+      <div class="wrap sched">
+        <div>
+          <p class="kicker" data-reveal>Intelligent visit scheduling</p>
+          <h2 id="schedule-title" data-reveal>Complex protocols. Simplified patient journeys.</h2>
+          <p class="sub" data-reveal>Use a reviewed protocol to calculate a participant’s visit dates, then update the plan as decisions and events are recorded. Try it: pick a Day 1 date, then record a dose delay.</p>
+          <ul class="caps" data-reveal>
+            <li><svg class="i"><use href="#i-calendar"/></svg>Automated visit scheduling</li>
+            <li><svg class="i"><use href="#i-spark"/></svg>Treatment cycles</li>
+            <li><svg class="i"><use href="#i-flag"/></svg>Visit windows</li>
+            <li><svg class="i"><use href="#i-network"/></svg>Conditional visits</li>
+            <li><svg class="i"><use href="#i-alert"/></svg>Event-based scheduling</li>
+            <li><svg class="i"><use href="#i-bell"/></svg>Patient reminders</li>
+            <li class="dev"><svg class="i"><use href="#i-checklist"/></svg>Deviation tracking <small>In development</small></li>
+            <li class="dev"><svg class="i"><use href="#i-chart"/></svg>Real-time monitoring <small>In development</small></li>
+          </ul>
+        </div>
+
+        <figure class="planner" data-windows data-reveal>
+          <figcaption>
+            <span class="planner-title"><svg class="i"><use href="#i-calendar"/></svg>Protocol to patient calendar <small>Illustrative demo</small></span>
+          </figcaption>
+          <div class="planner-controls">
+            <label class="anchor-control"><span class="anchor-dot" aria-hidden="true"></span>Day 1 date <input type="date" id="schedule-date" value="2026-12-14" min="1901-01-01" max="9998-12-04"></label>
+            <button type="button" class="toggle" id="delay-toggle" aria-pressed="false"><span class="switch" aria-hidden="true"></span>Record a 3-day dose delay at Day 15</button>
+          </div>
+          <p class="rule"><svg class="i"><use href="#i-file"/></svg>Example rule: screening up to 7 days before Day 1, then Day 8 (±1), Day 15 (±2) and Day 28 (±3).</p>
+          <div class="lanes">
+            <div class="axis" aria-hidden="true">
+              <span style="--t:-7">D−7</span><span style="--t:1">D1</span><span style="--t:8">D8</span><span style="--t:15">D15</span><span style="--t:22">D22</span><span style="--t:28">D28</span>
+            </div>
+            <div class="lane" style="--t:-4; --w:3"><b>Screening</b><span class="track-l"><span class="band"></span></span><em data-offset="-7" data-end="-1">7–13 Dec</em></div>
+            <div class="lane anchor" style="--t:1; --w:0"><b>Day 1</b><span class="track-l"><span class="band"></span></span><em data-offset="0">14 Dec</em></div>
+            <div class="lane" style="--t:8; --w:1"><b>Day 8</b><span class="track-l"><span class="band"></span></span><em data-offset="7" data-window="1">20–22 Dec</em></div>
+            <div class="lane shifts" style="--t:15; --w:2"><b>Day 15</b><span class="track-l"><span class="ghost-band"></span><span class="band"></span></span><em data-offset="14" data-window="2" data-shift>26–30 Dec</em></div>
+            <div class="lane shifts" style="--t:28; --w:3"><b>Day 28</b><span class="track-l"><span class="ghost-band"></span><span class="band"></span></span><em data-offset="27" data-window="3" data-shift>7–13 Jan</em></div>
+          </div>
+          <p class="planner-foot" id="delay-note">Visits after an event move with it. Earlier visits stay where they are.</p>
+          <p class="sr" id="schedule-status" role="status"></p>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ================= HOSPITALS ================= -->
+    <section class="section" id="hospitals" aria-labelledby="hospital-title">
+      <div class="wrap hosp">
+        <div class="readiness-card" data-reveal data-readiness aria-label="Example research readiness profile">
+          <div class="rc-head">
+            <div class="ring-wrap">
+              <svg viewBox="0 0 120 120" class="ring-svg" aria-hidden="true"><circle cx="60" cy="60" r="50" class="ring-bg"/><circle cx="60" cy="60" r="50" class="ring-fg" style="--p:.667"/></svg>
+              <span class="ring-num"><b>4</b>/6</span>
+            </div>
+            <div>
+              <small>Example hospital</small>
+              <strong>Research readiness profile</strong>
+              <p>4 areas documented, 2 gaps to close</p>
+            </div>
+          </div>
+          <ul class="rc-list">
+            <li class="ok" style="--i:0"><svg class="i"><use href="#i-building"/></svg>Research infrastructure<em>Documented</em></li>
+            <li class="ok" style="--i:1"><svg class="i"><use href="#i-shield"/></svg>Ethics readiness<em>Documented</em></li>
+            <li class="gap" style="--i:2"><svg class="i"><use href="#i-file"/></svg>Standard operating procedures<em>Gap identified</em></li>
+            <li class="ok" style="--i:3"><svg class="i"><use href="#i-team"/></svg>Skilled workforce<em>Documented</em></li>
+            <li class="gap" style="--i:4"><svg class="i"><use href="#i-heart"/></svg>Patient registries<em>Gap identified</em></li>
+            <li class="ok" style="--i:5"><svg class="i"><use href="#i-search"/></svg>Research opportunities<em>Documented</em></li>
+          </ul>
+        </div>
+        <div>
+          <p class="kicker" data-reveal>Research enablement</p>
+          <h2 id="hospital-title" data-reveal>Unlocking the research potential of healthcare institutions.</h2>
+          <p class="sub" data-reveal>Help your hospital become research-ready. Identify the infrastructure and skills your team already has, document the gaps, and prepare to take on studies that fit your clinical services.</p>
+          <ol class="steps" data-reveal>
+            <li><b>Document</b> what your hospital already has: infrastructure, ethics readiness, SOPs, people and registries.</li>
+            <li><b>See the gaps</b> that stand between you and the studies you want to run.</li>
+            <li><b>Prepare</b> for research opportunities that fit your clinical services.</li>
+          </ol>
+          <a class="button" href="mailto:connect@mytrialboard.com?subject=MTB%20hospital%20readiness%20enquiry" data-contact="hospital" data-reveal>Discuss hospital readiness <svg class="i"><use href="#i-arrow"/></svg></a>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= WHY ================= -->
+    <section class="why" aria-labelledby="why-title">
+      <div class="wrap">
+        <div class="head-row">
+          <div>
+            <p class="kicker" data-reveal>Why MTB?</p>
+            <h2 id="why-title" data-reveal>Connect. Simplify. Automate. Innovate.</h2>
+          </div>
+        </div>
+        <div class="pillars">
+          <article data-reveal><span class="pn">Connect</span><svg class="i"><use href="#i-network"/></svg><h3>Connected ecosystem</h3><p>Seamless collaboration across every study role, from sponsor to patient.</p></article>
+          <article data-reveal><span class="pn">Simplify</span><svg class="i"><use href="#i-spark"/></svg><h3>AI-powered automation</h3><p>Less administrative work in protocol review and schedule planning.</p></article>
+          <article data-reveal><span class="pn">Automate</span><svg class="i"><use href="#i-chart"/></svg><h3>Intelligent decision support</h3><p>Structured study information that improves operational efficiency.</p></article>
+          <article data-reveal><span class="pn">Innovate</span><svg class="i"><use href="#i-heart"/></svg><h3>Patient-centric research</h3><p>Support participants at every visit, building toward real-time visibility across study teams.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= TRUST ================= -->
+    <section class="section" id="trust" aria-labelledby="trust-title">
+      <div class="wrap">
+        <ul class="trust" aria-label="Security and compliance design objectives">
+          <li class="trust-head" data-reveal>
+            <p class="kicker">Security &amp; trust</p>
+            <h2 id="trust-title">Built with trust at the core.</h2>
+            <p>Privacy, traceability and appropriate access guide how MTB designs clinical research workflows.</p>
+          </li>
+          <li data-reveal><svg class="i"><use href="#i-shield"/></svg><h3>Data privacy</h3><p>Participant information reaches only the people who need it.</p></li>
+          <li data-reveal><svg class="i"><use href="#i-lock"/></svg><h3>Data encryption</h3><p>Study data is protected as it moves and where it is stored.</p></li>
+          <li data-reveal><svg class="i"><use href="#i-user"/></svg><h3>Role-based access</h3><p>Each person sees the studies and records they are assigned to.</p></li>
+          <li data-reveal><svg class="i"><use href="#i-file"/></svg><h3>Audit trails</h3><p>Changes to study records show who made them and when.</p></li>
+          <li data-reveal><svg class="i"><use href="#i-check"/></svg><h3>Data integrity</h3><p>Schedules come from reviewed protocol data.</p></li>
+          <li data-reveal><svg class="i"><use href="#i-checklist"/></svg><h3>Regulatory readiness</h3><p>Workflows shaped around how studies are inspected.</p></li>
+          <li data-reveal><svg class="i"><use href="#i-team"/></svg><h3>Secure collaboration</h3><p>Sponsors, sites and teams work together without sharing more than they should.</p></li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ================= ABOUT ================= -->
+    <section class="about" id="about" aria-labelledby="about-title">
+      <div class="wrap about-grid">
+        <div class="about-mark" data-reveal aria-hidden="true">
+          <img src="./assets/ayutra-logo.svg" width="88" height="88" alt="">
+          <b>MTB</b>
+          <span>A product by Ayutra</span>
+        </div>
+        <div>
+          <p class="kicker" data-reveal>About us</p>
+          <h2 id="about-title" data-reveal>Building the digital infrastructure for the future of clinical research.</h2>
+          <p class="sub" data-reveal><strong>MTB (My Trial Board) is a product of Ayutra Integrated Medtech Private Limited.</strong> We are a healthcare technology company focused on transforming clinical research through AI, intelligent automation and connected digital tools.</p>
+          <blockquote class="vision" data-reveal><span>Our vision</span>To make clinical research more accessible, efficient, collaborative and patient-centric.</blockquote>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= CONTACT ================= -->
+    <section class="contact" id="contact" aria-labelledby="contact-title">
+      <div class="wrap contact-inner">
+        <div>
+          <p class="kicker" data-reveal>Get in touch</p>
+          <h2 id="contact-title" data-reveal>One platform. Endless research possibilities.</h2>
+          <p class="sub" data-reveal>Join us in shaping the future of clinical research.</p>
+        </div>
+        <div class="contact-actions" data-reveal>
+          <a class="c-link primary" href="mailto:connect@mytrialboard.com?subject=MTB%20demo%20request" data-contact="demo"><span><b>Request a demo</b><small>See MTB with your own study in mind</small></span><svg class="i"><use href="#i-arrow"/></svg></a>
+          <a class="c-link" href="mailto:connect@mytrialboard.com?subject=Register%20interest%20in%20MTB" data-contact="interest"><span><b>Register your interest</b><small>Hear when new features go live</small></span><svg class="i"><use href="#i-arrow"/></svg></a>
+          <a class="c-link" href="mailto:connect@mytrialboard.com?subject=MTB%20enquiry" data-contact="contact"><span><b>Contact us</b><small>Questions about MTB or Ayutra</small></span><svg class="i"><use href="#i-arrow"/></svg></a>
+          <p class="contact-note">Your details go straight to our team, and you’ll get a confirmation email.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="#home"><img src="./assets/ayutra-logo.svg" width="36" height="36" alt=""><span class="brand-text"><b>MTB</b><small>A product by Ayutra</small></span></a>
+        <p>The connected clinical research platform. A product of Ayutra Integrated Medtech Private Limited.</p>
+      </div>
+      <nav aria-label="Product links"><p>Product</p><a href="#platform">Features</a><a href="#intelligence">AI intelligence</a><a href="#scheduling">Visit scheduling</a><a href="#hospitals">For hospitals</a></nav>
+      <nav aria-label="Company links"><p>Company</p><a href="#about">About us</a><a href="#contact">Contact us</a><a href="https://www.linkedin.com/search/results/companies/?keywords=Ayutra%20Integrated%20Medtech">LinkedIn</a></nav>
+      <nav aria-label="Legal links"><p>Legal</p>
+        <a href="mailto:connect@mytrialboard.com?subject=MTB%20privacy%20policy" data-dialog="privacy-info" aria-haspopup="dialog">Privacy policy</a>
+        <a href="mailto:connect@mytrialboard.com?subject=MTB%20terms" data-dialog="terms-info" aria-haspopup="dialog">Terms &amp; conditions</a>
+      </nav>
+    </div>
+    <div class="wrap footer-bottom"><small>© 2026 Ayutra Integrated Medtech Private Limited</small><a href="mailto:connect@mytrialboard.com">connect@mytrialboard.com</a></div>
+  </footer>
+  <dialog class="form-dialog" id="contact-dialog" aria-labelledby="cf-title">
+    <form method="dialog" class="close-form"><button class="close-dialog" aria-label="Close">×</button></form>
+    <form class="contact-form" id="contact-form" novalidate>
+      <div class="cf-head">
+        <img src="./assets/ayutra-logo.svg" width="40" height="40" alt="">
+        <div>
+          <h2 id="cf-title">Talk to the MTB team</h2>
+          <p>Tell us a little about you. We’ll reply by email.</p>
+        </div>
+      </div>
+
+      <fieldset class="cf-types">
+        <legend>What can we help with?</legend>
+        <label><input type="radio" name="type" value="demo" checked><span>Request a demo</span></label>
+        <label><input type="radio" name="type" value="interest"><span>Register interest</span></label>
+        <label><input type="radio" name="type" value="contact"><span>General question</span></label>
+        <label><input type="radio" name="type" value="hospital"><span>Hospital readiness</span></label>
+        <label><input type="radio" name="type" value="feature"><span>Suggest a feature</span></label>
+      </fieldset>
+
+      <div class="cf-grid">
+        <label class="cf-field"><span>Full name <i>*</i></span><input name="name" autocomplete="name" required minlength="2" maxlength="80"><small class="cf-err" data-err="name"></small></label>
+        <label class="cf-field"><span>Work email <i>*</i></span><input name="email" type="email" autocomplete="email" required maxlength="160"><small class="cf-err" data-err="email"></small></label>
+        <label class="cf-field"><span>Organization</span><input name="organization" autocomplete="organization" maxlength="120"></label>
+        <label class="cf-field"><span>Your role</span>
+          <select name="role">
+            <option value="">Select a role</option>
+            <option>Sponsor</option><option>CRO</option><option>SMO</option><option>Hospital / institution</option>
+            <option>Principal investigator</option><option>Research team / coordinator</option><option>Ethics committee</option><option>Patient</option><option>Other</option>
+          </select>
+        </label>
+        <label class="cf-field"><span>Phone <em>optional</em></span><input name="phone" type="tel" autocomplete="tel" maxlength="40"></label>
+        <label class="cf-field cf-wide"><span>Message <em data-msg-hint>optional</em></span><textarea name="message" rows="4" maxlength="3000" placeholder="Your study, timelines, or what you’d like to see"></textarea><small class="cf-err" data-err="message"></small></label>
+        <label class="cf-trap" aria-hidden="true">Website<input name="website" tabindex="-1" autocomplete="off"></label>
+      </div>
+
+      <p class="cf-status" role="alert" data-cf-status hidden></p>
+      <div class="cf-actions">
+        <button type="submit" class="button" data-cf-submit>Send request</button>
+        <p class="cf-note">We use these details only to reply to you.</p>
+      </div>
+    </form>
+
+    <div class="cf-done" data-cf-done hidden tabindex="-1">
+      <span class="cf-check" aria-hidden="true"><svg class="i"><use href="#i-check"/></svg></span>
+      <h2>Request sent</h2>
+      <p data-cf-done-text>Thanks. Our team has your details and will reply by email.</p>
+      <button type="button" class="button" data-cf-close>Close</button>
+    </div>
+  </dialog>
+  <dialog class="info-dialog" id="privacy-info" aria-labelledby="privacy-title">
+    <form method="dialog"><button class="close-dialog" aria-label="Close">×</button></form>
+    <h2 id="privacy-title">Website privacy</h2><p>This page does not set tracking cookies. When you send the contact form, we receive the details you enter and use them only to reply to you and send a confirmation email.</p><a class="button" href="mailto:connect@mytrialboard.com?subject=MTB%20privacy%20policy">Request the app privacy policy</a>
+  </dialog>
+  <dialog class="info-dialog" id="terms-info" aria-labelledby="terms-title">
+    <form method="dialog"><button class="close-dialog" aria-label="Close">×</button></form>
+    <h2 id="terms-title">Terms &amp; conditions</h2><p>Product terms are presented in the MTB app. Contact us for the current terms or with questions about using MTB in your organization.</p><a class="button" href="mailto:connect@mytrialboard.com?subject=MTB%20terms">Request the current terms</a>
+  </dialog>
+</body>
+</html>

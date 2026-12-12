@@ -1,0 +1,6 @@
+!dist/
+!dist/**
+# local secrets for `wrangler pages dev` (never commit the Brevo key)
+.dev.vars
+.wrangler/
+_original_dist_backup/

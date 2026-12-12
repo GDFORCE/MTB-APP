@@ -14,7 +14,7 @@ When they differ, **the text wins** (brief.md, and the protocol pages over both)
 - conflicts section (C…): reviewer answers are ALREADY applied; treat them as fact
 - **"Scheduling rules for the programmer"**: all S-rules, `S<n> [ids] WHEN <condition> -> <effect> | inputs | if input missing | source`
 - **"All patient paths"**: all paths (P1…Pn) + "Edge cases"
-- **"Inputs the user must supply"**, and Part B YAML (the same content as data: visits, windows, inputs, events)
+- **"Inputs the user must supply"**; the records themselves (visits, windows, inputs, events, decisions) are in the BRIEF INDEX (brief.json) after the brief
 
 # WHAT TO WRITE: one file, returned in the `code` field
 Standard library only. Allowed imports: `__future__, datetime, calendar, math, json, re, typing, collections, dataclasses, enum, functools, itertools, copy, decimal, operator, string`. Anything else (os, sys, argparse, pathlib, subprocess, random...) makes the app REFUSE the file. Do not use open/eval/exec/compile/globals/input/setattr/delattr, `global`, or dunder attributes such as `x.__class__`. No file, network or console I/O, no command line, no `if __name__ == "__main__"` block. Same input -> same output.
@@ -53,6 +53,7 @@ Return:
 - `inputs_not_needed` (optional): input ids this patient will not be asked because their visit is not needed or cancelled, or they belong to another arm/path (the app hides those questions)
 - per visit row, `counted_from` (optional, strongly advised): what this row's date is counted from for this patient (a visit id, `"<V-id>#<n>"`, an event id or an input id). A planned row counted from a visit that is not_applicable or cancelled for this patient, or from an event/entry not entered, fails the check
 - per visit row, `activities` (optional): the procedures at this occurrence for this patient, when they differ from the brief's activity table (another arm's tests, a test added by an event); the app shows the brief's list otherwise
+- When a regimen calls for administrations on several calendar days, emit a dated row with its activity for each administration. Use the treatment series from the brief and distinct occurrence numbers. Keep cycle-start assessments and decisions on the cycle-start row. Use the visit label to distinguish a dose day from a full assessment visit. Do not use a flag or note in place of a date.
 - Everything the app shows for a patient (dates, status, which questions and where, warnings, procedures) comes from your answer; brief.json's fields are only the app's fallback when your answer is silent. When the protocol needs something no field here holds, say it in a `flags` entry and the visit's `note`, and in `notes`: never leave it out.
 - `inputs_at` (optional): `{input id: visit id}` where this patient is asked an input whose brief stage is another schedule's visit (a Week 14 response staged at SS1_W14 is asked at SS2_W14 for an SS2 patient). Required whenever the stage visit is not on this patient's path but the answer still matters: otherwise the app never asks it
 - Out-of-window or out-of-order entered dates, and a window that closed with nothing entered: a flag, and the visit's `note` starts with "⚠ " (the app marks the visit "Check date"); nothing is moved or refused

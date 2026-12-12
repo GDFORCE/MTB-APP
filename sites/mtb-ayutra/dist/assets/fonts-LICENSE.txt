@@ -1,0 +1,6 @@
+Fonts used on this site, self-hosted (Latin subset, downloaded from Google Fonts):
+
+- Archivo (archivo.woff2): Copyright 2020 The Archivo Project Authors. SIL Open Font License 1.1.
+- IBM Plex Sans (plex-sans.woff2) and IBM Plex Mono (plex-mono-400.woff2, plex-mono-500.woff2): Copyright IBM Corp. SIL Open Font License 1.1.
+
+License text: https://openfontlicense.org/open-font-license-official-text/

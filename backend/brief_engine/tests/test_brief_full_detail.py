@@ -197,7 +197,7 @@ def test_the_writer_reads_brief_md_brief_json_and_the_protocol_pages(tmp_path, m
 
         async def call(self, *, prefix, out, **_):
             self.prefixes.append(prefix)
-            return out(code=FROM_TEXT, notes="ok")
+            return out(code=FROM_TEXT, notes="ok", **({"edits": []} if "edits" in out.model_fields else {}))
     llm = Fake()
     meta = asyncio.run(tw.write_template(tmp_path, llm))
     assert meta["check"]["passed"] is True, meta["check"]["report"]
