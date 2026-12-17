@@ -1,0 +1,53 @@
+{
+  "protocol": "CG03-EOC",
+  "arm": "Arm 1",
+  "scope": "Calendar pilot after eligibility clearance: T4, T5, R1/R3 cycles, F1/F2, voluntary withdrawal. Other treatments, gates, events and activities are outside this slice.",
+  "rules": {
+    "start": {
+      "visit": "T5",
+      "planned_input": "planned_t5_date",
+      "actual_input": "actual_visit_dates",
+      "effect": "The site enters the planned date. Actual T5 is Cycle 1 Day 1 and anchors dependent dates.",
+      "evidence": [{"page": 80, "quote": "Visit 5 and further study treatment visits (Day 1 of each chemotherapy cycle)"}],
+      "review": ["CF44"]
+    },
+    "cycles": {
+      "decision": "D5",
+      "input": "regimen",
+      "ask_at": "T4",
+      "day_one_visit": "CYC_D1",
+      "later_visit": "CYC_D8_15",
+      "choices": {
+        "R1": {"cycle_days": 28, "later_days": [], "evidence": [{"page": 36, "quote": "40mg/m2* q 28 days"}]},
+        "R3": {"cycle_days": 28, "later_days": [8, 15], "evidence": [{"page": 36, "quote": "D1, 8, 15 of 28 day cycles"}]}
+      },
+      "effect": "A missing regimen holds T5 and leaves later treatment dates undated. The selection persists. Later doses count from Day 1 as day minus one. Re-anchor later doses and the next cycle to the shifted actual Day 1.",
+      "evidence": [{"page": 79, "quote": "Discussion of treatment plan with patient."}],
+      "review": ["CF27"]
+    },
+    "followup": {
+      "weeks": {"F1": 8, "F2": 16},
+      "outpatient_window_days": 14,
+      "imaging_window_days": 7,
+      "effect": "Count from actual T5. A planned T5 or a shifted later cycle does not anchor follow-up. Keep the targets undated while actual T5 is missing.",
+      "evidence": [
+        {"page": 80, "quote": "Visit F1 (8-weeks Clinical and Radiological Imaging follow-up visit)"},
+        {"page": 80, "quote": "The visit window is ± 7-14 days from the intended date of the visit."},
+        {"page": 80, "quote": "every 8 weeks (+/- 7 days) for the first year"},
+        {"page": 81, "quote": "Visit F2 (16-weeks follow-up visit)"}
+      ],
+      "review": ["CF01", "CF04"]
+    },
+    "withdrawal": {
+      "event": "E1",
+      "effective_input": "study_exit_date",
+      "termination_visit": "ET",
+      "effect": "Cancel future routine visits and treatment, preserve completed visits, and add one ET at withdrawal. Use the effective date when supplied; the event occurrence date can serve as the effective date. If both are absent, stop routine scheduling and request the effective date.",
+      "evidence": [
+        {"page": 85, "quote": "Subjects may withdraw from the study at any time without prejudice to their care."},
+        {"page": 85, "quote": "Subjects who withdraw from the study will have all procedures enumerated for Follow-up Visit 12 (end of study visit) as the early termination visit."}
+      ],
+      "unresolved": "ET procedures reference an unlisted F12. Same-day ordering of uncompleted routine visits and withdrawal is also unspecified."
+    }
+  }
+}

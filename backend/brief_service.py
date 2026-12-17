@@ -118,7 +118,8 @@ def to_inputs(brief: dict, record: dict) -> dict:
     sp = specs(brief)["inputs"]
     events = {e["id"]: e for e in brief.get("events") or []}
     out: dict[str, Any] = {"events": [], "actual_visit_dates": {}, "missed_visits": {}, "horizon_days": HORIZON_DAYS}
-    latest = {}
+    latest: dict[str, Any] = {}
+    history: dict[str, list[dict]] = {}
     for iid, entries in (record.get("inputs") or {}).items():
         ordered = sorted(entries, key=lambda e: e.get("date") or "")
         if not ordered:
@@ -127,14 +128,39 @@ def to_inputs(brief: dict, record: dict) -> dict:
             for e in ordered:
                 out["events"].append({"id": iid, "date": str(e["value"])[:10]})
             continue
-        value = ordered[-1]["value"]
-        if sp.get(iid, {}).get("type") == "yes_no":
-            value = str(value).lower() == "yes"
-        latest[iid] = value
+        typ = sp.get(iid, {}).get("type")
+        conv = (lambda v: str(v).lower() == "yes") if typ == "yes_no" else (lambda v: v)
+        # Every entry, oldest first: a question asked at every cycle (a response, a lab check) has one answer per
+        # occurrence, and the latest alone cannot say what was answered at an earlier one (2026-12-16).
+        history[iid] = [{"value": conv(e["value"]), "date": str(e.get("date") or "")[:10]}
+                        | ({"time": e["time"]} if e.get("time") else {}) for e in ordered]
+        latest[iid] = history[iid][-1]["value"]
     out.update(latest)
-    for ev in out["events"]:                       # the event's own inputs, as entered
-        ev.update({k: latest[k] for k in events[ev["id"]].get("inputs") or [] if k in latest})
+    out["history"] = history
     out["events"].sort(key=lambda e: e["date"])
+    # The event's own inputs, per occurrence (2026-12-16): before this every occurrence got the latest answer, so a
+    # second dose hold gave the first one its resume date too. An answer belongs to the occurrence it was entered
+    # with: the latest occurrence of that event on or before its date (answers before the first occurrence go to the
+    # first). An occurrence with no answer of its own keeps the last answer given before it ("Entered before: leave
+    # it"), never one given for a later occurrence. A date is never carried over: the first hold's resume date is not
+    # the second hold's, so an occurrence without its own date has none (the template waits for it).
+    for eid in {ev["id"] for ev in out["events"]}:
+        occ = [ev for ev in out["events"] if ev["id"] == eid]
+        for k in events[eid].get("inputs") or []:
+            if k not in history:
+                continue
+            carry = sp.get(k, {}).get("type") != "date"
+            own: dict[int, Any] = {}
+            for h in history[k]:
+                at = max([i for i, ev in enumerate(occ) if ev["date"] <= h["date"]], default=0)
+                own[at] = h["value"]                # date order: the last entered for that occurrence wins
+            for i, ev in enumerate(occ):
+                if i in own:
+                    ev[k] = own[i]
+                elif carry:
+                    before = [h["value"] for h in history[k] if h["date"] <= ev["date"]]
+                    if before:
+                        ev[k] = before[-1]
     for vid, occ in (record.get("visits") or {}).items():
         for o in occ:
             key = vid if int(o.get("n") or 1) == 1 else f"{vid}#{o['n']}"

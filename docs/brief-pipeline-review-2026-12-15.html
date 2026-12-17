@@ -1,0 +1,266 @@
+<title>Brief pipeline review</title>
+<meta name="claude:search" content="A technical review document of a protocol-to-schedule AI pipeline, written for a second opinion. It walks through each stage with measured time, tokens and cost, shows where the time goes as a ruled bar chart, lists findings and proposed changes with estimated savings, and ends with open questions for the reviewer. Looks like a ruled engineering report.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a document for an outside reviewer
+   IDEA a planning-office review sheet: ruled tables, verdicts in the margin
+   PICTURE where the minutes go: one ruled bar per stage, measured vs estimated
+   COLOUR stone ground, black ink, brick accent, white panels; night #171513
+   TYPE Schibsted Grotesk 700 + Schibsted Grotesk
+   LAYOUT title and ask across the top, the time chart full width beneath; one text column below with wide tables */
+:root{color-scheme:light dark;--bg:light-dark(#e7e4df,#171513);--ink:light-dark(#141210,#ece8e2);--mute:light-dark(#5b5650,#a9a39b);--panel:light-dark(#ffffff,#211e1b);--rule:light-dark(#c9c4bc,#3a3531);--brick:light-dark(#c8371e,#ff6a4d);--est:light-dark(#e3a493,#7a3b2e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip;margin:0}
+.band{padding-block:clamp(24px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1120px;margin:0 auto}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;font-weight:700}
+h2{font-size:26px;line-height:1.15;letter-spacing:-.01em;margin:40px 0 10px;font-weight:700}
+h3{font-size:18px;margin:22px 0 6px}
+p{max-width:70ch;margin:0 0 12px}
+.ask{font-size:19px;max-width:62ch}
+.meta{color:var(--mute);font-size:14px;margin-bottom:18px}
+.note{border-left:3px solid var(--brick);padding:6px 0 6px 14px;margin:14px 0;max-width:72ch}
+.panel{background:var(--panel);border:1px solid var(--rule);padding:18px 20px;margin-top:18px}
+.chart{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr) max-content;gap:6px 12px;align-items:center;font-size:14px}
+.chart .lab{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{height:16px;background:var(--brick)}
+.bar.e{background:var(--est)}
+.bar.p{background:repeating-linear-gradient(45deg,var(--rule) 0 6px,transparent 6px 12px);border:1px solid var(--rule)}
+.val{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--mute)}
+.key{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;color:var(--mute);margin-top:12px}
+.key i{display:inline-block;width:14px;height:10px;margin-right:6px;vertical-align:middle}
+.scroll{overflow-x:auto;margin:10px 0 6px}
+table{border-collapse:collapse;width:100%;font-size:14.5px;background:var(--panel)}
+th,td{border-bottom:1px solid var(--rule);padding:8px 10px;text-align:left;vertical-align:top}
+th{font-weight:700;border-bottom:2px solid var(--ink)}
+td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:8px;margin:12px 0}
+.st{background:var(--panel);border:1px solid var(--rule);padding:10px 12px;font-size:14px}
+.st b{display:block;font-size:15px}
+.st.hot{border-color:var(--brick);border-width:2px}
+.st.person{border-style:dashed}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+pre{background:var(--panel);border:1px solid var(--rule);padding:12px;font-size:13px;overflow-x:auto;white-space:pre}
+code{font-size:.92em}
+ol li,ul li{margin-bottom:6px;max-width:72ch}
+.qs li{margin-bottom:10px}
+@media(max-width:700px){.two{grid-template-columns:minmax(0,1fr)}.chart{grid-template-columns:minmax(0,9em) minmax(0,1fr) max-content}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0}.stack td::before{content:attr(data-l);font-weight:700}}
+</style>
+
+<div class="band"><div class="wrap">
+<h1>Brief pipeline review: where the time goes and what to cut</h1>
+<div class="meta">MTB-APP, branch <code>brief-only</code> · written 15 Dec 2026 for a second opinion · numbers from the CG03-EOC run of 10 Dec (100-page protocol)</div>
+<p class="ask"><b>The question for you:</b> can this pipeline turn a protocol into a correct visit-schedule program much faster and cheaper, without losing any path or condition? Below is how it works today, what we measured, what we plan to change, and where we are unsure.</p>
+
+<div class="panel">
+<b>Where the minutes go on one protocol (CG03, before the 11 Dec changes)</b>
+<div class="chart" id="chart" style="margin-top:12px"></div>
+<div class="key"><span><i style="background:var(--brick)"></i>measured</span><span><i style="background:var(--est)"></i>estimated (step was done by hand, not by the paid model)</span><span><i class="bar p" style="height:10px"></i>a person, not counted</span></div>
+</div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap">
+
+<h2>The short version</h2>
+<ul>
+<li>CG03 cost about <b>$18–24</b> and <b>2.5–3.5 h</b> of model time end to end. Some of that is estimated, because the last steps were done by hand.</li>
+<li>Most of the time sits in steps that must wait for the one before: three merge calls, applying answers, writing rules, and the schedule code with its fix rounds.</li>
+<li>The three reading steps extract about <b>52k tokens</b> of facts. The brief written from them is <b>186k tokens</b> (930 rules), and the schedule program is <b>369k characters</b>, of which only <b>6% is logic</b>; the rest is copied data.</li>
+<li>Changes made on 11 Dec should bring CG03 to roughly <b>1–1¼ h and $8–12</b>. Nothing has been measured since, because no paid run has happened.</li>
+<li>We propose: a shorter brief (only what the schedule needs), sending the coder an id table instead of the whole JSON, and letting code fill in the program's data so the model writes only the logic. Estimated result: <b>about 20–35 min and $3–6</b>. We want to know if this is sound.</li>
+</ul>
+
+<h2>How the pipeline works today</h2>
+<p>A protocol PDF goes in. A Python file <code>schedule.py</code> comes out, which the app runs for every patient to get their visit dates. Every step below is in <code>backend/brief_engine/</code>.</p>
+<div class="flow">
+<div class="st"><b>1 Parse</b>LlamaParse → page blocks with ids (p38_b12). No model.</div>
+<div class="st"><b>2 Skeleton</b>Whole protocol → ids of visits, decisions, events. 1 strong call.</div>
+<div class="st"><b>3 Tables</b>Each schedule table + footnotes. 1 call per table, parallel.</div>
+<div class="st"><b>4 Sweep</b>4 pages at a time, every rule. ~33 cheap calls, parallel.</div>
+<div class="st hot"><b>5 Merge A → B1 → B2</b>Join the three readings, settle conflicts. 3 strong calls in a row.</div>
+<div class="st"><b>6 Checks + fix-up</b>Code checks, up to 2 edit calls.</div>
+<div class="st person"><b>7 Reviewer</b>A person answers multiple-choice questions.</div>
+<div class="st hot"><b>8 Apply answers</b>1 strong call edits the records.</div>
+<div class="st hot"><b>9 Narrative</b>Numbered rules (S1…), paths (P1…), where each input is asked. Batches.</div>
+<div class="st"><b>10 Handoff</b>brief.md, brief.json, report.md. No model.</div>
+<div class="st"><b>11 Test patients</b>2 independent readings write expected results from the protocol.</div>
+<div class="st hot"><b>12 Coder</b>Writes schedule.py, then up to 6 fix rounds against the checks.</div>
+</div>
+<p>Bordered in red: the steps that set the clock. Steps 3–4 run in parallel; 5, 8, 9 and 12 each wait for the step before.</p>
+
+<h3>Step by step, CG03 on 10 Dec</h3>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Step</th><th>Calls</th><th>Tokens in / out</th><th>Cost</th><th>Time</th><th>What sets the time</th></tr></thead>
+<tbody id="steps"></tbody>
+</table></div>
+<p class="meta">Source: <code>costs.jsonl</code> of run <code>.tmp/flowmap-uploads/62dda7e9…/brief</code> and <code>docs/brief-cost-time-analysis-2026-12-11.md</code>. Models: gpt-6.2-sol (strong) and gpt-6.1-terra (cheap); some steps on Claude. Output speed was about 75–80 tokens a second, so long answers set the time.</p>
+
+<h2>How accuracy is protected today</h2>
+<p>Accuracy does not come from the order of the steps. It comes from the strong model at high reasoning effort and from checks run by code on the result:</p>
+<ul>
+<li><b>Citations:</b> every fact cites a page block id; ids that do not exist are dropped; quotes are looked up on their page.</li>
+<li><b>Must-name:</b> each record lists every id and value its rules must mention (each decision value, event case, arm, input). A batch that misses one is asked again up to 3 times, then the run stops.</li>
+<li><b>One owner per rule:</b> a decision's branches and an event's effects are written only by that decision or event. Another record may say "covered by D3", accepted only if D3's rules hold every id, number and word it names.</li>
+<li><b>Template check:</b> every S-rule must take effect for some example patient and show at its visit; every path example runs; nominal dates match brief.json.</li>
+<li><b>Locked test patients:</b> written from the protocol before any code, by a request that never sees the code. A second set is kept hidden from the coder.</li>
+<li><b>Simulation:</b> made-up patients for every path, every decision answer and every event at every stage (up to 200 whole paths). Crashes, missing visits, events changing past visits and dates out of window fail.</li>
+<li><b>Walkthrough:</b> one table per path, written for a person to read against the protocol.</li>
+</ul>
+<p class="note">Honest status: the two templates written fully by the paid pipeline (other protocols) failed the check. The CG03 schedule.py that passes 930/930 rules and 152/152 paths was written by hand, and still fails one check: a new patient with only a consent date gets no date for T5, because the protocol states no gap to T5.</p>
+
+<h2>What we measured in the outputs</h2>
+<div class="two">
+<div>
+<h3>The three readings vs the brief</h3>
+<div class="scroll"><table>
+<thead><tr><th>Output</th><th>Size</th></tr></thead>
+<tbody>
+<tr><td>Skeleton (22 visits, 12 decisions, 27 events)</td><td class="n">3.3k tokens</td></tr>
+<tr><td>Tables (5 schedule tables)</td><td class="n">6.4k tokens</td></tr>
+<tr><td>Sweep (474 rule findings)</td><td class="n">42.5k tokens</td></tr>
+<tr><th>All three readings</th><th class="n">about 52k</th></tr>
+<tr><td>brief.md (930 rules, 152 paths)</td><td class="n">186k tokens</td></tr>
+<tr><td>brief.json</td><td class="n">about 56–63k</td></tr>
+<tr><td>Coder's request (brief + JSON + pages + instructions)</td><td class="n">316k tokens</td></tr>
+</tbody></table></div>
+</div>
+<div>
+<h3>Inside brief.md (186k tokens)</h3>
+<div class="scroll"><table>
+<thead><tr><th>Section</th><th>Tokens</th><th>Share</th></tr></thead>
+<tbody>
+<tr><td>Scheduling rules (930)</td><td class="n">110.7k</td><td class="n">60%</td></tr>
+<tr><td>Part B: YAML copy of brief.json</td><td class="n">39.9k</td><td class="n">21%</td></tr>
+<tr><td>Where each input is asked</td><td class="n">15.0k</td><td class="n">8%</td></tr>
+<tr><td>Patient paths</td><td class="n">14.7k</td><td class="n">8%</td></tr>
+<tr><td>Inputs, decisions, other</td><td class="n">5.5k</td><td class="n">3%</td></tr>
+</tbody></table></div>
+</div>
+</div>
+<ul>
+<li>805 of 930 rules end with an "if input missing" clause that only restates the default ("leave pending, do not assume"). With those and the block ids removed, the rules shrink from 110.7k to 83.2k tokens (25%), measured by code.</li>
+<li>128 rules restate conflicts that the reviewer's answers already applied to the records; 198 rules describe activities, many of which change no date.</li>
+<li>Part B is a copy of brief.json. It was already removed from the coder's request on 11 Dec.</li>
+</ul>
+
+<h3>Inside schedule.py (369k characters)</h3>
+<div class="scroll"><table>
+<thead><tr><th>Part</th><th>Tokens</th><th>Share</th><th>Could code fill it in?</th></tr></thead>
+<tbody>
+<tr><td><code>RULES</code>: the text of all 930 rules, copied from brief.md</td><td class="n">51k</td><td class="n">56%</td><td>Yes, copy from the brief</td></tr>
+<tr><td>Example patients per path and rule, for the check</td><td class="n">21k</td><td class="n">23%</td><td>Mostly: the test writer can supply them</td></tr>
+<tr><td>Which inputs each rule needs, which visits it belongs to</td><td class="n">13.5k</td><td class="n">15%</td><td>Mostly: each rule already lists its inputs and ids</td></tr>
+<tr><th>Scheduling logic (constants + <code>generate_schedule</code>)</th><th class="n">5.7k</th><th class="n">6%</th><th>No: this is what the model must write</th></tr>
+</tbody></table></div>
+
+<h2>What already changed on 11 Dec (not yet measured)</h2>
+<ul>
+<li>Prompt cache made to work (before, CG03 cached 0 tokens in 36 calls).</li>
+<li>Rules written 8 batches at a time instead of 3; paths and "where" written together.</li>
+<li>Each rule written once (CG03 restated one fact up to 6 times).</li>
+<li>Reviewer asked only what the protocol cannot settle: majority reading, then the detailed section over a summary.</li>
+<li>Fix rounds return small edits instead of the whole file; the coder gets brief.md without Part B.</li>
+<li>Test patients written at the same time as the first draft.</li>
+<li>Against this: the fix-round limit went from 2 to 6, so a stuck run can now take longer.</li>
+</ul>
+
+<h2>What we propose next</h2>
+<div class="scroll"><table class="stack">
+<thead><tr><th>#</th><th>Change</th><th>Saves (CG03, estimate)</th><th>Accuracy risk</th></tr></thead>
+<tbody id="props"></tbody>
+</table></div>
+
+<h3>The proposed flow</h3>
+<pre>3 readings (skeleton, tables, sweep)            unchanged
+      ↓
+Merge + checks                                   one pass instead of three, code checks coverage
+      ↓
+Essential questions only → reviewer → change only the affected records
+      ↓
+Short brief: every path and possibility, only from the protocol, only what the schedule needs
+      ↓
+Code fills schedule.py's data (rule text, rule inputs, ids)  +  id table from brief.json
+      ↓
+Coder writes the logic only     |     Test coder writes tests from the protocol   (in parallel)
+      ↓
+Same checks as today: locked tests, simulation of every path, walkthrough
+      ↓
+Fix only what failed → rerun everything</pre>
+
+<h3>Expected result (estimates until a paid run measures them)</h3>
+<div class="scroll"><table>
+<thead><tr><th></th><th>Model time (reviewer not counted)</th><th>Cost</th></tr></thead>
+<tbody>
+<tr><td>10 Dec (as run)</td><td class="n">2.5–3.5 h</td><td class="n">$18–24</td></tr>
+<tr><td>Today's code</td><td class="n">1–1¼ h</td><td class="n">$8–12</td></tr>
+<tr><td>+ short brief and id table</td><td class="n">50–60 min</td><td class="n">$6–9</td></tr>
+<tr><td>+ code fills schedule.py's data</td><td class="n">30–40 min</td><td class="n">$4–7</td></tr>
+<tr><td>+ one merge pass, cache prewarm</td><td class="n">20–35 min</td><td class="n">$3–6</td></tr>
+</tbody></table></div>
+<p>The floor is set by the merge and the first code draft. 10 minutes for a 100-page protocol is not reachable without also splitting the work by arm or schedule; smaller protocols may get there.</p>
+
+<h2>How we will prove nothing is lost</h2>
+<ol>
+<li>Reuse CG03's saved readings and reviewer answers, so only the changed steps are paid for.</li>
+<li>Write the brief the old way and the new way. Code compares them: every visit, input, decision value, event case, path and rule id must still be present.</li>
+<li>Give both briefs to the same coder with the same fix-round limit. Run the same locked tests and simulation on both.</li>
+<li>Compare dates, windows, conditions, pending inputs and path transitions patient by patient. Keep a change only if nothing is lost; record any old errors the new run fixes separately.</li>
+<li>Measure time, calls, tokens, cache hits and cost per step from <code>costs.jsonl</code> and <code>machine_time.jsonl</code>.</li>
+</ol>
+
+<h2>Where we want your opinion</h2>
+<ol class="qs">
+<li><b>Is a short brief safe?</b> We plan to leave out background, procedure text and activities that change no date, while keeping every path and condition. Our guard is a code check that every extracted id and value still appears. Is that enough, or can a meaning be lost while every id survives?</li>
+<li><b>Code fills the program's data, model writes only the logic.</b> Is there a risk the model's logic and the code-filled rule-to-input map disagree in ways the checks would not catch?</li>
+<li><b>One merge pass instead of three.</b> Merges B1 and B2 read A's output today. Would a single pass on 52k tokens of readings settle conflicts as well, given the code checks afterwards?</li>
+<li><b>Parallel parts.</b> If the brief or code is split by arm or schedule, how should cross-part cases (withdrawal during an Arm A cycle, two events on one day) be owned so none is missed?</li>
+<li><b>Test coverage.</b> The simulation stops at 200 whole paths. Should reaching that limit count as incomplete coverage rather than a pass?</li>
+<li><b>Frameworks.</b> We considered LangGraph and a run memory. Our view is that they change how steps are wired, not how fast the model writes or which steps depend on others. Do you agree?</li>
+<li><b>Anything else</b> that would cut time or cost without touching the strong model, its reasoning effort or the checks.</li>
+</ol>
+<p class="meta">Related files: <code>docs/brief-pipeline-optimization-plan.md</code>, <code>docs/brief-cost-time-analysis-2026-12-11.md</code>, <code>docs/brief-pipeline-explained-2026-12-14.html</code>, <code>backend/brief_engine/narrative.py</code>, <code>template_writer.py</code>, <code>template_runner.py</code>, <code>code_tests.py</code>.</p>
+</div></div>
+
+<script>
+{
+const stages=[
+["Skeleton",1.2,"m"],["Tables + sweep (parallel)",2.5,"m"],["Merge A",4.4,"m"],["Merge B1",5.0,"m"],["Merge B2",3.8,"m"],["Fix-up",0.5,"m"],
+["Reviewer answers",0,"p"],["Apply answers",4.7,"m"],["Rules (3 at a time)",10.7,"m"],["Paths",5.4,"m"],["Where",5,"e"],
+["Test patients",4,"e"],["Coder + fix rounds",90,"e"]];
+const max=90;
+document.getElementById('chart').innerHTML=stages.map(([n,v,k])=>{
+const w=k==='p'?100:Math.max(1,v/max*100);
+const lab=k==='p'?'a person':(k==='e'?'about ':'')+(v>=60?Math.round(v/60*10)/10+' h':v+' min');
+return `<div class="lab">${n}</div><div><div class="bar ${k==='p'?'p':k==='e'?'e':''}" style="width:${w}%"></div></div><div class="val">${lab}</div>`}).join('');
+const steps=[
+["Skeleton","1 strong","118k / 8.5k","$0.65","69 s","whole protocol once"],
+["Tables","5 strong","62k / 17k","$0.63","148 s summed","one per schedule table"],
+["Sweep","33 cheap","482k / 74k","$1.40","422 s summed","4 pages per call"],
+["Merge A","1 strong","62k / 20.5k","$0.33","265 s","20k tokens of output"],
+["Merge B1","1 strong","83k / 20.5k","$0.37","302 s","waits for A"],
+["Merge B2","1 strong","117k / 20.3k","$0.44","230 s","waits for B1"],
+["Fix-up","1 strong","66k / 2.7k","$0.16","32 s","up to 2 rounds"],
+["Reviewer","person","34 questions","$0","longest wait",""],
+["Apply answers","1 strong","74k / 24.7k","$0.40","280 s","edits for 34 answers"],
+["Rules","25 strong","830k / 130k","$2.95","1,927 s summed","930 rules, 3 at a time"],
+["Paths","7 strong","922k / 19k","$2.04","324 s summed","153k prefix per call"],
+["Where","9 (by hand)","~1.3M / ~25k","~$2.8","~5 min","same prefix"],
+["Test patients","2 (by hand)","~160k in","~$0.6","~3–5 min","whole protocol each"],
+["Coder + fix rounds","up to 7 (by hand)","316k prefix + code","~$8–12","~1–2 h","whole file rewritten each round"]];
+const hd=["Step","Calls","Tokens in / out","Cost","Time","What sets the time"];
+document.getElementById('steps').innerHTML=steps.map(r=>'<tr>'+r.map((c,i)=>`<td data-l="${hd[i]}"${i>1&&i<5?' class="n"':''}>${c}</td>`).join('')+'</tr>').join('');
+const props=[
+["1","Prompt: write only what the schedule needs, every path and possibility, only from the protocol; drop default 'if input missing' clauses and block ids","Brief 186k → about 85–100k tokens; rules step about a third faster","Medium: needs the old/new comparison"],
+["2","Send the coder an id table from brief.json (visit days, windows, input types and choices) instead of the whole JSON; check text vs JSON in code","Coder request about 210k → 150–170k tokens","Low: facts stay in the brief text"],
+["3","Code fills schedule.py's data (rule text, rule inputs, visit lists); the model writes the logic only","First draft about 19 min → 1–2 min; fix rounds much cheaper","Low: same file, same checks"],
+["4","One merge pass instead of A → B1 → B2, coverage checked by code","About 8 min","Medium: needs the comparison"],
+["5","Cache prewarm instead of 'first call goes alone'; run memory inside the cached prefix","A few minutes, about $0.80","None"],
+["6","Apply answers: answers that confirm the brief need no model edit; changed ones are small targeted edits","About 2–3 min","Low"],
+["7","Fix rounds get only failing cases and the code they touch; stop after 2 rounds with no improvement","Several minutes and dollars","Low: only stops a stuck run"]];
+const ph=["#","Change","Saves (CG03, estimate)","Accuracy risk"];
+document.getElementById('props').innerHTML=props.map(r=>'<tr>'+r.map((c,i)=>`<td data-l="${ph[i]}">${c}</td>`).join('')+'</tr>').join('');
+}
+</script>

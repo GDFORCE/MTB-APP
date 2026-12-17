@@ -59,6 +59,12 @@ def rule_hosts(brief: Brief) -> dict[str, list[tuple[str, set[str]]]]:
         add(f"decisions:{d.id}", d.src, about([d.id, d.at], d.effect, d.what))
     for e in brief.events:
         add(f"events:{e.id}", e.src, about([e.id, *e.inputs], e.trigger, e.note, *[c.effect for c in e.effects]))
+    for item in brief.logic:                  # single-call merge: rules cite sweep rule ids directly
+        for r in item.sources:
+            out.setdefault(r, []).append((f"logic:{item.id}", about(item.applies_to, item.rule)))
+    for item in brief.structures:
+        for r in item.sources:
+            out.setdefault(r, []).append((f"structures:{item.id}", about(item.about, item.content)))
     return out
 
 
@@ -260,3 +266,81 @@ def narrative_coverage(brief: Brief, narrative: str) -> list[dict]:
         if sec.lower() not in narrative.lower():
             out.append(_issue("narrative_missing_section", sec, "required section missing from the narrative", "error"))
     return out
+
+
+# ------------------------------------------------------------------ skeleton (2026-12-15)
+_TIMED = re.compile(r"\b(day|week|month|cycle)\b|\d", re.I)
+
+
+def skeleton_issues(sk: Skeleton, doc=None) -> list[dict]:
+    """Right after the skeleton call, before any merge: every decision has its answers, every event its cases, each is
+    recorded by some site input, and a protocol that times visits asks at least one date when a patient is added
+    (PICN parallel hand run: the brief lost the screening and planned Day 1 dates and nothing noticed)."""
+    issues = []
+    idx = block_index(doc) if doc is not None else None
+    ids = {d.id for d in sk.decisions} | {e.id for e in sk.events}
+    visits = {v.id for v in sk.visits}
+    decided = {x for i in sk.inputs for x in i.decides}
+    for d in sk.decisions:
+        if len(d.answers) < 2:
+            issues.append(_issue("decision_without_answers", d.id, f"{len(d.answers)} answer(s): a decision needs every "
+                                 "possible answer the protocol gives"))
+        if d.id not in decided:
+            issues.append(_issue("decision_not_entered", d.id, "no input records its answer"))
+    for e in sk.events:
+        if not e.cases:
+            issues.append(_issue("event_without_cases", e.id, "no case: one case \"default\" at least"))
+        if e.id not in decided:
+            issues.append(_issue("event_not_entered", e.id, "no input records that it happened (its date)"))
+    timed = [v.id for v in sk.visits if _TIMED.search(v.timing_text or "")]
+    if timed and not any(i.asked == "initial" and i.type == "date" for i in sk.inputs):
+        issues.append(_issue("no_enrolment_date", "inputs", f"visits {timed[:6]} are timed but no date is asked when "
+                             "a patient is added (asked: initial, type: date)"))
+    seen = set()
+    for i in sk.inputs:
+        if i.id in seen:
+            issues.append(_issue("duplicate_input", i.id, "input id listed twice"))
+        seen.add(i.id)
+        if i.type == "choice" and not i.choices:
+            issues.append(_issue("choice_without_choices", i.id, "a choice input lists no choices"))
+        bad = [x for x in i.decides if x not in ids]
+        if bad:
+            issues.append(_issue("dangling_ref", i.id, f"decides ids the skeleton does not have: {bad}"))
+        at = i.asked.removeprefix("with ").strip()
+        if i.asked not in ("initial", "ongoing", "any") and at not in visits | ids:
+            issues.append(_issue("unknown_stage", i.id, f"asked {i.asked!r}: not initial/ongoing/any, a visit or "
+                                 "'with <event id>'", "warn"))
+        if not i.blocks:
+            issues.append(_issue("unsourced_input", i.id, "no block shows the protocol needs it", "warn"))
+    if idx is not None:
+        cites = ([(i.id, i.blocks) for i in sk.inputs] + [(f"{d.id}:{a.value}", a.blocks) for d in sk.decisions
+                                                           for a in d.answers]
+                 + [(f"{e.id}:{c.case}", c.blocks) for e in sk.events for c in e.cases])
+        for ref, blocks in cites:
+            for b in blocks:
+                if b not in idx:
+                    issues.append(_issue("unknown_block", ref, f"cites block {b}, not in the document", "warn"))
+    return issues
+
+
+def skeleton_kept(brief: Brief, sk: Skeleton | None) -> list[dict]:
+    """The brief keeps every site input, decision answer and event case the skeleton read from the protocol."""
+    if sk is None:
+        return []
+    issues = []
+    inputs = {i.id for i in brief.inputs}
+    dropped = {d.id for d in getattr(brief, "dropped", None) or []}     # left out on purpose, with a reason
+    for i in sk.inputs:
+        if i.id not in inputs and not (i.decides and set(i.decides) <= dropped):
+            issues.append(_issue("skeleton_input_lost", i.id, f"the skeleton found the site enters {i.what!r} "
+                                 f"(asked {i.asked}, blocks {i.blocks}) but the brief has no input {i.id}"))
+    decisions = {d.id: {str(v).casefold() for v in d.values or []} for d in brief.decisions}
+    for d in sk.decisions:
+        have = decisions.get(d.id)
+        if have is None:
+            continue                                  # a lost decision is skeleton_id_lost already
+        for a in d.answers:
+            if a.value.casefold() not in have:
+                issues.append(_issue("skeleton_answer_lost", d.id, f"answer {a.value!r} ({a.meaning}) is not among "
+                                     f"the brief's values {sorted(have)}"))
+    return issues

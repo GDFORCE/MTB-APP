@@ -200,3 +200,19 @@ def test_mark_variants_count_as_schedule():
     rows += [[f"A{k}"] + marks for k in range(2)]
     d = render.load(resp([{"page_number": 1, "items": [H("Schedule of Activities"), {"type": "table", "rows": rows}]}]))
     assert render.tables(d)[0]["is_soa"]
+
+
+def test_html_character_codes_become_characters_in_text_tables_and_the_word_check():
+    """PICN (2026-12-15): 266 "<" signs came through as "&#x3C;"; the model read the codes and the word check took
+    "x3c" for a lost word and appended three whole pages a second time."""
+    table = {"type": "table", "html": "<table><tr><td>Anemia</td><td>Hgb &#x3C;LLN - 10.0 g/dL</td></tr></table>",
+             "rows": [["Anemia", "Hgb &#x3C;LLN - 10.0 g/dL"]], "md": "", "bbox": None}
+    words = "Dose delay when ANC &#x3C; 1.5 or platelets &#x3C; 100; Cycle 2 &#x26; next cycles follow"
+    r = resp([{"page_number": 3, "success": True, "items": [T(words), table]}],
+             text=[{"page_number": 3, "text": words + " Anemia Hgb &#x3C;LLN - 10.0 g/dL"}])
+    d = render.load(r)
+    out = render.full_doc(d)
+    assert "&#x3C;" not in out and "&#x26;" not in out
+    assert "ANC < 1.5" in out and "Cycle 2 & next" in out and "Hgb <LLN - 10.0 g/dL" in out
+    assert d.pages[0].blocks[1].text == "Anemia | Hgb <LLN - 10.0 g/dL"
+    assert render.coverage(d) == [] and render.repair(d) == []

@@ -24,6 +24,7 @@
     "app/(app)/sponsor/brief-review.tsx",
     "app/(app)/clinical/brief-patient.tsx",
     "app/(app)/sponsor/add-trial.tsx",
+    "src/features/brief/UnsavedTrialPrompt.tsx",
     "app/(app)/clinical/add-patient.tsx",
     "app/(app)/clinical/patients.tsx",
     "app/(app)/clinical/trial-summary.tsx",

@@ -46,10 +46,25 @@ class Coll:
         return SimpleNamespace(matched_count=0)
 
 
+    def find(self, flt, projection=None):
+        hits = [copy.deepcopy({k: v for k, v in d.items() if k != "_id" or not projection or projection.get("_id", 1)})
+                for d in self.docs if _match(d, flt)]
+        async def to_list(length=None):
+            return hits if length is None else hits[:length]
+        return SimpleNamespace(to_list=to_list)
+
+    async def delete_one(self, flt):
+        for i, d in enumerate(self.docs):
+            if _match(d, flt):
+                del self.docs[i]
+                return SimpleNamespace(deleted_count=1)
+        return SimpleNamespace(deleted_count=0)
+
+
 class DB:
     def __init__(self):
         for name in ("trial_programs", "trial_flowmaps", "trial_kit_models", "patients", "trials",
-                     "trial_briefs", "trial_brief_history", "patient_brief_revisions"):
+                     "trial_briefs", "trial_brief_history", "patient_brief_revisions", "trial_drafts"):
             setattr(self, name, Coll())
 
     def __getitem__(self, name):

@@ -46,16 +46,60 @@ class VisitStub(BaseModel):
     timing_text: str           # "Week 2 / Day 15, +/-3" as written
 
 
+def _old_skeleton(data, **lists):
+    """Skeletons saved before 2026-12-15 have no answers / cases / inputs: they load with empty lists."""
+    if isinstance(data, dict):
+        for k, v in lists.items():
+            data.setdefault(k, v)
+    return data
+
+
+class AnswerStub(BaseModel):
+    value: str                 # a possible answer of the decision, as the protocol words it: "dose", "delay", "PD"
+    meaning: str               # what it means / when it applies ("ANC >= 1.5 x 10^9/L and platelets >= 100")
+    blocks: list[str]          # where the protocol states it
+
+
+class CaseStub(BaseModel):
+    case: str                  # one way the event can play out: "removed_from_study", "continues", "counts_low"
+    effect: str                # what the protocol says changes in that case, one line
+    blocks: list[str]
+
+
+class InputStub(BaseModel):
+    """Something the site enters for the schedule to be computed (2026-12-15: read with the skeleton, so the merge
+    can no longer lose one; PICN's brief lost the screening and planned Day 1 dates)."""
+    id: str                    # snake_case: screening_date, day1_date, anc_value, d3_answer, e4_date
+    what: str                  # what is entered, in plain words
+    type: str                  # date | bool | choice | number | text
+    choices: list[str]         # for a choice: the allowed answers; else []
+    asked: str                 # initial (when the patient is added) | <visit id> | with <event id> | ongoing | any
+    decides: list[str]         # decision / event ids this entry settles or records
+    blocks: list[str]          # where the protocol shows it is needed
+
+
 class DecisionStub(BaseModel):
     id: str                    # D1 ...
     what: str
     at_visit: Optional[str]
+    answers: list[AnswerStub]  # every possible answer the protocol gives
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old(cls, data):
+        return _old_skeleton(data, answers=[])
 
 
 class EventStub(BaseModel):
     id: str                    # E1 ...
     name: str
     trigger: str
+    cases: list[CaseStub]      # every way the protocol says it can play out ([one] when it has a single effect)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old(cls, data):
+        return _old_skeleton(data, cases=[])
 
 
 class Skeleton(BaseModel):
@@ -66,7 +110,13 @@ class Skeleton(BaseModel):
     visits: list[VisitStub]
     decisions: list[DecisionStub]
     events: list[EventStub]
+    inputs: list[InputStub]    # everything the site enters, and when it is asked
     schedule_table_ids: list[str]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _old(cls, data):
+        return _old_skeleton(data, inputs=[])
 
 
 # ------------------------------------------------------------------ stage 2
@@ -348,7 +398,42 @@ class BriefB(BaseModel):       # logic half = B1 + B2
     dropped: list[Dropped]
 
 
+class LogicItem(BaseModel):
+    """One scheduling rule of the single-call coder brief (BRIEF_MERGE=single), written once. `rule` is in whatever form
+    fits it best (WHEN/THEN prose, compact JSON, a formula, pseudocode); `sources` are sweep rule ids, from which code
+    works out pages and blocks."""
+    id: str                    # L1, L2 ...
+    applies_to: list[str]      # visit / decision / event / input / period / schedule / arm ids it concerns
+    case: str                  # the decision value or event case it is for ("" = every case)
+    rule: str
+    inputs: list[str]          # input ids it reads
+    if_missing: str            # what happens while an input it needs is not entered ("" = needs none)
+    changes_dates: bool
+    sources: list[str]
+
+
+class Structure(BaseModel):
+    """A protocol-wide representation the model chose (decision table, state machine, cycle definition, formula set...):
+    `form` is its own name for it, `content` JSON or text."""
+    id: str                    # X1 ...
+    about: list[str]
+    form: str
+    content: str
+    sources: list[str]
+
+
+class PathItem(BaseModel):
+    id: str                    # P1 ...
+    text: str                  # trigger, ordered visits, timing, end
+    logic: list[str]           # LogicItem ids the path follows
+
+
 class Brief(BriefA, BriefB):
+    # Only the single-call merge (BRIEF_MERGE=single) fills these; the staged merge leaves them empty.
+    logic: list[LogicItem] = []
+    structures: list[Structure] = []
+    paths: list[PathItem] = []
+
     @model_validator(mode="before")
     @classmethod
     def _old_files(cls, data):
@@ -380,3 +465,203 @@ class Edit(BaseModel):
 
 class Edits(BaseModel):
     edits: list[Edit]
+
+
+# ------------------------------------------------------------------ single-call merge (BRIEF_MERGE=single)
+# The model's answer. Code builds everything the extraction already holds (protocol, schedules, visits' table timing,
+# activities, every src) and converts this into a Brief. No Optional fields: Claude's strict schemas allow few unions.
+class SConvention(BaseModel):
+    anchor_visit: str
+    day_zero_exists: bool
+    week_to_day: str
+    target_date: str
+    targets_from: str
+    sources: list[str]
+
+
+class SScheduleChoice(BaseModel):
+    schedule: str
+    selected_by: str           # input/decision id; "" when there is one schedule
+
+
+class SPeriod(BaseModel):
+    id: str
+    from_visit: str
+    to_visit: str
+    max_weeks: float           # -1 = not stated
+    extendable_by: str         # event id, "" = none
+    sources: list[str]
+
+
+class SArm(BaseModel):
+    id: str
+    at_visit: str
+    ratio: str
+    arms: list[str]
+    rule: str
+    changes_dates: bool
+    sources: list[str]
+
+
+class SDosing(BaseModel):
+    route: str
+    every: str
+    total_doses: int           # -1 = not stated
+    at_visits: list[str]
+    rules: list[str]
+    sources: list[str]
+
+
+class SVisit(BaseModel):
+    id: str
+    anchor: str
+    dose: int                  # dose number at this visit, -1 = none
+    last_dose: bool
+    set_json: str              # JSON object of visit fields that differ from the table or that no table gives, "{}"
+    sources: list[str]
+
+
+class SInput(BaseModel):
+    id: str
+    type: Literal["date", "bool", "choice", "number", "text", "map"]
+    stage: str
+    choices: list[str]
+    triggers: list[str]
+    asked_at: str              # where and when it is asked on each schedule/arm/path
+    note: str
+
+
+class SDecision(BaseModel):
+    id: str
+    what: str
+    at: str
+    values: list[str]
+    changes_dates: bool
+    sources: list[str]
+
+
+class SEvent(BaseModel):
+    id: str
+    name: str
+    trigger: str
+    inputs: list[str]
+    cases: list[str]
+    changes_dates: bool
+    note: str
+    sources: list[str]
+
+
+class SRelation(BaseModel):
+    frm: str
+    to: str
+    rule: str
+    sources: list[str]
+
+
+class OptionPatch(BaseModel):
+    option: int                # index into the conflict's options
+    edits: list[Edit]          # what the brief must change when the reviewer picks it (empty for the assumption)
+
+
+class SConflict(BaseModel):
+    id: str
+    issue: str
+    side_a: str
+    side_a_sources: list[str]
+    side_b: str
+    side_b_sources: list[str]
+    assumption: str
+    needs_human: bool
+    question: str
+    options: list[str]
+    patches: list[OptionPatch]
+
+
+class Accounted(BaseModel):
+    rule_id: str
+    how: Literal["table", "not_scheduling"]
+    where: str                 # table: the table / activity / visit id holding it; not_scheduling: the reason
+
+
+class SingleBrief(BaseModel):
+    time_convention: SConvention
+    schedules: list[SScheduleChoice]
+    periods: list[SPeriod]
+    arms: list[SArm]
+    dosing: SDosing
+    visits: list[SVisit]
+    inputs: list[SInput]
+    decisions: list[SDecision]
+    events: list[SEvent]
+    relations: list[SRelation]
+    logic: list[LogicItem]
+    structures: list[Structure]
+    paths: list[PathItem]
+    conflicts: list[SConflict]
+    accounted: list[Accounted]
+    dropped: list[Dropped]
+
+
+class MeaningProblem(BaseModel):
+    rule_id: str
+    item: str                  # the brief item that carries the rule (L3, relation, D4 ...), "" when nothing does
+    problem: str
+    severity: Literal["error", "warn"]
+
+
+class VerifyOut(BaseModel):
+    problems: list[MeaningProblem]
+
+
+class ProtocolQuote(BaseModel):
+    page: int
+    quote: str                 # words copied from that page (an ellipsis may join two parts of it)
+
+
+class QuestionCheck(BaseModel):
+    """The meaning check's verdict on one reviewer question (2026-12-16, owner: ask only what the protocol leaves open
+    or contradicts AND changes the schedule; never what it already answers)."""
+    conflict_id: str
+    verdict: Literal["answered", "app_handled", "needs_human"]
+    option: int                # answered/app_handled: the option the protocol gives (0 = the brief's assumption);
+                               # -1 when the protocol's answer is none of the options
+    answer: str                # the protocol's answer in one line ("" for needs_human)
+    quotes: list[ProtocolQuote]  # answered: the passage(s) that settle it; needs_human: the passages behind each reading
+    why: str
+
+
+class QuestionCheckOut(BaseModel):
+    checks: list[QuestionCheck]
+
+
+# ------------------------------------------------------------------ parallel focused merge (BRIEF_MERGE=parallel)
+class Part(BaseModel):
+    """One focused call's answer. Every call gets the same shape; its role says which lists it owns (the others stay
+    empty). time_convention and dosing are lists (0 or 1) so a role that does not own them can leave them out."""
+    time_convention: list[SConvention]
+    schedules: list[SScheduleChoice]
+    periods: list[SPeriod]
+    arms: list[SArm]
+    dosing: list[SDosing]
+    visits: list[SVisit]
+    inputs: list[SInput]
+    decisions: list[SDecision]
+    events: list[SEvent]
+    relations: list[SRelation]
+    logic: list[LogicItem]
+    structures: list[Structure]
+    paths: list[PathItem]
+    conflicts: list[SConflict]
+    accounted: list[Accounted]
+    dropped: list[Dropped]
+
+
+class ReviewOut(BaseModel):
+    """The global consistency review: only additions and corrections, never the brief again."""
+    edits: list[Edit]
+    conflicts: list[SConflict]
+    accounted: list[Accounted]
+
+
+class Ack(BaseModel):
+    ok: bool

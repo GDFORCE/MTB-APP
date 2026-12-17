@@ -26,8 +26,9 @@ test("a visit row carries its rules, a rule count and a red tag for rules the te
   ] };
   const rows = patientSections(outline, result).sections.flatMap((x) => x.rows);
   assert.equal(rows[0].conditions?.length, 2);
-  assert.deepEqual(rows[0].tags.map((t) => t.text), ["2 rules"]);
-  assert.deepEqual(rows[1].tags.map((t) => t.text), ["2 rules", "1 not shown by template"]);
+  // Rules are kept on the row but never shown to site staff as tags.
+  assert.deepEqual(rows[0].tags.map((t) => t.text), []);
+  assert.deepEqual(rows[1].tags.map((t) => t.text), []);
 });
 
 test("conditions are grouped with the ones that apply first and unknown states kept", () => {

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import template_writer as tw  # noqa: E402
 
 BRIEF = {"time_convention": {"anchor_visit": "V1", "day_zero_exists": False},
+         "inputs": [{"id": "start_date", "type": "date", "stage": "initial"}],
          "visits": [{"id": "V1", "day": 1, "anchor": "V1"}, {"id": "V2", "day": 15, "anchor": "V1"}],
          "decisions": [{"id": "D1", "at": "V2"}]}
 MD = """### Scheduling rules for the programmer
@@ -23,7 +24,8 @@ BASE = '''from datetime import date, timedelta
 def nominal_dates(a): return {"V1": a.isoformat(), "V2": (a + timedelta(days=14)).isoformat()}
 def generate_schedule(inp, today):
     flags = [{"rule": "S2", "msg": "stopped"}] if inp.get("eligible") is False else []
-    rows = [{"id": v, "visit": v, "n": 1, "status": "done" if v in (inp.get("actual_visit_dates") or {}) else "planned", "rules": ["S1"], "conditions": COND.get(v, [])} for v in ("V1", "V2")]
+    a = date.fromisoformat(inp["start_date"]) if inp.get("start_date") else None
+    rows = [{"id": v, "visit": v, "n": 1, "target": (a + timedelta(days=d)).isoformat() if a else None, "status": "done" if v in (inp.get("actual_visit_dates") or {}) else "planned", "rules": ["S1"], "conditions": COND.get(v, [])} for v, d in (("V1", 0), ("V2", 14))]
     return {"visits": rows, "flags": flags, "pending_inputs": [], "ended": None}
 PATH_EXAMPLES = {"P1": {"today": "2027-01-04"}}
 BRIEF_DISAGREEMENTS = []
@@ -107,7 +109,20 @@ def generate_schedule(inp, today):
     assert ok and "2/2" in lines[0]
 
 
-SIM_BRIEF = {"time_convention": {"anchor_visit": "V1"},
+def test_fixed_visits_with_no_enrolment_date_fail_instead_of_skipping():
+    """PICN parallel hand run, 2026-12-15: the brief asked no date at enrolment, the check said "skipped" and passed,
+    and the simulation passed too because every undated visit had a pending input (V2's actual date) naming it."""
+    import template_runner as tr
+    brief = {"inputs": [{"id": "actual_visit_dates", "type": "map", "stage": "ongoing"}],
+             "visits": [{"id": "V1", "day": 1}, {"id": "V2", "day": 29}]}
+    code = 'def generate_schedule(inp, today):\n    return {"visits": []}\n'
+    ok, lines = tr.check_enrolment(tr.load(code), brief)
+    assert not ok and "NO START DATE" in lines[0]
+    ok, lines = tr.check_enrolment(tr.load(code), {"inputs": [], "visits": [{"id": "UNS", "day": None}]})
+    assert ok and "no fixed-day visits" in lines[0]
+
+
+SIM_BRIEF ={"time_convention": {"anchor_visit": "V1"},
              "inputs": [{"id": "start_date", "type": "date", "stage": "initial"},
                         {"id": "stop_date", "type": "date", "stage": "any"},
                         {"id": "ok", "type": "choice", "choices": ["yes", "no"], "triggers": ["D1"]}],

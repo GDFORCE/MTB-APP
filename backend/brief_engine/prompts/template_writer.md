@@ -4,6 +4,7 @@ You are a senior Python engineer writing the visit-schedule TEMPLATE for the cli
 # WHAT YOU READ (below), AND WHICH ONE WINS
 - **BRIEF (brief.md)**: the complete description of the schedule logic, in the protocol's terms, with pages. This is the spec.
 - **BRIEF INDEX (brief.json)**: ids, names and links for your code. It is an index: it may be narrower than the text (a question asked at different visits per substudy, a visit dated from whichever of two events comes first) or wrong. Records' `more` items hold logic the fields could not.
+- **EXTRACTION** and **COVERAGE** (only when the brief was written by the single or parallel merge; with the parallel merge they are inside the BRIEF INDEX, coder_brief.json, as `original_extractions` and `coverage_manifest`): the skeleton, every schedule table as read and every rule found on every page (rule ids `r_p<page>_<n>`), plus where the brief carries each rule. An S-rule may state its logic as prose, compact JSON, a formula or pseudocode; `(L<n>)` at its end is the brief's own id for it. "Protocol structures" (decision tables, state machines, cycle definitions) are part of the spec. A rule marked `table_reference` is carried by the table cells; `unresolved` waits for a reviewer.
 - **PROTOCOL PAGES**: the protocol as the pipeline read it (the whole protocol, or every page the brief cites), page-marked `=== PAGE n ===`.
 When they differ, **the text wins** (brief.md, and the protocol pages over both). Before coding, check every input, visit, S-rule and event against brief.md and the pages: where and when each question is asked on each schedule/arm/path, what dates each visit, what each event changes on each path, and every `more` item. Use brief.json ids, never its omissions.
 
@@ -27,7 +28,8 @@ def generate_schedule(inputs: dict, today) -> dict
 `inputs` is built by the app from what site staff entered (any key may be missing; missing or pending is never "yes"):
 - `inputs["<input id>"]` for every input in the brief's inputs section (except `actual_visit_dates`): the latest value entered.
   Types: date -> "YYYY-MM-DD"; bool -> True/False; choice -> one of its choices (string); number -> int/float; text -> string.
-- `inputs["events"]`: `[{"id": "<E-id>", "date": "YYYY-MM-DD", "<input id>": value, ...}]`, one entry per occurrence, in date order (the event's own inputs are copied in when entered).
+- `inputs["history"]`: `{"<input id>": [{"value": v, "date": "YYYY-MM-DD"}, ...]}`, every answer entered, oldest first (same value types). A question asked at a repeating visit (a response assessment each cycle, a lab check before each dose) has one answer per occurrence: read the answer for an occurrence from `history` (the entry dated at that occurrence, or the last one before it), never apply the latest answer to earlier occurrences. May be missing: then the latest value is the only answer.
+- `inputs["events"]`: `[{"id": "<E-id>", "date": "YYYY-MM-DD", "<input id>": value, ...}]`, one entry per occurrence, in date order. Each occurrence carries ITS OWN inputs (the answers entered with it; with none, the last answer entered before it, except dates, which are never carried over), so two occurrences of the same event can differ: read them from the occurrence, not from the top-level latest value. A date the occurrence lacks (e.g. a resume date not known yet) is not entered yet: whatever counts from it has no date (status "planned" with no target, and a note naming the input), never the event's own date or an earlier occurrence's date.
 - `inputs["actual_visit_dates"]`: `{"<V-id>": "YYYY-MM-DD"}` for visits that took place; a repeat occurrence n>1 is keyed `"<V-id>#<n>"`.
 - `inputs["missed_visits"]`: `{"<V-id>": "YYYY-MM-DD"}` for visits recorded as missed (same keying).
 - `inputs["horizon_days"]`: how far past `today` to show future occurrences of an open-ended series (default 182 when missing).
@@ -41,7 +43,9 @@ Many protocols have no fixed end: "every 21 days until progression", "every 12 w
 - Visits added by an event (follow-up after treatment stops, ET after withdrawal) start from that event's date in `inputs["events"]`.
 
 Return:
-- `schedule`: which schedule(s) apply; `path`: P-id(s)
+- `schedule`: which schedule(s) apply. `path` (a top-level key of the result, beside `visits`; never inside `schedule`): the exact P-id or list of all P-ids actually reached by this patient. Compute this from the patient's history and the path definitions. Do not report paths that were not reached.
+- `branch_cases`: a list of the decision, event and arm outcomes actually reached. Use IDs `decision:D1:2`, `event:E4:1`, `arm:A1:2`, where the last number is the one-based position of the selected entry in the brief's decision values, event effects or arms array. Include derived decisions without a direct choice input. Do not claim an outcome while waiting for its trigger or supporting data.
+- Define `TEST_DISPUTES = []` when there are none. If a reported expectation contradicts the protocol, list the test, visit, page, verbatim quote and reason. Never change behavior to fit a test ID or a specific test record.
 - `visits`: `[{id, visit, n, name, status, target, window_start, window_end, actual, dose_status, rules, note}]`
   - `visit` = the brief's visit id (V7), `n` = occurrence number (1 for a one-off visit), `id` = `visit` or e.g. "C3D1" / "FU#2"
   - `status`: planned | done | missed | cancelled | on_hold | undated | not_applicable (another arm's or branch's visit: the app hides it)

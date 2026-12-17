@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brief pipeline explained</title>
+<meta name="claude:search" content="A technical explainer of a protocol-to-schedule pipeline: how a clinical trial protocol PDF is parsed, extracted into a skeleton, tables and rules, merged into a brief, written up as numbered rules and paths, handed to a code writer and tested. Laid out like a timetable with stage-by-stage tables, cost bars and real figures from one run.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#111,#f2f2f2);--grey:light-dark(#6b6b6b,#a3a3a3);--rule:light-dark(#e3e3e3,#2a2a2a);--soft:light-dark(#f4f4f4,#181818);--red:#e4002b}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:20px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Archivo,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-stretch:112%;font-weight:800;line-height:1.05;margin:0 0 .5em}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(26px,3.2vw,36px);border-top:6px solid var(--ink);padding-top:14px;margin-top:0}
+h3{font-size:20px;margin-top:1.6em}
+p,li{max-width:72ch}
+.lead{font-size:18px}
+.grey{color:var(--grey)}
+.red{color:var(--red)}
+nav{display:flex;flex-wrap:wrap;gap:6px 18px;font-weight:600;border-block:1px solid var(--rule);padding-block:10px}
+nav a{color:var(--ink);text-decoration:none}nav a:hover{color:var(--red)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:0;border-top:1px solid var(--rule);margin-top:24px}
+.figs div{padding:14px 12px 14px 0;border-bottom:1px solid var(--rule)}
+.figs b{display:block;font-size:clamp(30px,4vw,44px);font-stretch:112%;font-weight:800;line-height:1}
+.figs span{color:var(--grey);font-size:14px}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:2px;margin-top:20px;background:var(--rule);border:2px solid var(--ink)}
+.flow div{background:var(--bg);padding:12px}
+.flow b{display:block;font-stretch:112%;font-size:17px}
+.flow i{font-style:normal;color:var(--grey);font-size:14px;display:block}
+.flow em{font-style:normal;color:var(--red);font-weight:700;font-size:14px}
+.flow .ai{border-top:4px solid var(--red)}
+.flow .code{border-top:4px solid var(--ink)}
+.key{font-size:14px;color:var(--grey);margin-top:8px}
+.key s{display:inline-block;width:22px;height:4px;vertical-align:middle;margin-right:6px;text-decoration:none}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px 8px 0;border-bottom:1px solid var(--rule)}
+th{font-weight:700;border-bottom:2px solid var(--ink)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+.bars{display:grid;gap:6px;margin-top:12px}
+.bar{display:grid;grid-template-columns:150px minmax(0,1fr) 70px;gap:10px;align-items:center;font-size:14px}
+.bar u{display:block;height:14px;background:var(--ink);text-decoration:none}
+.bar u.r{background:var(--red)}
+.bar span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+code{font-family:ui-monospace,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--soft);padding:14px;font-size:13px;line-height:1.5;border-left:4px solid var(--ink);white-space:pre-wrap;word-break:break-word}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:28px}
+.note{border-left:4px solid var(--red);padding:4px 0 4px 14px;margin:18px 0}
+ul{padding-left:20px}
+li{margin:4px 0}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--grey)}.stack td:empty{display:none}.bar{grid-template-columns:110px minmax(0,1fr) 56px}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band">
+<div class="in">
+<p class="grey">MTB brief engine · branch brief-only · read from the code and the CG03-EOC run, 14 Dec 2026</p>
+<h1>A protocol PDF becomes 930 numbered rules, and a coder turns them into one Python file</h1>
+<p class="lead">The pipeline reads the protocol three ways (a skeleton of ids, each schedule table, and every rule found page by page), merges those readings in three model calls without looking at the PDF again, writes a rule-by-rule brief, then asks a model to code <code>schedule.py</code> against locked test patients. For CG03 that was <b>93 model calls</b> and <b>$9.36</b> on the paid steps. The coder's request was <b>316k tokens</b>, and the template still fails the check.</p>
+<div class="figs">
+<div><b>474</b><span>rules found by the sweep</span></div>
+<div><b>930</b><span>numbered rules (S1–S930) in brief.md</span></div>
+<div><b>152</b><span>patient paths (P1–P152)</span></div>
+<div><b>34</b><span>questions for the reviewer</span></div>
+<div><b>316k</b><span>tokens sent to the coder</span></div>
+<div><b class="red">Fails</b><span>template check (enrolment)</span></div>
+</div>
+</div>
+</header>
+
+<section class="band" style="padding-top:0">
+<div class="in">
+<nav class="scroll"><a href="#flow">The flow</a><a href="#parse">Parse</a><a href="#extract">Extraction</a><a href="#merge">Merge</a><a href="#brief">The brief</a><a href="#coder">What the coder gets</a><a href="#tests">How testing works</a><a href="#cg03">CG03 results</a><a href="#gaps">Weak points</a></nav>
+
+<div id="flow" class="flow" role="list" aria-label="Pipeline stages in order">
+<div class="code" role="listitem"><b>1 Parse</b><i>LlamaParse → page blocks <code>p38_b12</code></i><em>no model</em></div>
+<div class="ai" role="listitem"><b>2 Skeleton</b><i>whole protocol → ids only</i><em>1 call · strong</em></div>
+<div class="ai" role="listitem"><b>3 Tables</b><i>each schedule table + footnotes</i><em>1 call per table</em></div>
+<div class="ai" role="listitem"><b>4 Sweep</b><i>4 pages at a time, every rule</i><em>~33 calls · cheap</em></div>
+<div class="ai" role="listitem"><b>5 Merge A · B1 · B2</b><i>skeleton + tables + rules, no PDF</i><em>3 calls · strong</em></div>
+<div class="code" role="listitem"><b>6 Checks + fix-up</b><i>code checks, up to 2 edit rounds</i><em>0–2 calls</em></div>
+<div class="code" role="listitem"><b>7 Reviewer</b><i>answers multiple-choice questions</i><em>a person</em></div>
+<div class="ai" role="listitem"><b>8 Apply answers</b><i>edits that make JSON match</i><em>1 call</em></div>
+<div class="ai" role="listitem"><b>9 Narrative</b><i>S-rules, P-paths, "where"</i><em>batches of 12</em></div>
+<div class="code" role="listitem"><b>10 Handoff</b><i>brief.md, brief.json, report.md</i><em>no model</em></div>
+<div class="ai" role="listitem"><b>11 Test patients</b><i>locked set + unseen second set</i><em>written before code</em></div>
+<div class="ai" role="listitem"><b>12 Coder</b><i>writes schedule.py, then fixes</i><em>1 + up to 6 rounds</em></div>
+</div>
+<p class="key"><s style="background:var(--red)"></s>a model call &nbsp; <s style="background:var(--ink)"></s>code or a person</p>
+</div>
+</section>
+
+<section class="band" id="parse">
+<div class="in">
+<h2>Parse: every block of text gets an id the model must cite</h2>
+<div class="two">
+<div>
+<p>The upload is read once by LlamaParse into <code>01_parse.json</code> (when there is no LlamaParse key, the PDF's own text is used and tables lose their layout). <code>render.py</code> turns it into page-marked text where every block has an id: <code>p&lt;page&gt;_b&lt;n&gt;</code>. Every later fact must cite these ids, and code drops any id that doesn't exist.</p>
+<ul>
+<li>Headers and footers are skipped as page boilerplate.</li>
+<li>Tables are sent as HTML with merged cells kept. A table continued on the next page is found and joined, and the text blocks after it (where footnotes live) travel with it.</li>
+<li>A failed page falls back to the page's markdown, then plain text, with a warning.</li>
+<li><b>Coverage check:</b> for each page, what share of LlamaParse's own words reached our text. Under 90%, the whole page text is appended as <code>[p&lt;n&gt;_raw]</code> so nothing is lost.</li>
+</ul>
+</div>
+<div>
+<h3 style="margin-top:0">On CG03</h3>
+<ul>
+<li>100 pages.</li>
+<li>Page 9 (86% coverage) and page 77 (88%) were repaired with their raw text.</li>
+<li>The parser version was not pinned ("latest"), so a rerun could read the PDF differently.</li>
+</ul>
+<p>The sweep reads the document in <b>4-page chunks with a 1-page overlap</b>, so a rule that crosses a page break is seen whole.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="extract">
+<div class="in">
+<h2>Extraction: three separate readings of the protocol</h2>
+<p>The skeleton must run first, because the other two readings attach everything to its ids. Tables and sweep then run at the same time. Each reply is forced into a fixed JSON shape (<code>schema.py</code>), so the model can't skip fields or return free text.</p>
+
+<h3>2 · Skeleton: the ids everything else hangs on</h3>
+<div class="scroll"><table class="stack"><thead><tr><th>Field</th><th>What is extracted</th><th class="n">CG03</th></tr></thead><tbody>
+<tr><td>protocol</td><td>id, title, version, sponsor, one-line design, max weeks per patient</td><td class="n">1</td></tr>
+<tr><td>time_convention_hint</td><td>what is Day 1 / Week 0, whether a Day 0 exists, how weeks map to days</td><td class="n">1</td></tr>
+<tr><td>schedules</td><td>each separate visit table a patient follows; "main" when there is only one</td><td class="n">1</td></tr>
+<tr><td>periods</td><td>screening, treatment, follow-up… in order</td><td class="n">4</td></tr>
+<tr><td>visits</td><td>every planned visit or contact, incl. phone, ET, EOS; timing exactly as written; a repeating column is one id</td><td class="n">22</td></tr>
+<tr><td>decisions</td><td>every point where something is decided: randomisation, response, eligibility, dose step…</td><td class="n">12</td></tr>
+<tr><td>events</td><td>every unplanned occurrence that changes the plan: withdrawal, pregnancy, progression, AE holds…</td><td class="n">27</td></tr>
+<tr><td>schedule_table_ids</td><td>block ids of every schedule-of-assessments table</td><td class="n">5</td></tr>
+</tbody></table></div>
+
+<h3>3 · Tables: one call per schedule table</h3>
+<p>Each table is sent with the skeleton and the text after it. The model returns one entry per column and one per row:</p>
+<ul>
+<li><b>Visits (columns):</b> name, period, week as written, day or day range, window before and after, and mode (onsite, telephone, home, remote).</li>
+<li><b>Activities (rows):</b> snake_case name, variant (full or abbreviated, serum or urine), which visits are marked, a condition from footnotes, and a timing note (pre-dose, within 2 h…).</li>
+<li><b>Footnotes used</b>, and table notes that are scheduling rules.</li>
+</ul>
+<p>CG03 had 5 tables, giving <b>26 visit columns</b> and <b>55 activity rows</b>. The prompt warns about the most common error: marks shifted one column over.</p>
+
+<h3>4 · Sweep: every rule, page by page</h3>
+<div class="two">
+<div>
+<p>Each 4-page chunk goes to the cheap model with the skeleton. It must report every rule that changes <b>when</b>, <b>whether</b> or <b>what</b> happens at a visit, and recall matters more than precision. Each rule carries:</p>
+<ul>
+<li><code>blocks</code> (1–3 cited ids) and <code>kind</code>, from a fixed list of 12</li>
+<li><code>applies_to</code>: the skeleton ids it concerns</li>
+<li><code>when</code> and <code>then</code> in plain words, with exact numbers</li>
+<li><code>changes_dates</code>: yes, no or unknown</li>
+<li><code>new_entity</code>: anything the skeleton is missing</li>
+</ul>
+<p>Then code (not the model) drops ids that don't exist or are outside the chunk, removes overlap duplicates, and numbers each rule <code>r_p&lt;page&gt;_&lt;n&gt;</code>.</p>
+</div>
+<div>
+<p><b>CG03: 474 rules</b>, by kind</p>
+<div class="bars" id="kinds"></div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="merge">
+<div class="in">
+<h2>Merge: three model calls build the brief without seeing the PDF</h2>
+<p>The merge input is only <b>skeleton + table results + all 474 rules</b>. It is smaller, and every fact in it already has a page and block. It is split into three calls so each answer stays focused. On Claude, part A is split again into two calls (visits first, then the rest), because Claude limits how complex a strict schema can be.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Call</th><th>Fills</th><th class="n">Tokens in</th><th class="n">Tokens out</th><th class="n">Time</th><th class="n">Cost</th></tr></thead><tbody>
+<tr><td><b>A · structure</b></td><td>protocol, time convention (anchor, Day 0, week→day formula, how targets are counted), schedules, periods, arms, dosing, visits (day, window, anchor, mode, dose number, full repeat rule in <code>note</code>), activities</td><td class="n">61.5k</td><td class="n">20.5k</td><td class="n">4 min 25 s</td><td class="n">$0.33</td></tr>
+<tr><td><b>B1 · logic</b></td><td>relations (what is timed from what), decisions (where asked, each answer's effect, repeat and stop), events (trigger, inputs, effects per case), inputs (type, stage, choices, what each one drives)</td><td class="n">82.5k</td><td class="n">20.5k</td><td class="n">5 min 2 s</td><td class="n">$0.37</td></tr>
+<tr><td><b>B2 · conflicts</b></td><td>conflicts (disagreements, gaps, impossible values) with a reviewer question and 2–4 options, <code>not_scheduling</code> (rules that change nothing, with a reason), <code>dropped</code> (skeleton ids rightly left out)</td><td class="n">117.2k</td><td class="n">20.3k</td><td class="n">3 min 50 s</td><td class="n">$0.44</td></tr>
+</tbody></table></div>
+<p>The three calls run one after another, about <b>13 minutes</b> on CG03. Between B1 and B2, code works out which rules are still unused and which skeleton events or decisions B1 dropped. B2 must place them or say why they don't matter.</p>
+
+<h3>Rules the merge follows</h3>
+<div class="two">
+<ul>
+<li>Cite each rule on the record it is <b>about</b>, never on a broad catch-all.</li>
+<li>Keep "stops treatment" and "leaves the study" as separate events.</li>
+<li>Every record has <code>more</code>: logic its fields can't hold, kept in full with pages. Nothing may be shortened to fit a field.</li>
+</ul>
+<ul>
+<li>Ask the reviewer only what the protocol doesn't answer. Check footnotes and definitions first, do the arithmetic, and take the majority reading when a rule is stated several ways.</li>
+<li>A question is needed only when the answer changes a date, a window, whether a visit happens, dosing, or which schedule a patient follows.</li>
+</ul>
+</div>
+
+<h3>After the merge: code checks, fix-up, reviewer, apply</h3>
+<ul>
+<li><b>Checks (free):</b>
+ <ul>
+ <li>every sweep rule is used or excluded with a reason;</li>
+ <li>every cited block exists;</li>
+ <li>no duplicate ids, and every reference points at something real;</li>
+ <li>every skeleton and table visit made it into the brief;</li>
+ <li>schedules are consistent;</li>
+ <li>week and day agree (Week 2 = Day 15 when there is no Day 0).</li>
+ </ul></li>
+<li><b>Fix-up (up to 2 rounds):</b> the model returns targeted path edits, such as <code>events[id=E4].src.rules[+]</code>. Code applies them one by one and refuses any edit that breaks the brief or rewrites an existing reviewer question. CG03 needed 1 call (32 s).</li>
+<li><b>Reviewer:</b> the pipeline stops until the open questions are answered. CG03 had <b>50 conflicts, 34 of them for a person</b>.</li>
+<li><b>Apply answers:</b> one call proposes the smallest edits that make the JSON agree with each answer (CG03: 4 min 40 s, $0.40).</li>
+</ul>
+
+<h3>What the merged brief held on CG03</h3>
+<div class="scroll"><table><thead><tr><th>Visits</th><th>Activities</th><th>Relations</th><th>Decisions</th><th>Events</th><th>Inputs</th><th>Conflicts</th><th>Not scheduling</th></tr></thead>
+<tbody><tr><td>22</td><td>69</td><td>42</td><td>12</td><td>26</td><td>32</td><td>50</td><td>75</td></tr></tbody></table></div>
+<p class="grey">Also: 4 periods, 2 arms, 1 dropped skeleton id and 23 <code>more</code> items (final brief, after answers). The final report had 0 open errors and 16 warnings, mostly rules marked "duplicate" that do change dates.</p>
+</div>
+</section>
+
+<section class="band" id="brief">
+<div class="in">
+<h2>The brief: brief.md is the full description, brief.json the index</h2>
+<div class="two">
+<div>
+<h3 style="margin-top:0">brief.json: one record per thing, each with pages</h3>
+<ul>
+<li><b>time_convention:</b> anchor visit, Day 0 yes/no, week→day formula, how a target date is computed, and whether targets count from the actual anchor or the previous visit</li>
+<li><b>visits:</b> id, schedule, period, week, day or range, windows, anchor, mode, dose number, last dose, note</li>
+<li><b>activities:</b> name, variant, visits, condition, note</li>
+<li><b>relations:</b> from → to, plus a formula such as "ET = last dose + 28 d"</li>
+<li><b>decisions:</b> what, asked at, values, changes dates, effect</li>
+<li><b>events:</b> trigger, inputs, effects per case, changes dates</li>
+<li><b>inputs:</b> what the site enters — type, stage, choices, what it drives</li>
+<li><b>conflicts:</b> question, options, the reviewer's answer</li>
+</ul>
+<p>Every record has a <code>src</code> (pages, blocks, rule ids) and a <code>more</code> list.</p>
+<p>Size on CG03: 322 KB, about 63k tokens.</p>
+</div>
+<div>
+<h3 style="margin-top:0">brief.md: the spec the coder implements</h3>
+<ol>
+<li>Reviewer decisions</li>
+<li>§0 How time works: anchor, Day 0, week→day, targets</li>
+<li>Schedules and periods</li>
+<li><b>Scheduling rules for the programmer</b>: S1…S930</li>
+<li><b>All patient paths</b>: P1…P152</li>
+<li><b>Where</b>: where each question is asked, what dates each visit, what each event changes</li>
+<li>Inputs the user must supply</li>
+<li>Part B: the same records as YAML</li>
+</ol>
+<p>Size on CG03: 749 KB, about 203k tokens as sent to the coder in this run (Part B included).</p>
+</div>
+</div>
+
+<h3>How the narrative is written (the costliest step)</h3>
+<ul>
+<li><b>Rules:</b> records go out in batches of up to 12, 8 batches at a time. Every record carries <code>must_name</code>: its own id, each decision value, event case and arm, and every input that drives it. A line that misses one is sent back, up to 3 tries, and the step stops rather than write an incomplete brief.</li>
+<li><b>Each rule is written once.</b> A decision's branches and an event's effects are written only by that decision or event. Other records answer <code>covered: D3, E25</code>. Code accepts that only when those owners' rules contain every id, number and content word of the record. Otherwise the record is asked again for exactly what is missing.</li>
+<li><b>Paths and "where"</b> are written next, in parallel; both read only the numbered rules. A path may cite only S-numbers that exist.</li>
+</ul>
+<p>CG03 narrative: 25 rule calls ($2.95, longest 2 min 42 s) and 7 path calls ($2.04). The 9 "where" calls were answered by hand.</p>
+<pre>S41 [TRT E7 CYC_D8_15 R7] WHEN a later-day dose is proposed for a date other than its target -&gt; Do not apply E7; require site authorization for the later-day shift | inputs: cycle_targets, dose_adjustments | if input missing: Leave the shift pending; do not generate a make-up | source: pp. 50–51, 53; CF28, CF44</pre>
+<p class="grey">One real S-rule from CG03: affected ids, WHEN → effect, inputs, what to do when an input is missing, and its source.</p>
+</div>
+</section>
+
+<section class="band" id="coder">
+<div class="in">
+<h2>What the coder gets: 316k tokens in one request</h2>
+<div class="bars" id="req"></div>
+<p>The whole protocol was 74.7k tokens, over the 60k budget (<code>BRIEF_TEMPLATE_PROTOCOL_TOKENS</code>), so only the <b>65 pages the brief cites</b> were sent. This request was recorded before Part B (the YAML copy of brief.json) was removed from the coder's copy. With it removed, the project notes put CG03 at 273k tokens instead of 316k.</p>
+<p>The instructions say which source wins when they disagree: <b>the protocol pages</b> over brief.md, and brief.md over brief.json.</p>
+<div class="two">
+<div>
+<h3>The code it must write</h3>
+<pre>def generate_schedule(inputs: dict, today) -&gt; dict
+  # inputs: every input id, "events": [{id, date, ...}],
+  # "actual_visit_dates", "missed_visits", "horizon_days"
+  # returns: schedule, path, visits[{id, visit, n, status,
+  #   target, window_start, window_end, actual, rules,
+  #   conditions[{rule, state}], counted_from, note}],
+  #   ended, pending_inputs, flags, inputs_not_needed</pre>
+<p>Standard library only, with no file, network or console access. Visit statuses: planned, done, missed, cancelled, on_hold, undated, not_applicable.</p>
+</div>
+<div>
+<h3>What it must also define (the check runs these)</h3>
+<ul>
+<li><code>PATH_EXAMPLES</code>: one patient per P-path</li>
+<li><code>RULE_EXAMPLES</code>: a patient for every S-rule no path triggers</li>
+<li><code>nominal_dates(anchor)</code>: every fixed-day target</li>
+<li><code>REPEATS</code>: the interval of each repeating visit, with an example</li>
+<li><code>BRIEF_DISAGREEMENTS</code>: where the JSON and the text differ, with an exact quote looked up on its page</li>
+<li><code>TEST_DISPUTES</code>: a locked test it believes is wrong, with a quote</li>
+</ul>
+<p>12 non-negotiable rules include: dates only from the brief's formulas, never change an attended visit, a missing input never counts as "yes", and when the brief is silent, raise an error rather than guess.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="tests">
+<div class="in">
+<h2>How testing works: tests are locked before any code is written</h2>
+<div class="flow" style="margin-top:8px">
+<div class="ai"><b>Locked tests</b><i>A request reads the protocol and writes test patients: record, today's date, expected status and date per visit, with an exact quote and its page. It must cover every path, decision value, event case and missing input.</i></div>
+<div class="ai"><b>Second reading</b><i>An independent second set is written the same way. The coder never sees it, but it runs on every attempt.</i></div>
+<div class="code"><b>Code does the dates</b><i>Expected dates are written as <code>{from: T5, days: 21}</code> or <code>{from, months}</code>, and code works out the arithmetic. Quotes must be found on their page.</i></div>
+<div class="ai"><b>Coder loop</b><i>Round 1 writes the whole file. Fix rounds return exact edits, which apply all-or-nothing. Up to 6 rounds; it stops when the same failures come back 3 times. The best attempt so far is kept.</i></div>
+<div class="code"><b>Template check</b><i>Runs in its own isolated process. The code is read before it runs (allowed imports only, no file access) and has a time limit.</i></div>
+<div class="code"><b>Simulation</b><i>Made-up patients for every path: routine visits, missed visits, every decision answer, every event at every stage, plus up to 200 whole paths. Writes walkthrough.md for a person to read.</i></div>
+</div>
+
+<h3>What the template check requires</h3>
+<div class="scroll"><table class="stack"><thead><tr><th>Check</th><th>Passes when</th></tr></thead><tbody>
+<tr><td>Rules acting</td><td>every S-rule takes effect for at least one example patient; a comment or "SKIPPED" doesn't count</td></tr>
+<tr><td>Rules shown</td><td>every visit row lists the state (met, not_met, waiting, always) of every rule that names that visit</td></tr>
+<tr><td>Paths</td><td>every P-path has an example that runs</td></tr>
+<tr><td>Dates</td><td>nominal dates match brief.json, and repeats follow their stated interval</td></tr>
+<tr><td>Enrolment</td><td>a new patient with only the enrolment dates gets a date on every fixed-day visit</td></tr>
+<tr><td>Simulation</td><td>no crash, no missing fixed visit, no attended visit changed, targets inside windows, fixed visits in order</td></tr>
+<tr><td>Disagreements</td><td><code>BRIEF_DISAGREEMENTS</code> is defined and every quote is found on its page</td></tr>
+<tr><td>Locked + second tests</td><td>every expectation in both sets holds</td></tr>
+</tbody></table></div>
+<p>The verdict goes into <code>template/status.json</code> and the review screen. By the owner's decision it never blocks use. <code>engine_cli.py recheck</code> reruns all of it without a model call.</p>
+</div>
+</section>
+
+<section class="band" id="cg03">
+<div class="in">
+<h2>CG03 results: coverage is complete, behaviour is not yet right</h2>
+<div class="two">
+<div>
+<h3 style="margin-top:0">Template check (coder's best round: round 1 of 3)</h3>
+<div class="scroll"><table><thead><tr><th>Check</th><th class="n">Result</th></tr></thead><tbody>
+<tr><td>Rules acting</td><td class="n">930 / 930</td></tr>
+<tr><td>Rules shown at visits</td><td class="n">811 / 811</td></tr>
+<tr><td>Paths with an example</td><td class="n">152 / 152</td></tr>
+<tr><td>Locked tests · second tests</td><td class="n">13 / 13 · 5 / 5</td></tr>
+<tr><td>Simulation (465 patients)</td><td class="n">0 problems · 21 to review</td></tr>
+<tr><td>Enrolment</td><td class="n red">0 / 2 — T5, CYC_D8_15 undated</td></tr>
+</tbody></table></div>
+<p>The coder stopped because "the same failures came back 3 times: a person must look".</p>
+</div>
+<div>
+<h3 style="margin-top:0">Extra full-coverage run today (12:30)</h3>
+<div class="scroll"><table><thead><tr><th>Check</th><th class="n">Result</th></tr></thead><tbody>
+<tr><td>Tests written from the protocol</td><td class="n">78 / 83</td></tr>
+<tr><td>Saved expectations</td><td class="n">18 / 18</td></tr>
+<tr><td>Event at every stage</td><td class="n red">3,328 / 3,406</td></tr>
+<tr><td>Missing inputs</td><td class="n">260 / 260</td></tr>
+<tr><td>Pairs of events in order</td><td class="n">676 / 676</td></tr>
+</tbody></table></div>
+<p><b>The failures:</b></p>
+<ul>
+<li>Regimen R7 dose days have no dated rows (4 tests).</li>
+<li>E27 re-consent is never asked (1 test).</li>
+<li>After event E25, an attended Cycle Day 1 changes or disappears (78 cases).</li>
+</ul>
+</div>
+</div>
+<p class="note">Of the decision answers, event cases and missing inputs, <b>103 were never actually tried</b>: 29 of 53 decision answers, 49 of 64 event cases and 25 of 32 missing inputs. "930 / 930 rules acting" means each rule has an example, not that each was checked against the protocol.</p>
+
+<h3>Where the time and money went (paid calls)</h3>
+<div class="bars" id="cost"></div>
+<p class="grey">Models in this run: the skeleton and tables used <code>claude-opus-5-5</code>, the sweep <code>claude-sonnet-5-5</code>, and merge through narrative paths <code>gpt-6.2-sol</code>. The 9 "where" calls, the test writing and the 6 coder calls were answered by hand ("claude-by-hand" in <code>costs.jsonl</code>), so <b>the $9.36 doesn't include the test and coder steps</b>.</p>
+</div>
+</section>
+
+<section class="band" id="gaps">
+<div class="in">
+<h2>Weak points worth knowing</h2>
+<ul>
+<li><b>The merge never sees the protocol.</b> Anything the sweep missed or misread can't be recovered there, and the sweep runs on the cheaper model.</li>
+<li><b>Coverage is counted by examples.</b> The check proves each rule fires somewhere, not that the dates are right. The CG03 failures came from separate protocol tests.</li>
+<li><b>brief.md dominates the coder's input:</b> 203k of 316k tokens. The narrative step is also the most expensive and slowest step.</li>
+<li><b>Some "duplicate" exclusions change dates.</b> The report warns about them: 16 warnings on CG03.</li>
+<li><b>34 reviewer questions on CG03</b>, even after the "ask only what the protocol leaves open" rules.</li>
+<li><b>LlamaParse version not pinned</b>, so a rerun may read pages differently.</li>
+<li><b>Only one of today's figures comes from a fully paid run end to end.</b> Several steps of CG03 were answered by hand. The Claude and OpenAI paths for every step haven't been run live in the app yet.</li>
+</ul>
+<p class="grey">Sources:</p>
+<ul class="grey">
+<li>Code: <code>backend/brief_engine/</code> (<code>run_extract.py</code>, <code>stages.py</code>, <code>schema.py</code>, <code>narrative.py</code>, <code>template_writer.py</code>, <code>code_tests.py</code>, <code>template_runner.py</code>) and <code>prompts/*.md</code>.</li>
+<li>CG03 run: <code>.tmp/flowmap-uploads/62dda7e9…/brief/</code>.</li>
+<li>Coverage run: <code>.tmp/cg03-full-coverage/full_coverage.json</code>.</li>
+</ul>
+</div>
+</section>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const bars=(id,rows,fmt,hi)=>{const max=Math.max(...rows.map(r=>r[1]));document.getElementById(id).innerHTML=rows.map(r=>`<div class="bar"><span>${esc(r[0])}</span><u class="${hi&&hi.includes(r[0])?'r':''}" style="width:${(r[1]/max*100).toFixed(1)}%"></u><span>${esc(fmt(r[1]))}</span></div>`).join('')};
+bars('kinds',[['event_effect',115],['condition',93],['activity',69],['dosing',61],['timing',38],['conflict_hint',29],['repeat',25],['stop',24],['window',11],['eligibility_timing',5],['period',2],['screening',2]],v=>v);
+bars('req',[['brief.md (with Part B)',202510],['protocol pages (65)',46797],['brief.json',63084],['instructions',3203]],v=>Math.round(v/1000)+'k',['brief.md (with Part B)']);
+bars('cost',[['skeleton',0.65],['tables (5)',0.63],['sweep (33)',1.40],['merge A',0.33],['merge B1',0.37],['merge B2',0.44],['fix-up',0.16],['apply answers',0.40],['narrative rules (25)',2.95],['narrative paths (7)',2.04]],v=>'$'+v.toFixed(2),['narrative rules (25)','narrative paths (7)']);
+}
+</script>
+</body>
+</html>

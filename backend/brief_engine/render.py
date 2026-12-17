@@ -21,6 +21,7 @@ Public API used by the rest of the pipeline:
 """
 from __future__ import annotations
 
+import html
 import re
 from dataclasses import dataclass, field
 
@@ -149,7 +150,7 @@ def load(raw: dict) -> Doc:
 
     for n in numbers:
         ip, meta = items_p.get(n) or {}, meta_p.get(n) or {}
-        source = _s((text_p.get(n) or {}).get("text"))
+        source = html.unescape(_s((text_p.get(n) or {}).get("text")))
         blocks, boiler, k = [], [], 0
         ok = ip.get("success", True) is not False and isinstance(ip.get("items"), list)
         if ok:
@@ -157,18 +158,21 @@ def load(raw: dict) -> Doc:
                 if not isinstance(item, dict):
                     continue
                 if item.get("type") in SKIP_TYPES:
-                    boiler.append(_s(item.get("md")))
+                    boiler.append(html.unescape(_s(item.get("md"))))
                     continue
                 k += 1
                 b = _render_item(item, f"p{n}_b{k}", n, doc.warnings)
                 if b:
+                    # LlamaParse writes some characters as HTML codes ("ANC &#x3C; 1.5" for "ANC < 1.5"): give the
+                    # model and the word check the characters themselves (PICN: 266 "<" signs, 3 false repairs)
+                    b.text, b.rendered = html.unescape(b.text), html.unescape(b.rendered)
                     blocks.append(b)
                 else:
                     k -= 1                                   # keep ids dense
         page = Page(n, blocks, source, "\n".join(boiler),
                     confidence=meta.get("confidence"), cost_optimized=meta.get("cost_optimized"))
         if not blocks:                                       # failed / empty items -> fallback
-            md = _s((md_p.get(n) or {}).get("markdown"))
+            md = html.unescape(_s((md_p.get(n) or {}).get("markdown")))
             fb, src_name = (md, "markdown") if md.strip() else (source, "text")
             if fb.strip():
                 why = ip.get("error") or ("items failed" if ip.get("success") is False else "no usable items")

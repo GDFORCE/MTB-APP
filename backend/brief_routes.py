@@ -242,6 +242,13 @@ class SaveIn(BaseModel):
     expectedVersion: int = 0
 
 
+class DraftIn(BaseModel):
+    """What Add Trial knows about an analysed protocol that is not saved yet (all optional)."""
+    details: Optional[Dict[str, Any]] = None
+    protocolId: Optional[str] = None
+    source: Optional[str] = None
+
+
 class AnswersIn(BaseModel):
     answers: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
 
@@ -336,6 +343,40 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                 if s["status"] == "run":
                     s["status"] = "wait"
             _persist(job)
+            try:
+                await keep_draft(job)
+            except Exception:  # noqa: BLE001 - a draft is a convenience; never fail the analysis over it
+                pass
+
+    # ------------------------------------------------------------------------------------------------
+    # Drafts: a protocol read for Add Trial but not saved as a trial yet, kept per user (`trial_drafts`,
+    # _id "<user>:<sha>") so the home dashboard can offer to finish saving it. Removed when the trial is saved
+    # or the user discards it. Nothing here touches a saved trial.
+
+    def draft_id(user_id: str, sha: str) -> str:
+        return f"{user_id}:{sha}"
+
+    async def keep_draft(job: Dict[str, Any]) -> None:
+        uid, sha = job.get("user_id"), job.get("sha")
+        if not uid or not sha or job.get("status") not in ("questions", "done"):
+            return
+        if await db.trial_briefs.find_one({"file_sha256": sha, "saved_by": uid}, {"_id": 0, "trial_id": 1}):
+            return                                  # already saved as a trial (e.g. a template rewrite later)
+        title = (((job.get("result") or {}).get("protocol") or {}).get("title"))
+        fields = {"user_id": uid, "sha": sha, "job_id": job["id"], "file_name": job.get("file_name") or "protocol.pdf",
+                  "status": job["status"], "updated_at": _stamp()}
+        if title:
+            fields["title"] = title
+        if job.get("expected_protocol_id"):
+            fields["expected_protocol_id"] = job["expected_protocol_id"]
+        await db.trial_drafts.update_one({"_id": draft_id(uid, sha)}, {"$set": fields, "$setOnInsert": {"created_at": _stamp()}},
+                                         upsert=True)
+
+    def draft_out(doc: dict) -> dict:
+        return {"fileSha256": doc["sha"], "jobId": doc.get("job_id"), "fileName": doc.get("file_name"),
+                "title": doc.get("title") or "", "protocolId": doc.get("protocol_id") or doc.get("expected_protocol_id") or "",
+                "status": doc.get("status"), "details": doc.get("details"), "source": doc.get("source"),
+                "updatedAt": doc.get("updated_at")}
 
     async def start(job: Dict[str, Any], mode: str) -> None:
         with lock:
@@ -411,6 +452,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                 return {"job_id": job["id"], "stages": job["stages"], "fileSha256": sha}
         job = {"id": uuid.uuid4().hex, "engine": "brief", "user_id": user["id"], "sha": sha, "file_name": name,
                "status": "running", "started": time.time(), "questions": [],
+               "expected_protocol_id": (expected_protocol_id or "").strip() or None,
                "stages": [{"id": i, "label": label, "status": "wait", "detail": ""} for i, label, _ in STAGES]}
         jobs[job["id"]] = job
         await start(job, "extract")
@@ -462,6 +504,40 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             jobs[job["id"]] = job
         return await rewrite_template(job["id"], user)
 
+    @router.get("/brief/drafts", dependencies=[Depends(roles(*EDIT_ROLES))])
+    async def list_drafts(user=Depends(current_user)):
+        docs = await db.trial_drafts.find({"user_id": user["id"]}, {"_id": 0}).to_list(50)
+        out = []
+        for doc in docs:
+            if await db.trial_briefs.find_one({"file_sha256": doc["sha"], "saved_by": user["id"]}, {"_id": 0, "trial_id": 1}):
+                await db.trial_drafts.delete_one({"_id": draft_id(user["id"], doc["sha"])})
+                continue
+            out.append(draft_out(doc))
+        return {"drafts": sorted(out, key=lambda d: d.get("updatedAt") or "", reverse=True)}
+
+    @router.put("/brief/drafts/{sha}", dependencies=[Depends(roles(*EDIT_ROLES))])
+    async def update_draft(sha: str, body: DraftIn, user=Depends(current_user)):
+        _own_folder(sha, user)
+        if not await db.trial_drafts.find_one({"_id": draft_id(user["id"], sha)}, {"_id": 0, "sha": 1}):
+            raise HTTPException(404, "No unsaved trial for this protocol")
+        fields: Dict[str, Any] = {"updated_at": _stamp()}
+        if body.details is not None:
+            fields["details"] = body.details
+            if str(body.details.get("title") or "").strip():
+                fields["title"] = str(body.details["title"]).strip()
+        if body.protocolId is not None:
+            fields["protocol_id"] = body.protocolId.strip()
+        if body.source is not None:
+            fields["source"] = body.source
+        await db.trial_drafts.update_one({"_id": draft_id(user["id"], sha)}, {"$set": fields})
+        return {"ok": True}
+
+    @router.delete("/brief/drafts/{sha}", dependencies=[Depends(roles(*EDIT_ROLES))])
+    async def discard_draft(sha: str, user=Depends(current_user)):
+        await db.trial_drafts.delete_one({"_id": draft_id(user["id"], sha)})
+        await audit(user, "trial.brief_draft_discard", "Discarded an unsaved trial")
+        return {"ok": True}
+
     # ------------------------------------------------------------------------------------------------
     # The trial's saved brief
 
@@ -505,6 +581,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             await db.trial_brief_history.update_one({"_id": f"{trial_id}:{previous['version']}"},
                                                     {"$setOnInsert": previous}, upsert=True)
         await db.trial_briefs.replace_one({"trial_id": trial_id}, doc, upsert=True)
+        await db.trial_drafts.delete_one({"_id": draft_id(user["id"], body.fileSha256)})   # saved: no longer a draft
         await audit(user, "trial.brief_save", f"Saved protocol brief version {version} ({doc['status']}) for trial {trial_id}")
         return saved_view(doc)
 

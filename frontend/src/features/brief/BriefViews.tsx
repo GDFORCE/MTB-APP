@@ -17,7 +17,8 @@ export function outlineOf(view: BriefView): BOutline {
   return {
     periods: view.periods, decisions: view.decisions, inputs: view.inputs,
     visits: view.visits.map((v) => ({ ...v })),
-    events: view.events.map((e) => ({ id: e.id, name: e.name, trigger: e.trigger, changes_dates: e.changes_dates, effects: e.effects })),
+    events: view.events.map((e) => ({ id: e.id, name: e.name, trigger: e.trigger, changes_dates: e.changes_dates, effects: e.effects,
+      pages: e.pages || [] })),
     activities: view.activities.map((a) => ({ activity: a.activity, variant: a.variant, visits: a.visits })),
   };
 }

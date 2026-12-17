@@ -139,3 +139,25 @@ export async function savePatientBrief(patientId: string, record: ProgramRecord,
 export async function getMyBrief(): Promise<MyProgram> {
   return (await api.get("/me/brief", { params: { asOf: deviceToday() } })).data;
 }
+
+/** A protocol read for Add Trial but not saved as a trial yet (kept per user on the server until saved or discarded). */
+export type TrialDraft = {
+  fileSha256: string; jobId: string | null; fileName: string; title: string; protocolId: string;
+  status: "questions" | "done" | string; details: Record<string, any> | null; source: string | null; updatedAt: string;
+};
+
+export async function listTrialDrafts(): Promise<TrialDraft[]> {
+  return (await api.get("/brief/drafts")).data?.drafts ?? [];
+}
+
+export async function updateTrialDraft(sha: string, body: { details?: Record<string, any>; protocolId?: string; source?: string }): Promise<void> {
+  await api.put(`/brief/drafts/${sha}`, body);
+}
+
+export async function discardTrialDraft(sha: string): Promise<void> {
+  await api.delete(`/brief/drafts/${sha}`);
+}
+
+export async function getBriefJob(jobId: string): Promise<BriefJob> {
+  return (await api.get(`/brief/jobs/${jobId}`)).data;
+}

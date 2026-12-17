@@ -135,6 +135,8 @@ def used_rule_ids(model) -> set[str]:
         if isinstance(x, dict):
             if "rules" in x and "blocks" in x and "pages" in x:
                 found.update(x["rules"])
+            if isinstance(x.get("sources"), list):          # single-call merge items cite rule ids directly
+                found.update(r for r in x["sources"] if isinstance(r, str))
             for v in x.values():
                 walk(v)
         elif isinstance(x, list):

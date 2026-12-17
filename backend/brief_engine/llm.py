@@ -33,6 +33,11 @@ MAX_PARALLEL = int(os.getenv("MAX_PARALLEL", "15"))
 # A non-streamed call returns nothing until it is done, so this is the limit for the WHOLE answer.
 # Merge B is split in two calls to stay well under it (S-103: one 24k-token answer took 286 s).
 TIMEOUT_S = float(os.getenv("LLM_TIMEOUT", "600"))
+# Stages whose one answer can be long (the single-call merge writes the whole coder brief): streamed on OpenAI too
+# (Claude is always streamed), with this limit on the whole stream instead of TIMEOUT_S.
+STREAM_STAGES = {"merge_single", "single_repair", "single_apply", "parallel_review", "part_timing",
+                 "part_decisions", "part_paths", "part_activities"}
+STREAM_TIMEOUT_S = float(os.getenv("BRIEF_STREAM_TIMEOUT", "1800"))
 MAX_TIMEOUT_RETRIES = 1        # a call that timed out once will likely time out again: retry once, then fail
 
 # USD per 1M tokens: (input, cached_input, output). OpenAI Standard tier, short context, from
@@ -142,8 +147,14 @@ class LLM:
         while True:
             items, extra = self._openai_input(system, prefix, payload)
             try:
-                resp = await self.client.responses.parse(model=model, input=items, text_format=out, store=False,
-                                                         extra_body=extra or None)
+                if stage in STREAM_STAGES or stage.startswith("part_"):      # a long answer: streamed, so no request time limit cuts it off
+                    async with self.client.responses.stream(model=model, input=items, text_format=out, store=False,
+                                                            extra_body=extra or None,
+                                                            timeout=STREAM_TIMEOUT_S) as stream:
+                        resp = await stream.get_final_response()
+                else:
+                    resp = await self.client.responses.parse(model=model, input=items, text_format=out, store=False,
+                                                             extra_body=extra or None)
                 break
             except Exception as e:  # noqa: BLE001
                 if "BadRequest" in type(e).__name__ and "prompt_cache" in str(e).lower() and self.cache_mode != "none":

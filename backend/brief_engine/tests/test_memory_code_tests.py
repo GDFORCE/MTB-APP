@@ -42,6 +42,19 @@ def test_memory_carries_finished_stages_and_reviewer_answers_into_later_requests
 
 
 def test_the_writer_is_tested_against_the_protocol_and_fixes_what_fails(tmp_path, monkeypatch):
+    # Replay the original pre-coverage fixture. Its expectations have no covers keys, and
+    # its quoted disputes use the legacy rules. New suites are tested in test_branch_coverage.
+    import code_tests
+    from specmethod import expect
+
+    async def legacy_suite(run, llm):
+        brief = json.loads((run / "handoff" / "brief.json").read_text(encoding="utf-8"))
+        ids = code_tests.ids_from_brief(brief)
+        await expect.write(run, llm, ids, read_text="Archived independent expectations")
+        await expect.write(run, llm, ids, second=True)
+        return code_tests.load_docs(run)
+
+    monkeypatch.setattr(code_tests, "prepare", legacy_suite)
     monkeypatch.setenv("BRIEF_CODE_TESTS", "1")
     run = tmp_path / "run"
     shutil.copytree(FIX / "handoff", run / "handoff")
@@ -58,8 +71,7 @@ def test_the_writer_is_tested_against_the_protocol_and_fixes_what_fails(tmp_path
             return out(code=codes[len(payloads) - 1], notes="ok", **({"edits": []} if "edits" in out.model_fields else {}))
 
     meta = asyncio.run(tw.write_template(run, Fake()))
-    assert "LOCKED TESTS" in payloads[0] and "T7" in payloads[0]           # the writer sees the locked tests
-    assert "S1" not in payloads[0].split("LOCKED TESTS")[1]                # but not the second reading
+    assert "LOCKED TESTS" not in payloads[0] and "T7" not in payloads[0]   # first draft is independent
     assert "T7" in payloads[1] and "not_applicable" in payloads[1]         # the failure goes back with its quote
     assert meta["round"] == 2 and meta["check"]["passed"] is True
     report = "\n".join(meta["check"]["report"])

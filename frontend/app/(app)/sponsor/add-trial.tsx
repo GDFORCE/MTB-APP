@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import * as DocumentPicker from "expo-document-picker";
 import { ArrowRight, Check, FileText, Pencil, ShieldCheck, UploadCloud, X } from "lucide-react-native";
 import { api } from "@/src/api/client";
@@ -14,8 +14,8 @@ import {
   anchorName, anchorText, answeredCount, askedPerPatient, BriefQuestions, BriefSchedule, scheduleHeading, spanText,
 } from "@/src/features/brief/BriefViews";
 import {
-  answerBriefQuestions, BriefAnalysisError, getBriefReadiness, rewriteTemplate, saveTrialBrief, startBriefAnalysis,
-  waitForBriefJob, type BriefAnswer, type BriefJob, type BriefView,
+  answerBriefQuestions, BriefAnalysisError, getBriefJob, getBriefReadiness, listTrialDrafts, rewriteTemplate, saveTrialBrief,
+  startBriefAnalysis, updateTrialDraft, waitForBriefJob, type BriefAnswer, type BriefJob, type BriefView,
 } from "@/src/features/brief/api";
 
 type Source = "registry" | "organization" | "upload";
@@ -148,9 +148,47 @@ export default function AddTrial() {
   const [bSavedVersion, setBSavedVersion] = useState(0);
   const [bReady, setBReady] = useState(false);
   const [bBusy, setBBusy] = useState(false);
+  // The analysed file, kept on the server as this user's draft until the trial is saved (home dashboard asks).
+  const [draftSha, setDraftSha] = useState("");
+  const [resuming, setResuming] = useState(false);
+  const { draft: draftParam } = useLocalSearchParams<{ draft?: string }>();
+  const resumed = useRef(false);
   useEffect(() => {
     getBriefReadiness().then((b) => setReadiness(b.checks.filter((c) => !c.ok))).catch(() => setReadiness([]));
   }, []);
+  const keepDraft = (patch: { details?: Details; protocolId?: string; source?: Source | null }, sha = draftSha) => {
+    if (!sha) return;
+    updateTrialDraft(sha, { details: patch.details, protocolId: patch.protocolId, source: patch.source ?? undefined }).catch(() => {});
+  };
+  // Opened from the dashboard's "This trial is not saved" pop-up: pick up where the user left off.
+  useEffect(() => {
+    const sha = typeof draftParam === "string" ? draftParam : "";
+    if (!sha || resumed.current) return;
+    resumed.current = true;
+    setShowCreateConfirmation(false);   // confirmed before the upload that made this draft
+    setResuming(true);
+    (async () => {
+      try {
+        const d = (await listTrialDrafts()).find((x) => x.fileSha256 === sha);
+        if (!d?.jobId) { setErr("This unsaved trial is no longer available. Upload the protocol again."); return; }
+        setDraftSha(sha); setUploadName(d.fileName || "");
+        const job = await getBriefJob(d.jobId);
+        setBJob(job); setStages(job.stages);
+        if (job.status === "questions") { setBAnswers({}); go("questions"); return; }
+        if (job.status !== "done" || !job.result) {
+          setErr(job.error?.message || "This protocol was not read to the end. Upload it again: what was already read is reused.");
+          return;
+        }
+        setBView(job.result);
+        setDetails(d.details ? normalized(d.details) : { ...EMPTY, title: untag(job.result.protocol.title) });
+        setProtocolId(d.protocolId || untag(job.result.protocol.id || ""));
+        setSource((d.source as Source) || "upload");
+        go(d.details ? "schedule" : "details");
+      } catch (error: any) {
+        setErr(programErrorText(error, "Couldn't open the unsaved trial."));
+      } finally { setResuming(false); }
+    })();
+  }, [draftParam]);
   const uploadBlocked = readiness.some((c) => c.blocking);
 
   const update = (patch: Partial<Details>) => setDetails((current) => ({ ...current, ...patch }));
@@ -204,6 +242,7 @@ export default function AddTrial() {
     if (!source) setSource("upload");
     if (!details.title.trim() && got.result) update({ title: untag(got.result.protocol.title) });
     if (!protocolId.trim() && got.result?.protocol.id) setProtocolId(untag(got.result.protocol.id));
+    if (source && got.result?.fileSha256) keepDraft({ details, protocolId: protocolId.trim(), source }, got.result.fileSha256);
     go(source === "registry" || source === "organization" ? "schedule" : "details");
   };
 
@@ -216,6 +255,7 @@ export default function AddTrial() {
     try {
       const started = await startBriefAnalysis(picked, protocolId.trim());
       if (run !== analysisRun.current) return;
+      if (started.fileSha256) setDraftSha(started.fileSha256);
       await followBrief(run, started);
     } catch (error: any) {
       if (run !== analysisRun.current) return;
@@ -327,6 +367,8 @@ export default function AddTrial() {
         </Pressable>
       </View>
       <Text style={[f.hint, { marginTop: 10 }]}>For example an NCT number or your sponsor&apos;s study number.</Text>
+      {resuming && <View style={{ flexDirection: "row", gap: 10, alignItems: "center", marginTop: 16 }}>
+        <ActivityIndicator color={G.accent} /><Text style={f.hint}>Opening your unsaved trial…</Text></View>}
       {!!err && !showUpload && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
     </FlowScreen>}
 
@@ -361,7 +403,7 @@ export default function AddTrial() {
       sub={source === "upload" ? "Read from the protocol. Fix anything that is wrong." : "Found on record. Fix anything that is wrong."}
       footer={<>
         {!!missingRequired.length && <Text style={[f.hint, { textAlign: "center" }]}>Add {missingRequired.join(", ").toLowerCase()} to continue</Text>}
-        <FlowButton testID="details-continue" label="Looks right" arrow disabled={!!missingRequired.length} onPress={() => go("schedule")} />
+        <FlowButton testID="details-continue" label="Looks right" arrow disabled={!!missingRequired.length} onPress={() => { keepDraft({ details, protocolId: protocolId.trim(), source }); go("schedule"); }} />
       </>}>
       <View style={{ marginTop: 24 }}>
         {[

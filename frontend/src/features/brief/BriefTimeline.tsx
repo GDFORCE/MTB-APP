@@ -4,11 +4,12 @@
 // at a visit placed right after that visit (TlInputs: "each card sits between visits").
 import React, { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Phone } from "lucide-react-native";
 import { fonts } from "@/src/theme/tokens";
 import { FOCUS as G } from "@/src/features/common/focus";
 import { DateField, ValueField } from "@/src/features/brief/RecordViews";
 import { dmyToIso } from "@/src/features/brief/record";
-import { INPUT_KIND, inputLabel, type BDot, type BInput, type BRow, type BSection, type BTag, type BTone } from "./timeline";
+import { INPUT_KIND, inputLabel, pagesText, type BDot, type BInput, type BRow, type BSection, type BTag, type BTone } from "./timeline";
 
 export const TONE: Record<BTone, { bg: string; fg: string }> = {
   green: { bg: G.tag, fg: G.tagInk }, amber: { bg: G.amberBg, fg: G.amberInk }, violet: { bg: G.violetBg, fg: G.violetInk },
@@ -18,10 +19,26 @@ const DAY_COLOR: Partial<Record<BDot, string>> = {
   done: G.accent, overdue: G.redInk, wait: G.amberText, decision: G.violetInk, event: G.redInk, struck: "#8C9A92",
 };
 
+/** Tags under a row. A tag with a `list` (e.g. "4 assessments") can be tapped to show what it counts. */
 export function Tags({ tags }: { tags: BTag[] }) {
+  const [shown, setShown] = useState<string | null>(null);
   if (!tags.length) return null;
-  return <View style={s.tags}>
-    {tags.map((tag) => <Text key={tag.text} style={[s.tag, { backgroundColor: TONE[tag.tone].bg, color: TONE[tag.tone].fg }]}>{tag.text}</Text>)}
+  const open = tags.find((t) => t.text === shown && t.list?.length);
+  return <View>
+    <View style={s.tags}>
+      {tags.map((tag) => tag.list?.length
+        ? <Pressable key={tag.text} accessibilityRole="button" hitSlop={6} testID={`brief-tag-${tag.text}`}
+            onPress={() => setShown(shown === tag.text ? null : tag.text)}>
+            <Text style={[s.tag, { backgroundColor: TONE[tag.tone].bg, color: TONE[tag.tone].fg }]}>{`${tag.text} ${shown === tag.text ? "▴" : "▾"}`}</Text>
+          </Pressable>
+        : <Text key={tag.text} style={[s.tag, { backgroundColor: TONE[tag.tone].bg, color: TONE[tag.tone].fg }]}>{tag.text}</Text>)}
+    </View>
+    {!!open && <View style={s.tagList} testID="brief-tag-list">
+      {open.list!.map((item, i) => <View key={`${item}-${i}`} style={{ flexDirection: "row", gap: 8 }}>
+        <Text style={[s.meta, { color: G.accent }]}>•</Text>
+        <Text style={[s.meta, { flex: 1, color: G.ink }]}>{item}</Text>
+      </View>)}
+    </View>}
   </View>;
 }
 
@@ -41,7 +58,12 @@ function Row({ row, last, onPress, after }: { row: BRow; last: boolean; onPress?
       </View>
       <View style={s.content}>
         <Text style={[s.name, row.dot === "struck" && s.struck, row.dot === "decision" && { color: G.violetInk }]}>{row.name}</Text>
-        {!!row.meta && <Text style={[s.meta, row.dot === "overdue" && { color: G.redInk }]}>{row.meta}</Text>}
+        {(!!row.meta || !!pagesText(row.pages) || !!row.remote) && <View style={s.metaRow}>
+          {!!row.remote && <Phone size={13} color={G.muted} strokeWidth={2} accessibilityLabel="Phone call" />}
+          <Text style={[s.meta, { marginTop: 0, flexShrink: 1 }, row.dot === "overdue" && { color: G.redInk }]}>
+            {row.meta}<Text style={s.page}>{pagesText(row.pages) ? `${row.meta ? " · " : ""}${pagesText(row.pages)}` : ""}</Text>
+          </Text>
+        </View>}
         {!!row.why && <Text style={[s.meta, s.why]}>{row.why}</Text>}
         <Tags tags={row.tags} />
       </View>
@@ -88,14 +110,15 @@ export function Legend() {
 
 /** "If something happens": events and what they do to the schedule. */
 export function EventsList({ events, onPress, compact }: {
-  events: { id: string; name: string; what: string; tag: BTag }[]; onPress?: (id: string) => void; compact?: boolean;
+  events: { id: string; name: string; what: string; tag: BTag; pages?: number[] }[]; onPress?: (id: string) => void; compact?: boolean;
 }) {
   if (!events.length) return null;
   // The Add Trial design: one line per event, its name and what it does to the schedule.
   if (compact) return <View style={s.section}>
     <Text style={[s.sectionTitle, s.compactHead]}>If something happens</Text>
     {events.map((e) => <View key={e.id} style={s.eventLine} testID={`brief-event-${e.id}`}>
-      <Text style={[s.name, { flex: 1, fontSize: 14, fontFamily: fonts.medium }]}>{e.name}</Text>
+      <Text style={[s.name, { flex: 1, fontSize: 14, fontFamily: fonts.medium }]}>{e.name}
+        {!!pagesText(e.pages) && <Text style={s.page}>{`  ${pagesText(e.pages)}`}</Text>}</Text>
       <Text style={[s.tag, { backgroundColor: TONE[e.tag.tone].bg, color: TONE[e.tag.tone].fg }]}>{e.tag.text}</Text>
     </View>)}
   </View>;
@@ -106,7 +129,7 @@ export function EventsList({ events, onPress, compact }: {
       style={s.event} testID={`brief-event-${e.id}`}>
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={s.name}>{e.name}</Text>
-        <Text style={s.meta}>{e.what}</Text>
+        <Text style={s.meta}>{e.what}{!!pagesText(e.pages) && <Text style={s.page}>{` · ${pagesText(e.pages)}`}</Text>}</Text>
       </View>
       <Tags tags={[e.tag]} />
     </Pressable>)}
@@ -120,6 +143,7 @@ export function InputCard({ input, onSave, saving, answered, inset = true }: {
 }) {
   const [value, setValue] = useState("");
   const [day, setDay] = useState("");
+  const [changing, setChanging] = useState(false);  // an answered question being changed
   const type = input.type === "bool" ? "yes_no" : input.type;
   const spec = { id: input.id, name: inputLabel(input), type, choices: input.choices ?? null };
   const isDate = type === "date";
@@ -130,12 +154,19 @@ export function InputCard({ input, onSave, saving, answered, inset = true }: {
   return <View style={[s.card, !inset && { marginLeft: 0 }, decision ? s.cardDecision : s.cardInput]} testID={`brief-input-card-${input.id}`}>
     <Text style={[s.cardKind, { color: decision ? G.violetInk : G.amberInk }]}>{`${decision ? "Decision" : isDate ? "Date" : "Result"} · ${INPUT_KIND[input.type] ?? input.type}`}</Text>
     <Text style={s.cardTitle}>{inputLabel(input)}</Text>
-    {!!answered && <Text style={[s.meta, { color: G.accent, fontFamily: fonts.semibold }]}>{`Entered: ${answered}`}</Text>}
-    {onSave && <>
+    {!!answered && <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <Text style={[s.meta, { flex: 1, color: G.accent, fontFamily: fonts.semibold }]} testID={`brief-input-entered-${input.id}`}>{`Entered: ${answered}`}</Text>
+      {onSave && <Pressable accessibilityRole="button" hitSlop={8} testID={`brief-input-change-${input.id}`}
+        onPress={() => { setChanging((v) => !v); setValue(""); setDay(""); }}>
+        <Text style={{ color: G.accent, fontFamily: fonts.semibold, fontSize: 13 }}>{changing ? "Cancel" : "Change"}</Text>
+      </Pressable>}
+    </View>}
+    {/* Once answered, the fields and Save are hidden until the site asks to change the answer. */}
+    {onSave && (!answered || changing) && <>
       <ValueField spec={spec} value={value} onChange={setValue} />
       {!isDate && <DateField label="The day it happened or was decided" value={day} onChange={setDay} />}
       <Pressable accessibilityRole="button" disabled={!ready || saving} testID={`brief-input-save-${input.id}`}
-        onPress={() => { if (dayIso) { onSave(isDate ? valueIso : type === "number" ? Number(value) : value, dayIso); setValue(""); setDay(""); } }}
+        onPress={() => { if (dayIso) { onSave(isDate ? valueIso : type === "number" ? Number(value) : value, dayIso); setValue(""); setDay(""); setChanging(false); } }}
         style={[s.save, (!ready || saving) && { opacity: 0.4 }]}>
         <Text style={s.saveText}>Save</Text>
       </Pressable>
@@ -158,6 +189,7 @@ const DOTS = StyleSheet.create({
 
 const s = StyleSheet.create({
   section: { paddingTop: 24 },
+  tagList: { marginTop: 8, gap: 4, padding: 10, borderRadius: 10, backgroundColor: G.tag },
   sectionHead: { flexDirection: "row", alignItems: "flex-end", justifyContent: "space-between", gap: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: G.track, marginBottom: 14 },
   sectionTitle: { color: G.ink, fontFamily: fonts.semibold, fontSize: 18, flexShrink: 1 },
   range: { color: G.muted, fontFamily: fonts.regular, fontSize: 12, textAlign: "right", flexShrink: 1 },
@@ -177,6 +209,8 @@ const s = StyleSheet.create({
   name: { color: G.ink, fontFamily: fonts.semibold, fontSize: 15, lineHeight: 20 },
   struck: { color: G.muted, textDecorationLine: "line-through" },
   meta: { color: G.muted, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17, marginTop: 2 },
+  metaRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 },
+  page: { color: "#6F7C75", fontFamily: fonts.regular, fontSize: 11 },
   why: { fontStyle: "italic" },
   tags: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 },
   tag: { fontFamily: fonts.medium, fontSize: 11, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden" },

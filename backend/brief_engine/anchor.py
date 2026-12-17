@@ -29,10 +29,33 @@ def anchor_candidates(brief: dict) -> list[dict]:
     return sorted(out, key=lambda c: -c["score"])
 
 
+def anchor_visit_input(brief: dict) -> str | None:
+    """The date input named by the Day 0 / Day 1 visit's own `anchor` field: the time convention's anchor visit, else
+    the only visit whose `day` is the protocol's first day (0 or 1, from day_zero_exists). None when that visit names
+    no date input (e.g. it counts from another visit)."""
+    tc = brief.get("time_convention") or {}
+    visits = [v for v in brief.get("visits") or [] if isinstance(v, dict) and v.get("id")]
+    av = str(tc.get("anchor_visit") or "")
+    found = [v for v in visits if str(v["id"]) == av] if av else []
+    if not found:
+        first = 0 if tc.get("day_zero_exists") else 1
+        found = [v for v in visits if v.get("day") == first]
+        found = found if len(found) == 1 else []
+    if not found:
+        return None
+    named = str(found[0].get("anchor") or "")
+    return named if named in {str(i["id"]) for i in _dates(brief)} else None
+
+
 def anchor_input_of(brief: dict) -> str | None:
-    """The anchor's date input, or None when the brief does not tell (two inputs score the same, or nothing names
-    the anchor and more than one date is asked at enrolment). Never the first input by default: NCT03421431 asks
-    screening_date before day1_date and would count every visit from screening."""
+    """The anchor's date input, or None when the brief does not tell. First the input the anchor visit's own `anchor`
+    field names (2026-12-16: NCT05686928 tied screening_date and day0_date on text scores although V2 has
+    anchor = day0_date); only when no visit names one, the text scores (None when two inputs score the same, or
+    nothing names the anchor and more than one date is asked at enrolment). Never the first input by default:
+    NCT03421431 asks screening_date before day1_date and would count every visit from screening."""
+    named = anchor_visit_input(brief)
+    if named:
+        return named
     cands = anchor_candidates(brief)
     if not cands:
         return None

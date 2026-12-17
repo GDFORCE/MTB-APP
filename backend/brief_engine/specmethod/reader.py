@@ -22,6 +22,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+import quotes
 from fileio import write_atomic
 from llm import CHEAP, STRONG
 
@@ -92,9 +93,8 @@ def block_index(pg: dict) -> dict:
 
 
 def norm(s) -> str:
-    s = html.unescape(re.sub(r"<[^>]+>", " ", str(s)))
-    s = s.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"').replace("–", "-").replace("—", "-")
-    return re.sub(r"[^a-z0-9%+<>=/.-]+", " ", s.lower()).strip()
+    """Quote comparison text: the one quote check of the pipeline (quotes.norm)."""
+    return quotes.norm(s)
 
 
 def table_cell(block_text: str, quote: str) -> bool:
@@ -105,12 +105,12 @@ def table_cell(block_text: str, quote: str) -> bool:
 
 
 def quote_problem(pg: dict, page: int, quote: str, block_text: str = "") -> str | None:
+    """None when the quote is on its page (quotes.on_page: the same check everywhere, "a ... b" allowed)."""
     if block_text and table_cell(block_text, quote):
         return None
-    if len(norm(quote).split()) < 4:
+    if quotes.words(quote) < 4:
         return f"quote too short to check (needs 4+ words): {quote!r}"
-    p = pg.get(str(page)) or {}
-    if norm(quote) not in norm(p.get("md", "") + " " + (p.get("text") or "")):
+    if not quotes.on_page(quote, pg.get(str(page)) or {}):
         return f"quote not found on page {page}: {str(quote)[:80]}"
     return None
 

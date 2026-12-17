@@ -23,18 +23,48 @@ def _int(x):
         return None
 
 
+def _day(v: dict):
+    day = _int(v.get("day"))
+    if day is None and _int(v.get("day_from")) is not None and v.get("day_from") == v.get("day_to"):
+        day = _int(v.get("day_from"))
+    return day
+
+
 def expected_dates(brief: dict, anchor: date) -> dict:
+    """Dates of the fixed-day visits counted from the anchor visit, which is on `anchor`.
+
+    2026-12-16 (CRD-09 hand run: a correct template failed 0/4 and wasted 3 fix rounds):
+    - counted from the anchor visit's own day, not from Day 0/1: CRD-09's anchor V3 is Day 1 of a protocol with a
+      Day 0, so V2 (Day 0) is the day before V3, not the same day;
+    - when day numbers restart in each period (the same day number in two periods, e.g. Day 0-3 of period I and of
+      period II, on one schedule), only visits of the anchor visit's period are compared: a later period's "Day 1" is dated by its own
+      rule (CRD-09: period II at least 21 days after period I), which the protocol tests check."""
     tc = brief.get("time_convention") or {}
     av, day_zero = tc.get("anchor_visit"), bool(tc.get("day_zero_exists"))
+    visits = brief.get("visits", []) or []
+
+    def f(d):                                         # days after Day 0 (or Day 1 when there is no Day 0)
+        return d if day_zero else (d - 1 if d > 0 else d)
+
+    anchor_v = next((v for v in visits if v.get("id") == av), None)
+    anchor_day = _day(anchor_v) if anchor_v else None
+    base = f(anchor_day) if anchor_day is not None and (anchor_day != 0 or day_zero) else 0
+    periods: dict = {}                               # (schedule, day) -> periods using that day number
+    for v in visits:
+        d = _day(v)
+        if d is not None and v.get("period"):
+            periods.setdefault((v.get("schedule"), d), set()).add(v["period"])
+    own_schedule = (anchor_v or {}).get("schedule")
+    restarts = any(len(p) > 1 for (sch, _), p in periods.items() if sch == own_schedule)
+    own_period = (anchor_v or {}).get("period")
     out = {}
-    for v in brief.get("visits", []):
-        day = _int(v.get("day"))
-        if day is None and _int(v.get("day_from")) is not None and v.get("day_from") == v.get("day_to"):
-            day = _int(v.get("day_from"))
+    for v in visits:
+        day = _day(v)
         if day is None or (v.get("anchor") and v["anchor"] != av) or (day == 0 and not day_zero):
             continue
-        off = day if day_zero else (day - 1 if day > 0 else day)
-        out[v["id"]] = (anchor + timedelta(days=off)).isoformat()
+        if restarts and own_period and v.get("period") and v["period"] != own_period:
+            continue
+        out[v["id"]] = (anchor + timedelta(days=f(day) - base)).isoformat()
     return out
 
 

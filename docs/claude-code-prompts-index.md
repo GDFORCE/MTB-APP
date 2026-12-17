@@ -1,5 +1,9 @@
 # Saved Claude Code prompts
 
+## Protocol checker for the brief pipeline's single test — 16 December 2026
+
+- **Current:** [brief-protocol-checker-prompt-2026-12-16.md](brief-protocol-checker-prompt-2026-12-16.md): a cheap-model checker reads only the protocol pages and the written tests (verdict per test, missed cases), one quote function everywhere, anchor from the anchor visit's `anchor` field, brief-id set-asides always in brief_gaps, the extra-round flag persisted. Hand-checked on NCT05686928 and NCT02728752; no paid calls.
+
 ## Brief in full detail, JSON as index, coder verifies — 9 December 2026
 
 - **Current:** [brief-full-detail-coder-prompt-2026-12-09.md](brief-full-detail-coder-prompt-2026-12-09.md): brief.md carries all schedule logic, brief.json is an index with open `more`, the template writer gets brief.md + brief.json + cited protocol pages and lists `BRIEF_DISAGREEMENTS`, the app follows the template's per-patient output.

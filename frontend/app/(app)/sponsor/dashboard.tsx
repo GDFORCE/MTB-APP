@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { UnsavedTrialPrompt } from "@/src/features/brief/UnsavedTrialPrompt";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -198,6 +199,7 @@ export default function SponsorDashboard() {
   return (
     <View style={styles.screen}>
       <StatusBar barStyle="light-content" backgroundColor={C.primaryDeep} />
+      <UnsavedTrialPrompt />
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}

@@ -5,7 +5,7 @@
 Writes schedule.py and the writer's notes under <run_dir>/template/. After the first write the template is checked
 (template_runner.py check, its own isolated process: every S-rule must take effect in an example patient and be shown
 at every visit it concerns). Since 2026-12-10 (code_tests.py) test patients with expected results are written from the
-protocol before any code; the writer gets the locked set, a second set runs unseen, and both run on every attempt.
+protocol independently of the first draft. Both run on every attempt. Only missing cases are requested again.
 While rules are missing or tests fail the writer gets the report, the failed tests and its own code back, up to
 BRIEF_TEMPLATE_FIX_ROUNDS more calls (default 6, 0 = write once; the same failures 3 times also stop it); the copy with
 the fewest missing rules and failed tests is kept.
@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -109,6 +110,9 @@ def request_prefix(run: Path) -> tuple[str, dict]:
     if (handoff / "brief.json").exists():
         brief = json.loads((handoff / "brief.json").read_text(encoding="utf-8"))
         brief_json = json.dumps(brief, ensure_ascii=False, separators=(",", ":"))
+    coder_file = handoff / "coder_brief.json"          # parallel merge: the one final JSON (sections, extraction,
+    if coder_file.exists():                            # coverage) is the index the coder reads, instead of brief.json
+        brief_json = coder_file.read_text(encoding="utf-8")
     pages = protocol_pages(run) or {}
     whole = "\n\n".join(pages[k]["md"] for k in sorted(pages, key=int))
     info = {"brief_md_tokens": tokens(brief_md), "brief_md_yaml_left_out_tokens": tokens(full_md) - tokens(brief_md),
@@ -124,13 +128,49 @@ def request_prefix(run: Path) -> tuple[str, dict]:
         text = "\n\n".join(pages[str(n)]["md"] for n in cited)
         info["pages_sent"], info["pages"] = "pages the brief cites", cited
     info["protocol_tokens_sent"] = tokens(text) if text else 0
+    index_title = ("# BRIEF INDEX (coder_brief.json: the brief's records by section - timing_and_mappings, "
+                   "inputs_and_decisions, pathways_and_events, activities_and_treatment, cross_section_dependencies - "
+                   "plus original_extractions (skeleton, tables, every rule) and coverage_manifest)"
+                   if coder_file.exists() else
+                   "# BRIEF INDEX (brief.json: ids, names and links; may be narrower than the text or wrong)")
     prefix = (instructions + "\n\n# BRIEF (brief.md: the complete description of the schedule logic)\n" + brief_md
-              + "\n\n# BRIEF INDEX (brief.json: ids, names and links; may be narrower than the text or wrong)\n"
-              + brief_json)
+              + "\n\n" + index_title + "\n" + brief_json)
+    extraction = handoff / "extraction.json"           # single-call merge (BRIEF_MERGE=single): what the brief was
+    if extraction.exists() and not coder_file.exists():                          # built from, and the account of every rule, go to the coder too
+        raw = json.loads(extraction.read_text(encoding="utf-8"))
+        cover = handoff / "coverage.json"
+        manifest = json.loads(cover.read_text(encoding="utf-8")) if cover.exists() else {}
+        extra = ("\n\n# EXTRACTION (what the brief was built from: skeleton, every schedule table as read, every rule "
+                 "found on every page with its id; the brief's `logic` items cite these ids)\n"
+                 + json.dumps(raw, ensure_ascii=False, separators=(",", ":"))
+                 + "\n\n# COVERAGE (where the brief carries each rule: represented, table_reference, not_applicable "
+                 "with the reason, unresolved)\n"
+                 + json.dumps({"counts": manifest.get("counts"), "rules": {k: [v["status"], *v.get("where", [])]
+                                                                           for k, v in (manifest.get("rules") or {}).items()}},
+                              ensure_ascii=False, separators=(",", ":")))
+        prefix += extra
+        info["extraction_tokens"] = tokens(extra)
     if text:
         prefix += f"\n\n# PROTOCOL PAGES ({info['pages_sent']}, as the pipeline read them)\n" + text
     info["total_tokens"] = tokens(prefix)
     return prefix, info
+
+
+def case_list_text(handoff: Path) -> str:
+    """The case checklist sent with the first request (2026-12-16, owner: the first draft covers every case). Each case
+    must be reached by one of the template's own examples and reported in its answer; the check fails otherwise."""
+    from template_runner import case_check_enabled, case_checklist
+    if not case_check_enabled() or not (handoff / "brief.json").exists():
+        return ""
+    brief = json.loads((handoff / "brief.json").read_text(encoding="utf-8"))
+    cases = case_checklist(brief, (handoff / "brief.md").read_text(encoding="utf-8"))
+    if not cases:
+        return ""
+    return ("\n\n# CASE CHECKLIST (every case below must be handled, reached by at least one PATH_EXAMPLES or "
+            "RULE_EXAMPLES patient, and reported in that patient's answer: a path id in the top-level `path` list, "
+            "every other key in `branch_cases`. The check fails any case no example reports. Also handle the normal "
+            "completion of every schedule and every event that adds a visit or limits a date as the brief states.)\n"
+            + "\n".join(f"- {k}: {v}" for k, v in cases.items()))
 
 
 class TemplateOut(BaseModel):
@@ -215,8 +255,9 @@ def missing(result: dict) -> int:
 
 
 def fix_payload(code: str, result: dict, history: list[str] | None = None, tests_text: str = "",
-                locked: str = "", note: str = "") -> str:
-    report = "\n".join(result.get("report") or [])
+                note: str = "", single: bool = False) -> str:
+    # BRIEF_TEST=single: the one failure table (in tests_text) replaces the staged check report
+    report = "" if single else "\n# CHECK REPORT\n" + "\n".join(result.get("report") or [])
     return ("Your schedule.py below did not pass the app's check. Fix ONLY what the report and the failing tests name: "
             "make each listed rule take effect in an example patient (add RULE_EXAMPLES where no path example triggers "
             "it) and list every rule's state in `conditions` on every visit row it concerns. Everything else already "
@@ -229,9 +270,8 @@ def fix_payload(code: str, result: dict, history: list[str] | None = None, tests
             + (f"\n# NOTE\n{note}\n" if note else "")
             + ("\n# EARLIER ROUNDS (what failed and what was changed; do not repeat a change that made things worse)\n"
                + "\n".join(history) + "\n" if history else "")
-            + "\n# CHECK REPORT\n" + report
+            + report
             + (f"\n\n{tests_text}" if tests_text else "")
-            + (locked if locked else "")
             + "\n\n# YOUR schedule.py (the code your edits apply to)\n```python\n" + code + "\n```")
 
 
@@ -247,12 +287,30 @@ def _summary(result: dict, tests: dict | None) -> str:
 
 async def write_template(run: Path, llm) -> dict:
     import code_tests
+    import single_test
+    single = code_tests.single()
+
+    def failure_text(base: dict) -> str:
+        if single:
+            return single_test.fix_text(single_test.rows(base["result"], base["tests"], docs), base["result"],
+                                        base["tests"], docs)
+        return code_tests.failure_text(base["tests"], docs) if base["tests"] else ""
+    started = time.monotonic()
     handoff, out = run / "handoff", run / "template"
     out.mkdir(parents=True, exist_ok=True)
     prefix, sent = request_prefix(run)
     write_atomic(out / "request.json", json.dumps(sent, ensure_ascii=False, indent=1))
-    docs = await code_tests.prepare(run, llm) if code_tests.enabled() and (handoff / "brief.json").exists() else None
-    payload = "Write the complete schedule.py now." + (code_tests.first_payload(docs) if docs else "")
+    docs = None
+    payload = "Write the complete schedule.py now." + case_list_text(handoff)
+    generate_tests = code_tests.enabled() and (handoff / "brief.json").exists()
+    timings = {}
+
+    async def timed(key, work):
+        start = time.monotonic()
+        value = await work
+        timings[key] = round(time.monotonic() - start, 3)
+        return value
+
     best: dict | None = None
     history_rows: list[dict] = []
     rounds: list[dict] = []
@@ -262,11 +320,24 @@ async def write_template(run: Path, llm) -> dict:
     stop = "passed"
     current = ""                    # the code the next fix round's edits apply to
     history: list[str] = []         # one line per round, sent back so the writer knows what it already tried
-    locked = code_tests.first_payload(docs) if docs else ""
     for attempt in range(1 + fix_rounds()):
         first = attempt == 0
-        got = await llm.call(stage="template", model=STRONG, system=SYSTEM, prefix=prefix,
-                             payload=payload, out=TemplateOut if first else TemplateFix)
+        draft = llm.call(stage="template", model=STRONG, system=SYSTEM, prefix=prefix,
+                         payload=payload, out=TemplateOut if first else TemplateFix)
+        if first and generate_tests:
+            start = time.monotonic()
+            async def tests_then_check():
+                # the protocol checker (2026-12-16) reads only the protocol and the tests, never the brief
+                import protocol_check
+                docs = await timed("initial_tests", code_tests.prepare(run, llm))
+                if single and protocol_check.enabled():
+                    docs = await timed("protocol_check", protocol_check.run(run, llm, docs))
+                return docs
+
+            got, docs = await asyncio.gather(timed("first_draft", draft), tests_then_check())
+            timings["parallel_elapsed"] = round(time.monotonic() - start, 3)
+        else:
+            got = await draft
         if first or (got.code or "").strip():
             code, edit_note = got.code.strip(), "the whole file"
             if not code:
@@ -281,15 +352,31 @@ async def write_template(run: Path, llm) -> dict:
                 if attempt == fix_rounds():
                     stop = f"budget used ({fix_rounds()} fix rounds)"
                     break
-                payload = fix_payload(current, last_result, history, last_tests_text, locked,
-                                      note="Your last edits were NOT applied: " + " | ".join(problems))
+                payload = fix_payload(current, last_result, history, last_tests_text,
+                                      note="Your last edits were NOT applied: " + " | ".join(problems), single=single)
                 continue
             code = code.strip()
             edit_note = f"{len(got.edits)} edit(s): " + "; ".join((e.why or "")[:80] for e in got.edits[:8])
         candidate = out / f"attempt_{attempt + 1}.py"
         write_atomic(candidate, code + "\n")
         result = run_check(candidate, handoff) if (handoff / "brief.json").exists() else {"passed": None, "report": []}
-        tests = code_tests.evaluate(run, candidate, docs) if docs else None
+        tests = None
+        if docs:
+            simulation = result.get("simulation") or {}
+            previous_results = {}
+            tests = code_tests.evaluate(run, candidate, docs, simulation, previous_results=previous_results)
+            old_suite = docs["primary"]
+            if tests["coverage"].get("missing") and not single:   # the one test asks for no more tests mid-loop
+                tests = await timed(f"gap_fill_{attempt+1}", code_tests.fill_gaps(
+                    run, llm, candidate, docs, simulation, tests, previous_results))
+            elif single and tests["coverage"].get("unchecked") and not code_tests.reached_done(docs):
+                # once per run: tests for the cases only the made-up patients reached (dates not checked yet)
+                tests = await timed("reached_tests", code_tests.fill_reached(
+                    run, llm, candidate, docs, simulation, tests, previous_results))
+            # A previous best must face exactly the same expanded suite as today's candidate.
+            if best and docs["primary"] is not old_suite:
+                best["tests"] = code_tests.evaluate(run, best["candidate"], docs, best["result"].get("simulation"))
+                best["score"] = missing(best["result"]) + code_tests.score(best["tests"])
         sc = missing(result) + (code_tests.score(tests) if tests else 0)
         history.append(f"round {attempt + 1} ({edit_note}): {_summary(result, tests)}")
         rounds.append({"round": attempt + 1, "applied": True, "score": sc})
@@ -298,10 +385,19 @@ async def write_template(run: Path, llm) -> dict:
                              **({"failed_tests": len(tests["fails"]), "failed_second": len(tests["second_fails"])} if tests else {})})
         worse = best is not None and sc > best["score"]
         if best is None or sc < best["score"]:
-            best = {"code": code, "notes": got.notes, "result": result, "round": attempt + 1, "tests": tests, "score": sc}
-        if result.get("passed") is not False and not (tests and (tests["fails"] or tests["second_fails"])):
-            break
+            best = {"code": code, "candidate": candidate, "notes": got.notes, "result": result,
+                    "round": attempt + 1, "tests": tests, "score": sc}
+        if single:                    # the one test decides: nothing fails -> done
+            if not single_test.failures(single_test.rows(result, tests, docs)):
+                break
+        elif result.get("passed") is not False and not (tests and (tests["fails"] or tests["second_fails"])):
+            # A missing test is not a code defect. Only request a code repair if the test
+            # exists but the schedule didn't report the expected branch.
+            gaps = set(tests["coverage"].get("missing", [])) if tests else set()
+            if not gaps or not any(gaps.intersection(t.get("covers", [])) for t in docs["primary"]["tests"]):
+                break
         sig = json.dumps([sorted(f"{f['test']}/{f['visit']}" for f in (tests["fails"] + tests["second_fails"])) if tests else [],
+                          tests["coverage_missing"] if tests else [],
                           (result.get("rules") or {}).get("notActing") or [], sorted((result.get("rules") or {}).get("unshown") or {})])
         seen[sig] = seen.get(sig, 0) + 1
         if seen[sig] >= 3:
@@ -313,30 +409,41 @@ async def write_template(run: Path, llm) -> dict:
         # the next round works on the best code so far: a change that made things worse is not built on
         base = best if worse else {"code": code, "result": result, "tests": tests}
         current, last_result = base["code"] + "\n", base["result"]     # exactly as written to attempt_<n>.py
-        last_tests_text = code_tests.failure_text(base["tests"]) if base["tests"] else ""
+        last_tests_text = failure_text(base)
         note = (f"Round {attempt + 1} made things worse (score {sc} > {best['score']}); its change was dropped and "
                 f"the code below is round {best['round']}'s." if worse else "")
-        payload = fix_payload(current, last_result, history, last_tests_text, locked, note=note)
+        payload = fix_payload(current, last_result, history, last_tests_text, note=note, single=single)
     assert best is not None
     result = best["result"]
     report = list(result.get("report") or [])
     tests = best["tests"]
     passed = result.get("passed")
-    if tests:
+    if tests and not single:
         report += code_tests.report_lines(tests, docs)
         if tests["fails"] or tests["second_fails"] or tests["coverage_missing"]:
             passed = False
         if tests["coverage_missing"] and stop == "passed":
             stop = "protocol test coverage incomplete"
+    if single:                        # the one test: its table is the verdict
+        found = single_test.rows(result, tests, docs)
+        report += single_test.table(found, result, tests)
+        passed = not single_test.failures(found)
     report.append(f"Writer  {len(rounds)} round(s); best round {best['round']}; {'done' if passed else stop}")
     metadata = {"notes": best["notes"], "check": {"passed": passed, "report": report, "rules": result.get("rules") or {}},
                 "round": best["round"], "history": history_rows, "rounds": rounds, "request": sent, "stop": stop,
-                **({"tests": {k: tests[k] for k in ("fails", "second_fails", "disputes", "tests", "second_tests",
-                                                   "coverage_missing")}} if tests else {})}
+                **({"tests": code_tests.summary(tests)} if tests else {})}
+    if docs and (docs.get("primary") or {}).get("protocol_check"):
+        import protocol_check
+        metadata["protocol_check"] = protocol_check.summary(docs["primary"])
+    if single:
+        single_test.export(run, docs)
+    elif docs and tests["coverage"]:
+        code_tests.export_pytest(run, docs)
     if result.get("simulation"):
         write_atomic(out / "simulation.json", json.dumps(result["simulation"], ensure_ascii=False))
     if result.get("walkthrough"):
         write_atomic(out / "walkthrough.md", result.pop("walkthrough"))
+    metadata["timing_seconds"] = {**timings, "template_total": round(time.monotonic() - started, 3)}
     write_atomic(out / "status.json", json.dumps(metadata, ensure_ascii=False))
     write_atomic(out / "schedule.py", best["code"] + "\n")
     return metadata

@@ -22,6 +22,7 @@ import render
 from fileio import has_content, write_atomic
 from apply_decisions import apply_all
 import resolve
+import single_merge
 import stages
 from checks import FIXABLE, check, narrative_coverage
 from llm import LLM, cost_summary
@@ -77,12 +78,31 @@ async def run_pipeline(run: Path, llm, max_fix_rounds: int = 2) -> Brief:
         return val
 
     sk = await step("skeleton", Skeleton, lambda: stages.skeleton(llm, doc))
+    from checks import skeleton_issues                    # answers, cases and site inputs, checked by code (no call)
+    write_atomic(run / "10_skeleton_problems.json", json.dumps(skeleton_issues(sk, doc), ensure_ascii=False, indent=1))
     tabs, rules = await asyncio.gather(                       # independent -> run together
         step("tables", list[TableResult], lambda: stages.tables(llm, doc, sk)),
         step("sweep", list[RuleRecord], lambda: stages.sweep(llm, doc, sk)))
-    brief = await step("merge", Brief, lambda: stages.merge(llm, sk, tabs, rules))
+    how = single_merge.mode()
+    single = how != "staged"                  # single and parallel share everything after the merge
+    made = single_merge.method(run) or ("staged" if has_content(run / FILES["merge"]) else None)
+    if made and made != how:
+        raise RuntimeError(f"this run's brief was merged with BRIEF_MERGE={made}; rerun from the merge "
+                           f"(run_extract.py {run} --redo merge) to switch methods")
+    if how == "parallel":                     # focused calls side by side, joined by code, one review call
+        import parallel_merge
+        brief = await step("merge", Brief, lambda: parallel_merge.merge(run, llm, sk, tabs, rules, doc))
+    elif single:                              # BRIEF_MERGE=single: one call writes the coder brief, code builds the rest
+        brief = await step("merge", Brief, lambda: single_merge.merge(run, llm, sk, tabs, rules, doc))
+    else:
+        brief = await step("merge", Brief, lambda: stages.merge(llm, sk, tabs, rules))
+
+    def all_checks(b):
+        return single_merge.all_issues(b, rules, doc, sk, tabs, run) if single else check(b, rules, doc, sk, tabs)
 
     async def fix_loop():                     # targeted edits on parts A and B, applied + checked by code
+        if single:
+            return await single_merge.fix(run, llm, brief, rules, doc, sk, tabs, max_fix_rounds)
         b, log = brief, []
         for n in range(1, max_fix_rounds + 1):
             todo = [i for i in check(b, rules, doc, sk, tabs) if i["type"] in FIXABLE and i["severity"] == "error"]
@@ -93,7 +113,7 @@ async def run_pipeline(run: Path, llm, max_fix_rounds: int = 2) -> Brief:
         write_atomic(run / "45_fix_log.json", json.dumps(log, indent=1, ensure_ascii=False))
         return b
     brief = await step("fix", Brief, fix_loop)
-    issues = check(brief, rules, doc, sk, tabs)
+    issues = all_checks(brief) + (single_merge.open_meaning(run) if single else [])
 
     # ---- reviewer questions must be answered before the final output is written
     brief = resolve.with_answers(run, brief)
@@ -108,18 +128,33 @@ async def run_pipeline(run: Path, llm, max_fix_rounds: int = 2) -> Brief:
     progress(run, "review", "done")
 
     async def do_apply():                     # make the JSON/YAML agree with the answers
+        if single:                            # picked options apply their saved patches by code
+            final, log = await single_merge.apply_answers(run, llm, brief)
+            redo = [i for i in all_checks(final) if i["type"] in single_merge.FIXABLE and i["severity"] == "error"]
+            if log and redo:                  # revalidate what the answers touched: one targeted repair
+                final, more = await single_merge.repair(llm, final, redo, rules)
+                log += [{"round": "after answers", **x} for x in more]
+            write_atomic(run / "55_apply_log.json", json.dumps(log, indent=1, ensure_ascii=False))
+            return final
         reviewed = brief
         edits = await stages.decision_edits(llm, reviewed)
         final, log = apply_all(reviewed, edits)
         write_atomic(run / "55_apply_log.json", json.dumps(log, indent=1, ensure_ascii=False))
         return final
     brief = await step("apply", Brief, do_apply)
-    issues = check(brief, rules, doc, sk, tabs)
+    issues = all_checks(brief) + (single_merge.open_meaning(run) if single else [])
 
-    narr = await step("narrative", str, lambda: write_narrative(run, llm, brief))
+    async def rendered():                     # single: brief.md Part A is written by code from the brief
+        return single_merge.render_md(brief, rules)
+    narr = await step("narrative", str, rendered if single else lambda: write_narrative(run, llm, brief))
     issues += narrative_coverage(brief, narr)
     progress(run, "handoff")
     write_handoff(run, brief, narr, doc, issues)
+    if single:
+        single_merge.write_extras(run, brief, sk, tabs, rules, doc)
+    if how == "parallel":
+        import parallel_merge
+        parallel_merge.write_coder_brief(run, brief, sk, tabs, rules)
     progress(run, "handoff", "done")
     (run / "review_status.json").write_text(json.dumps({"status": "done", "pending": []}, indent=1), encoding="utf-8")
     (run / "costs_summary.json").write_text(json.dumps(cost_summary(run), indent=1), encoding="utf-8")
@@ -135,6 +170,12 @@ def main():
     if a.redo:
         for name in ORDER[ORDER.index(a.redo):]:
             (run / FILES[name]).unlink(missing_ok=True)
+        if ORDER.index(a.redo) <= ORDER.index("merge"):
+            for name in (single_merge.METHOD_FILE, single_merge.ANSWER_FILE, single_merge.PATCH_FILE,
+                         "40_assembly_problems.json", single_merge.VERIFY_FILE, "42_review.json", "42_review_log.json"):
+                (run / name).unlink(missing_ok=True)
+            for part in run.glob("41_part_*.json"):
+                part.unlink()
         for part in (run / "narrative_parts").glob("narrative_*.json"):
             part.unlink()
         if ORDER.index(a.redo) <= ORDER.index("fix"):

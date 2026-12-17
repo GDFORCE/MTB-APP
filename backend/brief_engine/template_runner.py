@@ -19,7 +19,9 @@ from __future__ import annotations
 import ast
 import builtins
 import importlib.util
+import itertools
 import json
+import math
 import re
 import sys
 from datetime import date, datetime
@@ -35,6 +37,7 @@ def _sibling(name: str):
     return mod
 
 
+quotes = _sibling("quotes")                              # the one quote check (quotes.on_page)
 enrolment_dates = _sibling("anchor").enrolment_dates     # the protocol's own gaps between the enrolment dates
 
 MAX_SOURCE = 400_000
@@ -291,19 +294,14 @@ DISAGREEMENT_KEYS = ("item", "json_says", "text_says", "page", "quote", "used")
 
 
 def _norm(text: str) -> str:
-    """Text as compared for quotes: block ids, markup and punctuation gone, lower case, single spaces."""
-    text = re.sub(r"\[p\d+_b\d+\]", " ", str(text or ""))
-    return " ".join(re.sub(r"[^0-9a-z]+", " ", text.lower()).split())
+    """Text as compared for quotes (the one quote check, quotes.norm)."""
+    return quotes.norm(text)
 
 
 def quote_on_page(quote: object, page: dict | str | None) -> bool:
-    """Every part of the quote (split at an ellipsis) is on the page, in the pipeline's reading or LlamaParse's text."""
-    if not page:
-        return False
-    texts = [page.get("md", ""), page.get("text", "")] if isinstance(page, dict) else [page]
-    parts = [_norm(x) for x in re.split(r"\.\.\.|\u2026", str(quote or "")) if _norm(x)]
-    # whole words only ("week 1" is not found in "week 14")
-    return bool(parts) and any(all(f" {part} " in f" {_norm(t)} " for part in parts) for t in texts)
+    """Every part of the quote (split at an ellipsis) is on the page, in the pipeline's reading or LlamaParse's text:
+    the one quote check of the pipeline (quotes.on_page)."""
+    return quotes.on_page(quote, page)
 
 
 def check_disagreements(m, pages: dict | None) -> tuple[bool, list[str], list[dict]]:
@@ -399,6 +397,10 @@ def check_detail(code: str, brief_md: str, brief: dict, pages: dict | None = Non
             lines.append(f"  {pid} CRASH: {error!r}")
             fail = True
 
+    ok, more = check_cases(m, brief, brief_md)
+    lines += more
+    fail |= not ok
+
     want = _expected_dates(brief)
     if not hasattr(m, "nominal_dates"):
         lines.append("Dates   nominal_dates() missing")
@@ -427,6 +429,9 @@ def check_detail(code: str, brief_md: str, brief: dict, pages: dict | None = Non
     lines += [f"  REVIEW more {x['kind']} {x['id']}: {x['what']}: {str(x['text'])[:160]}" for x in extra[:15]]
     if coverage:
         coverage = {**coverage, "disagreements": disagreements, "more": extra}
+    ok, more = check_not_before(m, brief)
+    lines += more
+    fail |= not ok
     ok, more = check_repeats(m, brief)
     return not fail and ok, lines + more, coverage
 
@@ -434,11 +439,17 @@ def check_detail(code: str, brief_md: str, brief: dict, pages: dict | None = Non
 def check_enrolment(m, brief: dict) -> tuple[bool, list[str]]:
     """A patient just added with only what Add Patient asks (its date inputs, all on CHECK_ANCHOR) must already see a
     date for every fixed-day visit: a hold on a dose or on eligibility stops the dose, not the dates (owner: upload ->
-    skeleton, the start date -> dates). Skipped when nothing dated is asked at enrolment."""
+    skeleton, the start date -> dates). Fails when fixed-day visits exist but no date is asked at enrolment: such a
+    patient sees no date until a visit's actual date is entered (PICN parallel hand run, 2026-12-15, passed the whole
+    simulation that way because every undated visit had a pending input naming it)."""
     start = [i["id"] for i in brief.get("inputs") or [] if i.get("stage") == "initial" and i.get("type") == "date"]
     fixed = [str(v["id"]) for v in brief.get("visits") or [] if v.get("id") and v.get("day") is not None]
-    if not start or not fixed:
-        return True, ["Enrolment skipped: nothing dated is asked when a patient is added"]
+    if not fixed:
+        return True, ["Enrolment skipped: no fixed-day visits"]
+    if not start:
+        return False, [f"Enrolment NO START DATE: {len(fixed)} fixed-day visit(s) but brief.json asks no date input at "
+                       "enrolment (stage \"initial\", type \"date\"), so a new patient sees no dates until a visit is "
+                       "attended. The brief must declare the planned anchor date (and any other date Add Patient needs)"]
     inp, review = enrolment_dates(brief, CHECK_ANCHOR)    # each date at the gap the protocol states, not all one day
     inp.update({"events": [], "actual_visit_dates": {}, "missed_visits": {}, "horizon_days": 182})
     try:
@@ -456,8 +467,10 @@ def check_enrolment(m, brief: dict) -> tuple[bool, list[str]]:
 # ------------------------------------------------------------------------------------------------
 # Simulated patients: every path tried with made-up entries, checked, never stored anywhere
 
-SIM_MAX_VARIANTS = 6           # choices tried per event answer
-SIM_MAX_PATHS = 200            # whole-path patients (every decision answered in visit order) tried at most
+# No caps (2026-12-16, owner): every answer combination of every event and every whole path is tried. The only bound
+# is time: the check's process limit (BRIEF_TEMPLATE_CHECK_TIMEOUT). A made-up patient followed visit by visit stops at
+# FOLLOW_DAYS after enrolment, because an open-ended series never ends by itself.
+FOLLOW_DAYS = 730
 
 
 def _tbl(out: dict) -> dict:
@@ -474,6 +487,7 @@ def _driver(brief: dict, decision: dict) -> dict | None:
     """The choice input that records a decision: it names the decision in `triggers` and offers its values."""
     values = {str(v).lower() for v in decision.get("values") or []}
     best = None
+    tied = False
     for i in brief.get("inputs") or []:
         if decision.get("id") not in (i.get("triggers") or []):
             continue
@@ -481,9 +495,195 @@ def _driver(brief: dict, decision: dict) -> dict | None:
             i = {**i, "choices": [True, False]}
         if i.get("choices"):
             overlap = len(values & {str(c).lower() for c in i["choices"]})
+            # A triggering field can be context for a derived decision. In particular, a
+            # regimen choice is not the answer to every decision referencing that regimen.
+            if values and not overlap and i.get("type") != "bool":
+                continue
             if best is None or overlap > best[0]:
                 best = (overlap, i)
-    return best[1] if best else None
+                tied = False
+            elif overlap == best[0]:
+                tied = True
+    return best[1] if best and not tied else None
+
+
+def event_variants(inputs: list[dict]) -> tuple[list[dict], int]:
+    """Every combination of the event's finite answers (no cap)."""
+    choices = {}
+    for entry in inputs:
+        if entry.get("type") == "bool":
+            choices[entry["id"]] = [True, False]
+        elif entry.get("type") == "choice" and entry.get("choices"):
+            choices[entry["id"]] = list(dict.fromkeys(entry["choices"]))
+    total = math.prod(len(values) for values in choices.values())
+    variants = [dict(zip(choices, values)) for values in itertools.product(*choices.values())]
+    return variants, total
+
+
+# 2026-12-16 (owner; ARENA hand walk-through): rules the brief states but a template can ignore and still pass
+_ADDS_VISIT = re.compile(r"\b(?:an?|one|extra|additional|unscheduled|added|adds?)\s+(?:extra\s+|additional\s+|"
+                         r"unscheduled\s+|site\s+|re-?start\s+|clinic\s+)*visit\b", re.I)
+_NO_ADD = re.compile(r"\bno\s+(?:extra|additional|unscheduled|new)\s+visit|\bvisits? unchanged\b(?!.*\b(?:extra|unscheduled|"
+                     r"additional)\b)", re.I)
+_NOT_BEFORE = re.compile(r"\bnot (?:be )?(?:before|earlier than)\s+(?:the\s+)?([A-Za-z][\w-]*)", re.I)
+
+
+def _shown(t: dict) -> int:
+    """Visit rows a patient sees (not hidden as not_applicable / cancelled)."""
+    return sum(1 for row in t.values() if row[0] not in ("not_applicable", "cancelled"))
+
+
+def adds_visit(brief: dict, event: dict) -> str:
+    """The logic item (or effect) of `event` that says entering it adds a visit, e.g. "an unscheduled visit on
+    unscheduled_date" or "next dose at the site (an extra site visit)"; "" when none does."""
+    texts = [(x.get("id"), x.get("rule") or "") for x in brief.get("logic") or []
+             if event.get("id") in (x.get("applies_to") or [])]
+    texts += [(event.get("id"), (c or {}).get("effect") or "") for c in event.get("effects") or [] if isinstance(c, dict)]
+    for ref, text in texts:
+        if _ADDS_VISIT.search(text) and not _NO_ADD.search(text.split(";")[0]):
+            return str(ref)
+    return ""
+
+
+def not_before_rules(brief: dict) -> list[tuple[str, str, str]]:
+    """(logic id, date input, visit id): an item reading a date input that says it may not be before a visit."""
+    visits = {str(v.get("id")): v for v in brief.get("visits") or [] if v.get("id")}
+    names = {}
+    for v in brief.get("visits") or []:
+        for alias in (str(v.get("id")), str(v.get("name") or "").split(" ")[-1]):
+            names.setdefault(alias.casefold(), str(v.get("id")))
+    dates = {i["id"] for i in brief.get("inputs") or [] if i.get("type") == "date" and i.get("stage") != "initial"}
+    out = []
+    for x in brief.get("logic") or []:
+        for mt in _NOT_BEFORE.finditer(x.get("rule") or ""):
+            vid = names.get(mt.group(1).casefold().rstrip(",.;"))
+            for i in x.get("inputs") or []:
+                if vid in visits and i in dates:
+                    out.append((str(x.get("id")), i, vid))
+    return out
+
+
+def case_checklist(brief: dict, brief_md: str) -> dict[str, str]:
+    """Every case the template must handle and report (2026-12-16, owner: the first draft covers every case): each
+    patient path (`path:P3`), each decision value (`decision:D2:1`), each event case (`event:E4:2`) and each arm
+    (`arm:RAND:1`); numbers are 1-based positions in the brief's values / effects / arms. The writer gets this list
+    with its first request; `check_cases` fails a template whose examples never report one of them."""
+    out: dict[str, str] = {}
+    sec = re.search(r"#+\s*(?:\d+\.\s*)?All patient paths(.*?)(?:\n#+\s|\Z)", brief_md, re.S | re.I)
+    for line in (sec.group(1) if sec else "").splitlines():
+        mt = re.match(r"\s*(P\d+)\b\s*(.*)", line)
+        if mt:
+            out[f"path:{mt.group(1)}"] = mt.group(2).strip()[:160]
+    for d in brief.get("decisions") or []:
+        for n, v in enumerate(d.get("values") or [], 1):
+            out[f"decision:{d['id']}:{n}"] = f"{d['id']} ({d.get('what') or ''}) = {v}"
+    for e in brief.get("events") or []:
+        for n, c in enumerate(e.get("effects") or [], 1):
+            out[f"event:{e['id']}:{n}"] = f"{e['id']} ({e.get('name') or ''}), case {(c or {}).get('case')}"
+    for a in brief.get("arms") or []:
+        for n, g in enumerate(a.get("arms") or [], 1):
+            out[f"arm:{a['id']}:{n}"] = f"{a['id']} = {g}"
+    return out
+
+
+def case_check_enabled() -> bool:
+    import os
+    return (os.getenv("BRIEF_CASE_CHECK") or "1").strip() != "0"
+
+
+def _reported(out: dict) -> set[str]:
+    keys = set()
+    path = out.get("path")
+    for p in (path if isinstance(path, list) else re.split(r"[\s,;]+", str(path or ""))):
+        if isinstance(p, str) and re.fullmatch(r"P\d+", p.strip()):
+            keys.add(f"path:{p.strip()}")
+    for b in out.get("branch_cases") or []:
+        if isinstance(b, str):
+            keys.add(b.strip())
+    return keys
+
+
+def check_cases(m, brief: dict, brief_md: str) -> tuple[bool, list[str]]:
+    """Free, right after a draft: every case of `case_checklist` is reported (top-level `path` or `branch_cases`) by
+    at least one of the template's own examples (PATH_EXAMPLES, RULE_EXAMPLES). A case no example reports is either
+    not handled or not reported: both fail, so the first fix round gets it before any protocol test is paid for."""
+    if not case_check_enabled():
+        return True, []
+    wanted = case_checklist(brief, brief_md)
+    if not wanted:
+        return True, []
+    seen: set[str] = set()
+    for inp in [*(getattr(m, "PATH_EXAMPLES", {}) or {}).values(), *(getattr(m, "RULE_EXAMPLES", {}) or {}).values()]:
+        if not isinstance(inp, dict):
+            continue
+        try:
+            out = m.generate_schedule(inp, inp.get("today"))
+        except Exception:  # noqa: BLE001                 # crashes are reported by the path / rule checks
+            continue
+        if isinstance(out, dict):
+            seen |= _reported(out)
+    miss = [k for k in wanted if k not in seen]
+    line = f"Cases   {len(wanted) - len(miss)}/{len(wanted)} reported by the examples"
+    lines = [line + (f"  not reported by the examples: {miss}" if miss else "")]
+    lines += [f"  {k}: {wanted[k]}" for k in miss[:20]]
+    return not miss, lines
+
+
+def check_not_before(m, brief: dict) -> tuple[bool, list[str]]:
+    """A date the brief says may not be before a visit: entered 7 days before that visit's planned date, the answer must
+    warn (a flag, a "⚠" note on a row, or the input asked again in pending_inputs), when the same date entered after
+    the visit changes the answer (the input matters for that patient). Patients: the start dates, every fixed visit up
+    to that visit attended on its nominal date; the template's own RULE_EXAMPLES / PATH_EXAMPLES naming the input are
+    tried too, since the visit may only exist on some path."""
+    from datetime import timedelta
+    rules = not_before_rules(brief)
+    if not rules:
+        return True, []
+    lines, fail = [], False
+    try:
+        nominal = {k: str(v)[:10] for k, v in m.nominal_dates(CHECK_ANCHOR).items()}
+    except Exception:  # noqa: BLE001
+        nominal = {}
+    examples = [*(getattr(m, "PATH_EXAMPLES", {}) or {}).values(), *(getattr(m, "RULE_EXAMPLES", {}) or {}).values()]
+
+    def warnings(out: dict, inp_id: str) -> int:
+        """Flags + the input asked again + rows with a "⚠" note: the early date must raise this above the late one."""
+        return (len(out.get("flags") or [])
+                + sum(1 for p in out.get("pending_inputs") or [] if isinstance(p, dict) and p.get("input") == inp_id)
+                + sum(1 for e in out.get("visits") or []
+                      if isinstance(e, dict) and str(e.get("note") or "").lstrip().startswith("⚠")))
+
+    for lid, inp_id, vid in rules:
+        tried, ok = 0, False
+        for ex in [x for x in examples if isinstance(x, dict) and inp_id in x] or []:
+            try:
+                plan = None
+                for e in m.generate_schedule({k: v for k, v in ex.items() if k != inp_id}, ex.get("today")).get("visits") or []:
+                    if isinstance(e, dict) and _visit_of(e) == vid and e.get("target"):
+                        plan = str(e["target"])[:10]
+                plan = plan or nominal.get(vid)
+                if not plan:
+                    continue
+                early = (date.fromisoformat(plan) - timedelta(days=7)).isoformat()
+                late = (date.fromisoformat(plan) + timedelta(days=7)).isoformat()
+                out0 = m.generate_schedule({**ex, inp_id: late}, late)
+                out1 = m.generate_schedule({**ex, inp_id: early}, early)
+            except Exception as error:  # noqa: BLE001
+                lines.append(f"  {lid}: CRASH trying {inp_id} before {vid}: {error!r}")
+                fail = True
+                continue
+            tried += 1
+            if warnings(out1, inp_id) > warnings(out0, inp_id):
+                ok = True
+                break
+        if not tried:
+            lines.append(f"  REVIEW {lid}: {inp_id} may not be before {vid}; no example patient enters {inp_id}, so it "
+                         "was not tried")
+        elif not ok:
+            lines.append(f"  {lid}: {inp_id} entered 7 days before {vid} gives no warning (flag, ⚠ note or asked again); "
+                         f"the brief says it may not be before {vid}")
+            fail = True
+    return not fail, [f"Not-before {len(rules)} rule(s) {'OK' if not fail else 'FAILED'}"] + lines
 
 
 def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
@@ -506,18 +706,22 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
     except Exception as error:  # noqa: BLE001
         return False, [f"Simulation CRASH in nominal_dates: {error!r}"], {}
     visits = {str(v["id"]): v for v in brief.get("visits") or [] if v.get("id")}
-    fixed = sorted((v for v in visits if v in nominal and visits[v].get("day") is not None), key=lambda v: nominal[v])
-    if not fixed:
-        return True, ["Simulation skipped: no fixed-day visits"], {}
-    anchor = str((brief.get("time_convention") or {}).get("anchor_visit") or fixed[0])
+    # `must`: fixed-day visits, which every answer must show and date in order. `fixed`: the stages the made-up
+    # patients go through (attended up to the k-th). With no fixed-day visit (every visit counted from an earlier one
+    # or from an event, NCT01086358) the stages are the visits a routine patient attends by following the schedule.
+    must = sorted((v for v in visits if v in nominal and visits[v].get("day") is not None), key=lambda v: nominal[v])
+    fixed = list(must)
+    order = {str(v.get("id")): k for k, v in enumerate(brief.get("visits") or [])}
+    anchor = str((brief.get("time_convention") or {}).get("anchor_visit") or (must[0] if must else ""))
     repeating = set(brief_repeats(brief))
-    start_day = nominal.get(anchor) or nominal[fixed[0]]
+    start_day = nominal.get(anchor) or (nominal[must[0]] if must else CHECK_ANCHOR.isoformat())
     start, start_review = enrolment_dates(brief, date.fromisoformat(start_day))   # protocol's own gaps between them
     day = lambda iso, n: (date.fromisoformat(iso) + timedelta(days=n)).isoformat()  # noqa: E731
     problems: list[str] = []
     review: list[str] = list(start_review)
     scenarios: list[dict] = []
     last_out: dict = {}
+    reached: dict[str, str] = {}                    # rule case (rule:S5:not_met) -> first made-up patient showing it
     # visits counted from another visit (the brief's relations): when that visit is on hold, they cannot be firm either
     counted_from: dict[str, set[str]] = {}
     sources: dict[str, set[str]] = {}               # the reverse: what each visit is counted from
@@ -527,11 +731,15 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
             counted_from.setdefault(str(rel["frm"]), set()).add(str(rel["to"]))
             sources.setdefault(str(rel["to"]), set()).add(str(rel["frm"]))
 
+    routine_given: list[tuple[int, dict]] = []      # answers the routine patient gave, after attending n visits
+
     def stage(k: int) -> tuple[dict, str]:
-        """Inputs after the first k fixed visits were attended on their nominal dates, and the stage's date."""
+        """Inputs after the first k fixed visits were attended on their nominal dates, and the stage's date. With no
+        fixed-day visit the stages come from the routine patient, whose answers given by then are included."""
         done = {v: nominal[v] for v in fixed[:k]}
         when = nominal[fixed[k - 1]] if k else start_day
-        return {**start, "events": [], "actual_visit_dates": done, "missed_visits": {}, "horizon_days": 182}, when
+        given = {key: val for n, g in routine_given if n <= k for key, val in g.items()}
+        return {**start, **given, "events": [], "actual_visit_dates": done, "missed_visits": {}, "horizon_days": 182}, when
 
     def run(sid: str, what: str, inp: dict, today: str, base: dict | None = None, since: str | None = None):
         try:
@@ -549,7 +757,7 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
         own = []
         present = {k.split("#")[0] for k in t}
         anchored = bool(start) or anchor in (inp.get("actual_visit_dates") or {})    # dates can be worked out
-        for v in (fixed if anchored else []):
+        for v in (must if anchored else []):
             if v in repeating:                 # a series stopped before its first occurrence may have no row
                 continue
             if v not in present:
@@ -607,7 +815,7 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
                     review.append(f"{v} shows planned on {row[1]}, but brief.json counts it only from "
                                   f"{', '.join(sorted(src))}, which will not happen for this patient (e.g. {sid}) - "
                                   f"say what dates it in the row's counted_from, or fix the template")
-        dated = [t[v][1] for v in fixed if v in t and t[v][1] and t[v][0] not in ("cancelled",)]
+        dated = [t[v][1] for v in must if v in t and t[v][1] and t[v][0] not in ("cancelled",)]
         if dated != sorted(dated):
             own.append("fixed visits are dated out of order")
         if base is not None and since:
@@ -622,9 +830,94 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
                           "ended": (out.get("ended") or {}).get("why") if isinstance(out.get("ended"), dict) else None,
                           "problems": own})
         last_out["out"] = out
+        for rid in acting_rules(out):
+            reached.setdefault(f"rule:{rid}:active", sid)
+        for e in out.get("visits") or []:
+            for c in (e.get("conditions") or []) if isinstance(e, dict) else []:
+                if isinstance(c, dict) and c.get("state") in ("met", "always", "not_met", "waiting"):
+                    state = "active" if c["state"] in ("met", "always") else c["state"]
+                    for s_ in _ids(c.get("rule")):
+                        reached.setdefault(f"rule:{s_}:{state}", sid)
         return t
 
-    # routine
+    kinds = {i["id"]: i for i in brief.get("inputs") or []}
+
+    def staying(inp: dict, today: str) -> int:
+        """How many visits stay on the schedule for these entries (a crash counts as none: run() reports it)."""
+        try:
+            return sum(1 for row in _tbl(m.generate_schedule(inp, today)).values()
+                       if row[0] not in ("not_applicable", "cancelled"))
+        except Exception:  # noqa: BLE001
+            return -1
+
+    def answer_pending(out: dict, inp: dict, when: str) -> dict:
+        """What staff enter when the schedule waits for it: a date input gets the day it is entered on; a question
+        gets the answer that keeps the most visits on the schedule (the patient who stays in the study; the other
+        answers are tried by the decision and whole-path patients). Inputs already entered are never changed."""
+        given: dict = {}
+        for p in out.get("pending_inputs") or []:
+            iid = p.get("input") if isinstance(p, dict) else None
+            spec = kinds.get(iid) if isinstance(iid, str) else None
+            if not spec or iid in inp or iid in given or iid in ("actual_visit_dates", "missed_visits"):
+                continue
+            if spec.get("type") == "date":
+                given[iid] = when
+            elif spec.get("type") == "bool" or (spec.get("type") == "choice" and spec.get("choices")):
+                choices = [True, False] if spec.get("type") == "bool" else list(dict.fromkeys(spec["choices"]))
+                given[iid] = max(choices, key=lambda c: (staying({**inp, **given, iid: c}, day(when, 1)),
+                                                         -choices.index(c)))
+        return given
+
+    def follow(sid: str, what: str, inp: dict, today: str, t: dict | None,
+               given_log: list | None = None) -> list[tuple[str, str]]:
+        """One made-up patient attends the next visit the answer shows, on its target date (the day after the last
+        visit when the schedule gives none, as staff would enter it), then the next, until no visit is left or
+        FOLLOW_DAYS have passed. When the next visits wait for an entry (a pending input naming them), it is entered
+        first (answer_pending; logged in given_log as (visits attended, answers)). Every step is checked by run().
+        Returns the visits attended, in order: [(visit key, date)]."""
+        chain: list[tuple[str, str]] = []
+        end = day(start_day, FOLLOW_DAYS)
+        prev = None
+        entered = 0
+        while t is not None:
+            out = last_out.get("out") or {}
+            waiting = {str(n) for p in out.get("pending_inputs") or [] if isinstance(p, dict) for n in p.get("needed_for") or []}
+            attended = inp.get("actual_visit_dates") or {}
+            todo = [(row[1] or "9999-12-31", order.get(k.split("#")[0], len(order)), int(k.split("#")[1]) if "#" in k else 1, k)
+                    for k, row in t.items() if row[0] == "planned" and k not in attended
+                    and k not in waiting and k.split("#")[0] not in waiting]
+            if not todo:
+                given = answer_pending(out, inp, prev or today) if waiting else {}
+                if not given:
+                    break
+                inp = {**inp, **given}
+                if given_log is not None:
+                    given_log.append((len(chain), given))
+                entered += 1
+                t = run(f"{sid}.{len(chain)}a{entered}", f"{what}, then entered {given}", inp, day(prev or today, 1))
+                continue
+            target, _, _, key = min(todo)
+            when = t[key][1] or day(prev or today, 1 if prev else 0)
+            if prev and when < prev:
+                when = prev                             # never before the visit attended last
+            if when > end:
+                break
+            prev = when
+            chain.append((key, when))
+            inp = {**inp, "actual_visit_dates": {**attended, key: when}}
+            t = run(f"{sid}.{len(chain)}", f"{what}, then attended {key} on {when}", inp, day(when, 1))
+        return chain
+
+    # routine. No fixed-day visit: a routine patient (nothing answered) follows the schedule; the visits it attends
+    # become the stages, with the dates it attended them on.
+    if not fixed:
+        t0 = run("F0", "routine, just enrolled", {**start, "events": [], "actual_visit_dates": {}, "missed_visits": {},
+                                                  "horizon_days": 182}, day(start_day, 1))
+        chain = follow("F", "routine, following the schedule",
+                       {**start, "events": [], "actual_visit_dates": {}, "missed_visits": {}, "horizon_days": 182},
+                       day(start_day, 1), t0, routine_given)
+        fixed = [k for k, _ in chain]
+        nominal = {**nominal, **dict(chain)}
     bases = {}
     for k in range(len(fixed) + 1):
         inp, when = stage(k)
@@ -637,7 +930,7 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
         if not drv:
             review.append(f"{d['id']}: not simulated - its answer is free text or worked out from other entries")
             continue
-        k = fixed.index(d["at"]) if d.get("at") in fixed else 0          # answered before its visit takes place
+        k = next((n for n, v in enumerate(fixed) if v.split("#")[0] == d.get("at")), 0)   # answered before its visit
         inp0, when = stage(k)
         outs = []
         for c in drv["choices"]:
@@ -676,34 +969,33 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
                 missed_change = True
 
     # events
-    kinds = {i["id"]: i for i in brief.get("inputs") or []}
+    limits = []
     for e in brief.get("events") or []:
         own = [kinds[i] for i in e.get("inputs") or []
                if i in kinds and i not in ("actual_visit_dates", "missed_visits")]
-        choice_inputs = [i for i in own if i.get("type") == "choice" and i.get("choices")]
-        bool_inputs = [i for i in own if i.get("type") == "bool"]
-        n_var = min(SIM_MAX_VARIANTS, max([len(i["choices"]) for i in choice_inputs] + [2 if bool_inputs else 1]))
+        variants, _total = event_variants(own)
         any_change = False
+        adds = adds_visit(brief, e)
+        added = False
         if not own and set(e.get("inputs") or []) & {"actual_visit_dates", "missed_visits"}:
             any_change = missed_change               # driven by the visit record: tried by the missed-visit patients
         for k in range(len(fixed) + 1):
             inp0, when = stage(k)
             ev_day = day(when, 1)
-            for var in range(n_var):
-                answers = {}
-                for i in own:
-                    if i.get("type") == "date":
-                        answers[i["id"]] = ev_day
-                    elif i.get("type") == "bool":
-                        answers[i["id"]] = var % 2 == 0           # yes on even variants, no on odd ones
-                    elif i in choice_inputs:
-                        answers[i["id"]] = i["choices"][var % len(i["choices"])]
+            for var, values in enumerate(variants):
+                answers = {i["id"]: ev_day for i in own if i.get("type") == "date"}
+                answers.update(values)
                 inp = {**inp0, **answers, "events": [{"id": e["id"], "date": ev_day, **answers}]}
                 label = f"{e['id']} on {ev_day} " + (f"after {fixed[k - 1]}" if k else "before the first visit") \
                     + (f", {answers}" if answers else "")
                 t = run(f"{e['id']}@{k}.{var}", label, inp, day(ev_day, 1), bases.get(k), ev_day)
                 if t is not None and bases.get(k) is not None and t != bases[k]:
                     any_change = True
+                if adds and t is not None and bases.get(k) is not None and _shown(t) > _shown(bases[k]):
+                    added = True
+        if adds and not added:
+            problems.append(f"{e['id']} ({e.get('name')}): the brief says it adds a visit ({adds}), but no simulated "
+                            f"patient's answer shows an extra visit row after {e['id']} is entered")
         if e.get("changes_dates") and not any_change:
             review.append(f"{e['id']} ({e.get('name')}): the brief says it changes dates, but no simulated patient's visits changed")
         if e.get("changes_dates") is False and any_change:
@@ -717,7 +1009,6 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
     # - an answer that removes some visits of a phase but leaves others of that phase shown with no date -> review
     #   (e.g. "1-23 replaces LT1-LT4" applied to LT4 only);
     # every path's visit list goes to the walkthrough for a person to read against the protocol.
-    order = {str(v.get("id")): k for k, v in enumerate(brief.get("visits") or [])}
     period = {str(v.get("id")): v.get("period") for v in brief.get("visits") or []}
     decs = sorted((d for d in brief.get("decisions") or [] if _driver(brief, d)),
                   key=lambda d: (order.get(str(d.get("at")), len(order)), str(d.get("id"))))
@@ -733,15 +1024,17 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
         return str(moved or d.get("at"))                 # where the app asks it for this patient
 
     def walk(left: list, inp: dict, answers: list, t: dict, out: dict):
-        if len(paths) >= SIM_MAX_PATHS:
-            return
         if not left or (isinstance(out.get("ended"), dict) and out.get("ended")):
             label = ", ".join(f"{a}={_yn(c)}" for a, c in answers) or "no decision answered"
             paths.append({"id": f"W{len(paths) + 1}", "answers": answers, "visits": [[v, *row] for v, row in t.items()]})
+            if not must:              # no fixed days: the path's patient follows its schedule visit by visit
+                last_out["out"] = out
+                pid = paths[-1]["id"]
+                paths[-1]["followed"] = follow(pid, f"path {label}, following the schedule", inp, walk_today, t)
             # every fixed-day visit still on this path has a date, or the answer says what it waits for
             asked_for = {str(n).split("#")[0] for p in out.get("pending_inputs") or [] if isinstance(p, dict)
                          for n in p.get("needed_for") or []}
-            for v in fixed:
+            for v in must:
                 row = t.get(v)
                 if (row and not row[1] and row[0] not in ("not_applicable", "cancelled", "done", "missed")
                         and v not in asked_for and v not in repeating):
@@ -767,7 +1060,7 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
         drv = _driver(brief, d)
         at = asked_where(d, out)
         status_at = (t.get(at) or (None,))[0]
-        if drv["id"] in (out.get("inputs_not_needed") or []):
+        if drv["id"] in inp or drv["id"] in (out.get("inputs_not_needed") or []):
             return walk(rest, inp, answers, t, out)
         if status_at in ("not_applicable", "cancelled", "on_hold"):
             # The app will not ask it here. That is only right when no answer changes this patient's schedule: a
@@ -809,15 +1102,15 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
     t0 = run("W0", "path start: enrolled, nothing answered", walk_start, walk_today)
     if t0 is not None and decs:
         walk(decs, walk_start, [], t0, last_out["out"])
-    if len(paths) >= SIM_MAX_PATHS:
-        review.append(f"only the first {SIM_MAX_PATHS} whole paths were tried")
+    review.extend(limits)
 
     lines = [f"Simulation {len(scenarios)} made-up patients (routine, missed visits, every decision answer, every "
              f"event at every stage, {len(paths)} whole paths): {len(problems)} problem(s), {len(review)} to review"]
     lines += [f"  PROBLEM {p}" for p in problems[:15]] + ([f"  ... {len(problems) - 15} more"] if len(problems) > 15 else [])
     lines += [f"  REVIEW {r}" for r in review[:15]]
     return not problems, lines, {"patients": len(scenarios), "problems": problems, "review": review,
-                                 "scenarios": scenarios, "paths": paths}
+                                 "scenarios": scenarios, "paths": paths, "limits": limits,
+                                 "reached": reached}
 
 
 def _yn(value) -> str:
