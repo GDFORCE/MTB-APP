@@ -141,7 +141,7 @@ def check(brief: Brief, rules: list[RuleRecord], doc, sk: Skeleton | None = None
             issues.append(_issue("dangling_ref", v.period, f"visit {v.id}.period", "warn"))
     for p in brief.periods:
         for x in (p.from_visit, p.to_visit):
-            if x.split()[0] not in vset:
+            if (x.split() or [""])[0] not in vset:
                 issues.append(_issue("dangling_ref", x, f"period {p.id}", "warn"))
     for a in brief.arms:
         ref(f"arm {a.id}.at_visit", a.at_visit, vset)

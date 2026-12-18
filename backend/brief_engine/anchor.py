@@ -76,14 +76,51 @@ def unresolved_text(brief: dict) -> str:
 _NUM = r"([+-])\s*(\d+)"
 
 
-def _gap(rule: str, a: str, b: str) -> tuple[int, int] | None:
-    """Days from input b to input a allowed by a relation written `a in [b + x, b + y]` (or `b - x`), else None."""
-    m = re.search(rf"\b{re.escape(a)}\b\s*(?:in|within|∈)\s*\[\s*{re.escape(b)}\s*(?:{_NUM})?\s*,\s*{re.escape(b)}\s*(?:{_NUM})?\s*\]", rule)
-    if not m:
+_UNIT = {"d": 1, "day": 1, "days": 1, "w": 7, "wk": 7, "week": 7, "weeks": 7}
+_TERM = r"([A-Za-z_]\w*)(?:\s*([+-])\s*(\d+)\s*([A-Za-z]+)?)?"
+_CMP = re.compile(rf"(?<!\w)(?={_TERM}\s*(>=|<=|≥|≤|==|=|>|<)\s*{_TERM})")
+_FLIP = {">=": "<=", "<=": ">=", ">": "<", "<": ">", "=": "=", "==": "=", "≥": "<=", "≤": ">="}
+
+
+def _offset(sign, num, unit) -> int | None:
+    """`+ 45 days` -> 45; no number -> 0; months/years (no fixed day count) -> None."""
+    if not num:
+        return 0
+    mult = _UNIT.get((unit or "d").lower())
+    if mult is None:
         return None
-    lo = int(m.group(2) or 0) * (-1 if m.group(1) == "-" else 1)
-    hi = int(m.group(4) or 0) * (-1 if m.group(3) == "-" else 1)
-    return (min(lo, hi), max(lo, hi))
+    return int(num) * mult * (-1 if sign == "-" else 1)
+
+
+def _gap(rule: str, a: str, b: str) -> tuple[int | None, int | None] | None:
+    """Days from input b to input a (a - b) allowed by a relation, as (lowest, highest); None = that side is open.
+    Reads `a in [b + x, b + y]` (or `b - x`) and one-sided limits in either order: `a >= b`, `a <= b + 45 days`,
+    `b + 1 < a`, chained `b + 1 <= a <= b + 28`; weeks count 7 days; month/year offsets are not read. None when the
+    rule states nothing about a and b (2026-12-18, NCT01302080: `baseline_date >= consent_date` was not read)."""
+    m = re.search(rf"\b{re.escape(a)}\b\s*(?:in|within|∈)\s*\[\s*{re.escape(b)}\s*(?:{_NUM})?\s*,\s*{re.escape(b)}\s*(?:{_NUM})?\s*\]", rule)
+    if m:
+        lo = int(m.group(2) or 0) * (-1 if m.group(1) == "-" else 1)
+        hi = int(m.group(4) or 0) * (-1 if m.group(3) == "-" else 1)
+        return (min(lo, hi), max(lo, hi))
+    lo = hi = None
+    for c in _CMP.finditer(rule):
+        left, ls, ln, lu, op, right, rs, rn, ru = c.groups()
+        if (left, right) == (b, a):                       # `b + x OP a + y` -> `a + y FLIP(OP) b + x`
+            left, ls, ln, lu, right, rs, rn, ru, op = right, rs, rn, ru, left, ls, ln, lu, _FLIP[op]
+        if (left, right) != (a, b):
+            continue
+        lo_off, ro_off = _offset(ls, ln, lu), _offset(rs, rn, ru)
+        if lo_off is None or ro_off is None:
+            continue
+        d = ro_off - lo_off                               # a OP b + d
+        op = {"≥": ">=", "≤": "<=", "==": "="}.get(op, op)
+        if op in (">=", ">", "="):
+            v = d + (1 if op == ">" else 0)
+            lo = v if lo is None else max(lo, v)
+        if op in ("<=", "<", "="):
+            v = d - (1 if op == "<" else 0)
+            hi = v if hi is None else min(hi, v)
+    return None if lo is None and hi is None else (lo, hi)
 
 
 def enrolment_dates(brief: dict, anchor_day: date) -> tuple[dict[str, str], list[str]]:
@@ -106,8 +143,14 @@ def enrolment_dates(brief: dict, anchor_day: date) -> tuple[dict[str, str], list
             continue
         gaps = [g for r in rules for g in [_gap(r, a, k)] if g]
         if gaps:
-            lo, hi = gaps[0]
-            g = lo if lo > 0 else hi if hi < 0 else 0      # the gap nearest to the anchor day within the range
+            los = [g[0] for g in gaps if g[0] is not None]
+            his = [g[1] for g in gaps if g[1] is not None]
+            lo, hi = (max(los) if los else None), (min(his) if his else None)   # every stated limit together
+            if lo is not None and hi is not None and lo > hi:
+                review.append(f"test patient: the brief's relations between {a} and {k} cannot all hold "
+                              f"({a} - {k} at least {lo} and at most {hi} days); {k} put on the nearest allowed day")
+            # the gap nearest to the anchor day within the range
+            g = lo if lo is not None and lo > 0 else hi if hi is not None and hi < 0 else 0
             out[k] = (anchor_day - timedelta(days=g)).isoformat()
         else:
             review.append(f"test patient: {k} put on the anchor day {anchor_day.isoformat()}: no relation in the brief states its gap to {a}")
