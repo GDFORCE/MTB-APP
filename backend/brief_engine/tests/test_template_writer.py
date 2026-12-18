@@ -268,3 +268,19 @@ def test_apply_edits_all_or_nothing():
     assert tw.apply_edits("a b c", [e("b", "B"), e("c", "C")]) == ("a B C", [])
     code, problems = tw.apply_edits("a b b", [e("a", "A"), e("b", "B")])
     assert code == "a b b" and "found 2 times" in problems[0]
+
+
+def test_rank_puts_real_failures_before_untested_cases(monkeypatch):
+    """ACT16903 2026-12-18: round 3 cut the failures 6 -> 2 but reached 39 more untested cases and was dropped."""
+    import single_test
+    import template_writer as tw
+    rows = {"r2": [{"part": "works"}] * 6, "r3": [{"part": "works"}] * 2 + [{"part": "review"}] * 50}
+    monkeypatch.setattr(single_test, "rows", lambda result, tests=None, docs=None: rows[result["id"]])
+    t = lambda n: {"fails": [], "second_fails": [], "coverage_missing": ["c"] * n}  # noqa: E731
+    r2 = tw.rank({"id": "r2", "rules": {"total": 1}}, t(409), {}, True)
+    r3 = tw.rank({"id": "r3", "rules": {"total": 1}}, t(448), {}, True)
+    assert r3 < r2 == [6, 409]
+    assert tw.rank({"id": "r2", "rules": {"total": 1}}, t(10), {}, True) < r2    # same failures: fewer untested wins
+    assert tw.rank({"id": "r2"}, t(0), {}, True)[0] >= 10 ** 6                    # a crash is worst
+    staged = tw.rank({"rules": {"total": 1}, "passed": False}, {"fails": [1], "second_fails": [], "coverage_missing": []}, {}, False)
+    assert staged == [4, 0]

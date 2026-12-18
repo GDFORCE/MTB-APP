@@ -83,3 +83,13 @@ def test_an_early_date_must_warn():
     assert ok, lines
     ok, lines = tr.check_not_before(_Template(warn=False), BRIEF)
     assert not ok and "gives no warning" in lines[1]
+
+
+def test_no_extra_visit_after_a_semicolon_is_not_read_as_adding_one():
+    """ACT16903 2026-12-18: LE13 ends "...; ... whichever is later (no extra visit)." and was read as adding a visit."""
+    brief = {"events": [{"id": "E4", "effects": []}],
+             "logic": [{"id": "LE13", "applies_to": ["E4"], "rule": "E4 without PD: no cycle visit after last_imp_date; "
+                        "EOT = last_imp_date + 30; then FU1. Follow-up lasts until AE recovery (no extra visit)."}]}
+    assert tr.adds_visit(brief, brief["events"][0]) == ""
+    brief["logic"][0]["rule"] += " Pregnancy: an extra visit at 60 days."
+    assert tr.adds_visit(brief, brief["events"][0]) == "LE13"

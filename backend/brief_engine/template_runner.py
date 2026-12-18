@@ -540,7 +540,9 @@ def adds_visit(brief: dict, event: dict) -> str:
              if event.get("id") in (x.get("applies_to") or [])]
     texts += [(event.get("id"), (c or {}).get("effect") or "") for c in event.get("effects") or [] if isinstance(c, dict)]
     for ref, text in texts:
-        if _ADDS_VISIT.search(text) and not _NO_ADD.search(text.split(";")[0]):
+        # each clause on its own: "...; follow-up continues (no extra visit)" must not read as adding a visit
+        # (ACT16903 2026-12-18: the no-extra-visit words were only looked for before the first ";")
+        if any(_ADDS_VISIT.search(part) and not _NO_ADD.search(part) for part in re.split(r"[;.]\s", text)):
             return str(ref)
     return ""
 
@@ -993,8 +995,8 @@ def simulate(m, brief: dict) -> tuple[bool, list[str], dict]:
                     any_change = True
                 if adds and t is not None and bases.get(k) is not None and _shown(t) > _shown(bases[k]):
                     added = True
-        if adds and not added:
-            problems.append(f"{e['id']} ({e.get('name')}): the brief says it adds a visit ({adds}), but no simulated "
+        if adds and not added:              # a reading of the brief's words, not a broken schedule: to review
+            review.append(f"{e['id']} ({e.get('name')}): the brief says it adds a visit ({adds}), but no simulated "
                             f"patient's answer shows an extra visit row after {e['id']} is entered")
         if e.get("changes_dates") and not any_change:
             review.append(f"{e['id']} ({e.get('name')}): the brief says it changes dates, but no simulated patient's visits changed")

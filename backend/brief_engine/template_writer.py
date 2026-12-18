@@ -254,6 +254,18 @@ def missing(result: dict) -> int:
     return len(rules.get("notActing") or []) + len(rules.get("unshown") or {}) + (0 if result.get("passed") else 1)
 
 
+def rank(result: dict, tests: dict | None, docs: dict | None, single: bool) -> list[int]:
+    """How a round compares with the others: real failures first, cases no test checks only to break a tie.
+    Before 2026-12-18 both were added into one number, so a fix that let the made-up patients reach more untested
+    cases looked worse (ACT16903: round 3 cut the failures 6 -> 2 but scored 448 > 409 and was dropped)."""
+    import single_test
+    if single:                    # the failure table itself (part 1 + part 2); a crash has no rules and is worst
+        real = len(single_test.failures(single_test.rows(result, tests, docs))) + (0 if result.get("rules") else 10 ** 6)
+    else:
+        real = missing(result) + (3 * len(tests["fails"]) + 2 * len(tests["second_fails"]) if tests else 0)
+    return [real, len(tests["coverage_missing"]) if tests else 0]
+
+
 def fix_payload(code: str, result: dict, history: list[str] | None = None, tests_text: str = "",
                 note: str = "", single: bool = False) -> str:
     # BRIEF_TEST=single: the one failure table (in tests_text) replaces the staged check report
@@ -376,8 +388,8 @@ async def write_template(run: Path, llm) -> dict:
             # A previous best must face exactly the same expanded suite as today's candidate.
             if best and docs["primary"] is not old_suite:
                 best["tests"] = code_tests.evaluate(run, best["candidate"], docs, best["result"].get("simulation"))
-                best["score"] = missing(best["result"]) + code_tests.score(best["tests"])
-        sc = missing(result) + (code_tests.score(tests) if tests else 0)
+                best["score"] = rank(best["result"], best["tests"], docs, single)
+        sc = rank(result, tests, docs, single)
         history.append(f"round {attempt + 1} ({edit_note}): {_summary(result, tests)}")
         rounds.append({"round": attempt + 1, "applied": True, "score": sc})
         history_rows.append({"round": attempt + 1, "passed": result.get("passed"), "report": result.get("report") or [],
@@ -410,7 +422,7 @@ async def write_template(run: Path, llm) -> dict:
         base = best if worse else {"code": code, "result": result, "tests": tests}
         current, last_result = base["code"] + "\n", base["result"]     # exactly as written to attempt_<n>.py
         last_tests_text = failure_text(base)
-        note = (f"Round {attempt + 1} made things worse (score {sc} > {best['score']}); its change was dropped and "
+        note = (f"Round {attempt + 1} made things worse (failures, untested cases {sc} > {best['score']}); its change was dropped and "
                 f"the code below is round {best['round']}'s." if worse else "")
         payload = fix_payload(current, last_result, history, last_tests_text, note=note, single=single)
     assert best is not None
