@@ -38,6 +38,7 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 # ── Config ───────────────────────────────────────────────────────────────────
+ON_RENDER = os.environ.get('RENDER') == 'true'
 MONGO_URL = os.environ['MONGO_URL']
 DB_NAME = os.environ['DB_NAME']
 JWT_SECRET = os.environ.get('JWT_SECRET', 'dawn-rounds-dev-secret-change-me')
@@ -45,6 +46,15 @@ JWT_REFRESH_SECRET = os.environ.get('JWT_REFRESH_SECRET', 'dawn-rounds-dev-refre
 ALGO = 'HS256'
 ACCESS_MIN = 15
 REFRESH_DAYS = 30
+
+DEMO_ACCOUNT_EMAILS = frozenset(
+    f'{role}@mtb.app' for role in ('admin', 'sponsor', 'cro', 'smo', 'site', 'pi', 'crc', 'patient')
+)
+
+
+def _demo_account_on_render(user: dict) -> bool:
+    return ON_RENDER and (user.get('email') or '').strip().lower() in DEMO_ACCOUNT_EMAILS
+
 
 client = AsyncIOMotorClient(MONGO_URL, tz_aware=True)
 db = client[DB_NAME]
@@ -626,6 +636,8 @@ async def current_user(token: Optional[str] = Depends(oauth2)):
     user = await db.users.find_one({'id': payload['sub']}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0})
     if not user:
         raise HTTPException(401, 'User not found')
+    if _demo_account_on_render(user):
+        raise HTTPException(401, 'Session is no longer active')
     # Admin-suspended accounts are dead sessions (Task 6.1).
     if user.get('status') == 'Suspended':
         raise HTTPException(403, 'Account suspended')
@@ -798,6 +810,8 @@ async def ensure_organization(
 # ── Auth ─────────────────────────────────────────────────────────────────────
 @api.post('/auth/register')
 async def register(body: RegisterIn):
+    if ON_RENDER:
+        raise HTTPException(404, 'Use verified registration to create an account')
     if body.role == 'admin':
         raise HTTPException(403, 'This role cannot self-register')
     email = normalize_email(body.email)
@@ -849,7 +863,7 @@ async def login(body: LoginIn):
         except HTTPException:
             phone = None
         user = await db.users.find_one({'phone': phone}) if phone else None
-    if not user or not pwd_ctx.verify(body.password, user['hashed_password']):
+    if not user or _demo_account_on_render(user) or not pwd_ctx.verify(body.password, user['hashed_password']):
         raise HTTPException(401, 'Invalid credentials')
     if user.get('status') == 'Suspended':
         raise HTTPException(403, 'Your account has been suspended. Contact support.')
@@ -897,7 +911,7 @@ async def refresh_token(body: RefreshIn):
         raise HTTPException(401, 'Refresh token is no longer valid')
 
     user = await db.users.find_one({'id': consumed['user_id']}, {'_id': 0})
-    if not user or user.get('status') == 'Suspended':
+    if not user or _demo_account_on_render(user) or user.get('status') == 'Suspended':
         await revoke_refresh_family(consumed, 'user unavailable or suspended')
         raise HTTPException(401, 'Session is no longer active')
     force_logout_at = user.get('force_logout_at')
@@ -8375,8 +8389,8 @@ async def ws_endpoint(websocket: WebSocket, token: str = Query(...)):
     except jwt.PyJWTError:
         await websocket.close(code=1008); return
     user = await db.users.find_one(
-        {'id': user_id}, {'_id': 0, 'status': 1})
-    if not user or user.get('status') == 'Suspended':
+        {'id': user_id}, {'_id': 0, 'status': 1, 'email': 1})
+    if not user or _demo_account_on_render(user) or user.get('status') == 'Suspended':
         await websocket.close(code=1008); return
 
     await manager.connect(websocket, user_id)
@@ -8463,6 +8477,8 @@ async def seed_demo():
     - admin-module fixtures: master-data submissions, terms versions, system
       alerts, broadcast messages
     """
+    if ON_RENDER:
+        raise HTTPException(404, 'Not found')
     n = now()
     today = n.date()
     start_today = n.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -11603,14 +11619,21 @@ async def _migrate_organization_ownership():
 
 @app.on_event('startup')
 async def startup():
+    if ON_RENDER:
+        if DEV_OTP_MODE:
+            raise RuntimeError('Set DEV_OTP_MODE=false for Render')
+        access_secret = os.environ.get('JWT_SECRET', '').strip()
+        refresh_secret = os.environ.get('JWT_REFRESH_SECRET', '').strip()
+        if min(len(access_secret), len(refresh_secret)) < 32 or access_secret == refresh_secret:
+            raise RuntimeError('Set separate JWT_SECRET and JWT_REFRESH_SECRET values of at least 32 characters on Render')
     if DEV_OTP_MODE:
         logging.warning('⚠️  DEV_OTP_MODE is ON — fixed OTP "%s" accepted for unconfigured channels. NEVER enable in production.', DEV_OTP_CODE)
     # Fire-and-forget: don't await, so the API serves immediately even if Atlas is down.
     asyncio.create_task(_ensure_indexes())
     # Backfill visit_instances for pre-existing patients (idempotent; logs on failure).
     asyncio.create_task(_migrate_visit_instances())
-    # Make sure the platform-admin login exists (idempotent).
-    asyncio.create_task(_ensure_admin_seed())
+    if not ON_RENDER:
+        asyncio.create_task(_ensure_admin_seed())
     # Existing owners keep their normal dashboard and gain the admin-entry card.
     asyncio.create_task(_migrate_organization_ownership())
     # Deliver due scheduled broadcasts exactly once (idempotent claim + fan-out).
