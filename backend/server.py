@@ -52,7 +52,14 @@ DEMO_ACCOUNT_EMAILS = frozenset(
 )
 
 
+# Demo accounts have shared, documented passwords, so they are refused on Render
+# unless the owner turns them on there with ALLOW_DEMO_LOGIN_ON_RENDER=true.
+ALLOW_DEMO_LOGIN_ON_RENDER = os.environ.get('ALLOW_DEMO_LOGIN_ON_RENDER', '').strip().lower() == 'true'
+
+
 def _demo_account_on_render(user: dict) -> bool:
+    if ALLOW_DEMO_LOGIN_ON_RENDER:
+        return False
     return ON_RENDER and (user.get('email') or '').strip().lower() in DEMO_ACCOUNT_EMAILS
 
 

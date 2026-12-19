@@ -41,6 +41,7 @@ async def test_render_disables_demo_seed_and_unverified_registration(monkeypatch
 @pytest.mark.asyncio
 async def test_existing_demo_account_cannot_sign_in_or_use_session_on_render(monkeypatch):
     monkeypatch.setattr(server, 'ON_RENDER', True)
+    monkeypatch.setattr(server, 'ALLOW_DEMO_LOGIN_ON_RENDER', False)
     monkeypatch.setattr(server, 'db', SimpleNamespace(users=SimpleNamespace(find_one=AsyncMock(return_value={
         'id': 'demo', 'email': 'sponsor@mtb.app', 'role': 'sponsor',
     }))))
@@ -52,3 +53,12 @@ async def test_existing_demo_account_cannot_sign_in_or_use_session_on_render(mon
     with pytest.raises(server.HTTPException) as session_error:
         await server.current_user(token)
     assert session_error.value.status_code == 401
+
+
+def test_owner_can_allow_demo_accounts_on_render(monkeypatch):
+    demo = {'email': 'pi@mtb.app'}
+    monkeypatch.setattr(server, 'ON_RENDER', True)
+    monkeypatch.setattr(server, 'ALLOW_DEMO_LOGIN_ON_RENDER', False)
+    assert server._demo_account_on_render(demo) is True
+    monkeypatch.setattr(server, 'ALLOW_DEMO_LOGIN_ON_RENDER', True)
+    assert server._demo_account_on_render(demo) is False
