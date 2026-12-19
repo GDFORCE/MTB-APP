@@ -330,6 +330,8 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                 return
         job["status"], job["questions"] = "running", []
         if mode == "template" or not template_exists(run):   # re-uploading the same file reuses its template
+            if mode == "template":                        # the explicit rewrite action starts a fresh draft
+                (run / "template" / "first_draft.json").unlink(missing_ok=True)
             engine("template", run, None)
         sync_stages(job)
         job["result"], job["status"] = view(job["sha"]), "done"

@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import template_writer as tw  # noqa: E402
@@ -77,6 +79,36 @@ def test_the_closest_copy_is_kept_when_rounds_run_out(tmp_path, monkeypatch):
 def test_zero_fix_rounds_writes_once(tmp_path, monkeypatch):
     meta, llm = _run(tmp_path, monkeypatch, [PARTIAL], rounds="0")
     assert len(llm.payloads) == 1 and meta["check"]["passed"] is False
+
+
+def test_a_paid_first_draft_survives_interrupted_test_generation(tmp_path, monkeypatch):
+    import code_tests
+
+    monkeypatch.setenv("BRIEF_TEMPLATE_FIX_ROUNDS", "0")
+    monkeypatch.setattr(code_tests, "enabled", lambda: True)
+    handoff = tmp_path / "handoff"
+    handoff.mkdir()
+    (handoff / "brief.md").write_text(MD, encoding="utf-8")
+    (handoff / "brief.json").write_text(json.dumps(BRIEF), encoding="utf-8")
+    checkpoint = tmp_path / "template" / "first_draft.json"
+
+    async def fail_after_draft(*args):
+        assert checkpoint.is_file()
+        raise RuntimeError("test generation interrupted")
+
+    monkeypatch.setattr(code_tests, "prepare", fail_after_draft)
+    llm = FakeLLM([FULL])
+    with pytest.raises(RuntimeError, match="test generation interrupted"):
+        asyncio.run(tw.write_template(tmp_path, llm))
+    assert len(llm.payloads) == 1
+
+    async def prepare(*args):
+        return None
+
+    monkeypatch.setattr(code_tests, "prepare", prepare)
+    metadata = asyncio.run(tw.write_template(tmp_path, llm))
+    assert len(llm.payloads) == 1 and metadata["check"]["passed"] is True
+    assert not checkpoint.exists()
 
 
 def test_rule_ids_separated_by_spaces_or_ranges_still_name_their_visits():

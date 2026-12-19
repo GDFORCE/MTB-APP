@@ -14,6 +14,7 @@ The verdict is saved in status.json for the review screen; it never blocks using
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import subprocess
@@ -316,6 +317,29 @@ async def write_template(run: Path, llm) -> dict:
     payload = "Write the complete schedule.py now." + case_list_text(handoff)
     generate_tests = code_tests.enabled() and (handoff / "brief.json").exists()
     timings = {}
+    draft_file = out / "first_draft.json"
+
+    async def first_draft():
+        # Test generation runs alongside the draft. Save the draft as soon as it returns so
+        # a later test or repair failure does not cause a second charge for the same request.
+        from memory import MemoryLLM, memory_text
+
+        memory = memory_text(run) if isinstance(llm, MemoryLLM) else ""
+        request = [getattr(llm, "provider", None), STRONG, SYSTEM, prefix, payload, memory]
+        fingerprint = hashlib.sha256(json.dumps(request, ensure_ascii=False).encode("utf-8")).hexdigest()
+        try:
+            saved = json.loads(draft_file.read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and saved.get("source") == fingerprint:
+                draft = TemplateOut.model_validate(saved.get("draft"))
+                if draft.code.strip():
+                    return draft
+        except (FileNotFoundError, ValueError):
+            pass
+        draft = await llm.call(stage="template", model=STRONG, system=SYSTEM, prefix=prefix,
+                               payload=payload, out=TemplateOut)
+        if draft.code.strip():
+            write_atomic(draft_file, json.dumps({"source": fingerprint, "draft": draft.model_dump()}, ensure_ascii=False))
+        return draft
 
     async def timed(key, work):
         start = time.monotonic()
@@ -334,8 +358,8 @@ async def write_template(run: Path, llm) -> dict:
     history: list[str] = []         # one line per round, sent back so the writer knows what it already tried
     for attempt in range(1 + fix_rounds()):
         first = attempt == 0
-        draft = llm.call(stage="template", model=STRONG, system=SYSTEM, prefix=prefix,
-                         payload=payload, out=TemplateOut if first else TemplateFix)
+        draft = (first_draft() if first else llm.call(stage="template", model=STRONG, system=SYSTEM, prefix=prefix,
+                                                     payload=payload, out=TemplateFix))
         if first and generate_tests:
             start = time.monotonic()
             async def tests_then_check():
@@ -458,6 +482,7 @@ async def write_template(run: Path, llm) -> dict:
     metadata["timing_seconds"] = {**timings, "template_total": round(time.monotonic() - started, 3)}
     write_atomic(out / "status.json", json.dumps(metadata, ensure_ascii=False))
     write_atomic(out / "schedule.py", best["code"] + "\n")
+    draft_file.unlink(missing_ok=True)
     return metadata
 
 
