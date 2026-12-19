@@ -28,15 +28,17 @@ from checks import FIXABLE, check, narrative_coverage
 from llm import LLM, cost_summary
 from narrative import write_narrative
 from output import write_handoff
-from schema import Brief, RuleRecord, Skeleton, TableResult
+from schema import (Brief, RuleRecord, Skeleton, SkeletonCore, SkeletonDetails, TableResult, core_skeleton,
+                    join_skeleton)
 
 ORDER = ["skeleton", "tables", "sweep", "merge", "fix", "apply", "narrative"]   # review sits between fix and apply
-FILES = {"skeleton": "10_skeleton.json", "tables": "20_tables.json", "sweep": "30_rules.json",
+FILES = {"skeleton": "10_skeleton.json", "skeleton_core": "10_skeleton_core.json",
+         "skeleton_details": "11_skeleton_details.json", "tables": "20_tables.json", "sweep": "30_rules.json",
          "merge": "40_brief_merged.json", "fix": "45_brief_fixed.json", "apply": "55_brief_final.json",
          "narrative": "60_narrative.md"}
 
 
-STAGES = ["parse", "render", "skeleton", "tables", "sweep", "merge", "fix", "review", "apply", "narrative", "handoff"]
+STAGES = ["parse", "render", "skeleton", "skeleton_details", "tables", "sweep", "merge", "fix", "review", "apply", "narrative", "handoff"]
 
 
 def progress(run: Path, stage: str, state: str = "running", **extra):
@@ -77,12 +79,30 @@ async def run_pipeline(run: Path, llm, max_fix_rounds: int = 2) -> Brief:
         progress(run, name, "done")
         return val
 
-    sk = await step("skeleton", Skeleton, lambda: stages.skeleton(llm, doc))
     from checks import skeleton_issues                    # answers, cases and site inputs, checked by code (no call)
-    write_atomic(run / "10_skeleton_problems.json", json.dumps(skeleton_issues(sk, doc), ensure_ascii=False, indent=1))
-    tabs, rules = await asyncio.gather(                       # independent -> run together
-        step("tables", list[TableResult], lambda: stages.tables(llm, doc, sk)),
-        step("sweep", list[RuleRecord], lambda: stages.sweep(llm, doc, sk)))
+    unknown: list[str] = []
+    if stages.skeleton_mode() == "one" or has_content(run / FILES["skeleton"]):   # a run saved whole keeps its skeleton
+        sk = await step("skeleton", Skeleton, lambda: stages.skeleton(llm, doc))
+        tabs, rules = await asyncio.gather(                   # independent -> run together
+            step("tables", list[TableResult], lambda: stages.tables(llm, doc, sk)),
+            step("sweep", list[RuleRecord], lambda: stages.sweep(llm, doc, sk)))
+    else:
+        # split (2026-12-19): the ids first, then answers/cases/inputs beside the tables and sweep (which read only
+        # the ids); joined by code into the same 10_skeleton.json as before.
+        progress(run, "skeleton")
+        core = await cached(run, "skeleton_core", SkeletonCore, lambda: stages.skeleton_core(llm, doc))
+        progress(run, "skeleton", "done")
+        ids = core_skeleton(core)
+        det, tabs, rules = await asyncio.gather(
+            step("skeleton_details", SkeletonDetails, lambda: stages.skeleton_details(llm, doc, core)),
+            step("tables", list[TableResult], lambda: stages.tables(llm, doc, ids)),
+            step("sweep", list[RuleRecord], lambda: stages.sweep(llm, doc, ids)))
+        sk, unknown = join_skeleton(core, det)
+        write_atomic(run / FILES["skeleton"], sk.model_dump_json(indent=2))
+    problems = skeleton_issues(sk, doc) + [
+        {"type": "details_unknown_id", "ref": x, "severity": "warn",
+         "detail": "the details call answered for an id the skeleton does not have (not added)"} for x in unknown]
+    write_atomic(run / "10_skeleton_problems.json", json.dumps(problems, ensure_ascii=False, indent=1))
     how = single_merge.mode()
     single = how != "staged"                  # single and parallel share everything after the merge
     made = single_merge.method(run) or ("staged" if has_content(run / FILES["merge"]) else None)
@@ -170,6 +190,9 @@ def main():
     if a.redo:
         for name in ORDER[ORDER.index(a.redo):]:
             (run / FILES[name]).unlink(missing_ok=True)
+        if a.redo == "skeleton":                   # the split skeleton's two answers go with it
+            for name in ("skeleton_core", "skeleton_details"):
+                (run / FILES[name]).unlink(missing_ok=True)
         if ORDER.index(a.redo) <= ORDER.index("merge"):
             for name in (single_merge.METHOD_FILE, single_merge.ANSWER_FILE, single_merge.PATCH_FILE,
                          "40_assembly_problems.json", single_merge.VERIFY_FILE, "42_review.json", "42_review_log.json"):

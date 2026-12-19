@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 
 from llm import CHEAP, STRONG, prompt
 from render import block_index, chunks, full_doc, tables as doc_tables
 from apply_decisions import apply_all
 from schema import (Brief, BriefA, BriefADetails, BriefAVisitPlan, BriefB1, BriefB2, Edits,
-                    RuleRecord, Skeleton, SweepOut, TableResult)
+                    RuleRecord, Skeleton, SkeletonCore, SkeletonDetails, SweepOut, TableResult)
 
 SYSTEM = prompt("system")
 
@@ -21,10 +22,30 @@ def _dump(obj) -> str:
 
 
 # ------------------------------------------------------------------ 1. skeleton
+def skeleton_mode() -> str:
+    """BRIEF_SKELETON: split (default, 2026-12-19) = core ids first, then answers/cases/inputs in a second call beside
+    the tables and sweep; one = the single 2026-12-15 call that writes everything (ran past 600 s on 150 pages)."""
+    return "one" if os.getenv("BRIEF_SKELETON", "split").strip().lower() == "one" else "split"
+
+
 async def skeleton(llm, doc) -> Skeleton:
     return await llm.call(stage="skeleton", model=STRONG, system=SYSTEM,
                           prefix=prompt("skeleton"), payload="DOCUMENT:\n" + full_doc(doc),
                           out=Skeleton)
+
+
+# Split skeleton: both calls send the document as the shared (cached) part and the task after it, so the details
+# call - sent after the core answer - reads the document from the prompt cache.
+async def skeleton_core(llm, doc) -> SkeletonCore:
+    return await llm.call(stage="skeleton", model=STRONG, system=SYSTEM,
+                          prefix="DOCUMENT:\n" + full_doc(doc), payload=prompt("skeleton_core"), out=SkeletonCore)
+
+
+async def skeleton_details(llm, doc, core: SkeletonCore) -> SkeletonDetails:
+    return await llm.call(stage="skeleton_details", model=STRONG, system=SYSTEM,
+                          prefix="DOCUMENT:\n" + full_doc(doc),
+                          payload=prompt("skeleton_details") + "\n\nSKELETON:\n" + core.model_dump_json(),
+                          out=SkeletonDetails)
 
 
 # ------------------------------------------------------------------ 2. tables

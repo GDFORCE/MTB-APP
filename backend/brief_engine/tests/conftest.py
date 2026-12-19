@@ -19,3 +19,6 @@ def _older_tests_without_new_requests(monkeypatch, request):
     # 2026-12-17: parallel became the default merge; older tests' fake clients answer the staged merge. Tests for
     # single/parallel set BRIEF_MERGE themselves (that overrides this), and the default test clears it.
     monkeypatch.setenv("BRIEF_MERGE", "staged")
+    # 2026-12-19: the skeleton is two calls by default (core, then details); older fake clients answer one skeleton
+    if "skeleton_split" not in request.node.nodeid:
+        monkeypatch.setenv("BRIEF_SKELETON", "one")

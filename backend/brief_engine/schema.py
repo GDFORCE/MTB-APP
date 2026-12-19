@@ -119,6 +119,77 @@ class Skeleton(BaseModel):
         return _old_skeleton(data, inputs=[])
 
 
+# Split skeleton (2026-12-19, BRIEF_SKELETON=split, the default). From 2026-12-15 the one skeleton call also wrote every
+# decision answer, event case and site input; on T5 (150 pages, gpt-6.2-sol) it then ran past the 600 s request limit
+# twice per upload, where the earlier skeleton took 56-74 s on 50-100 pages. Now the first call returns only the ids
+# (SkeletonCore) and a second call (SkeletonDetails), run beside the table and sweep calls, adds the rest; code joins
+# them into the same Skeleton as before, so every later step is unchanged.
+class CoreDecision(BaseModel):
+    id: str
+    what: str
+    at_visit: Optional[str]
+
+
+class CoreEvent(BaseModel):
+    id: str
+    name: str
+    trigger: str
+
+
+class SkeletonCore(BaseModel):
+    protocol: ProtocolInfo
+    time_convention_hint: str
+    schedules: list[ScheduleStub]
+    periods: list[PeriodStub]
+    visits: list[VisitStub]
+    decisions: list[CoreDecision]
+    events: list[CoreEvent]
+    schedule_table_ids: list[str]
+
+
+class DecisionAnswers(BaseModel):
+    id: str                    # a decision id of the skeleton
+    answers: list[AnswerStub]
+
+
+class EventCases(BaseModel):
+    id: str                    # an event id of the skeleton
+    cases: list[CaseStub]
+
+
+class SkeletonDetails(BaseModel):
+    decisions: list[DecisionAnswers]
+    events: list[EventCases]
+    inputs: list[InputStub]
+
+
+def core_skeleton(core: SkeletonCore) -> Skeleton:
+    """The core alone as a Skeleton (no answers, cases or inputs): what the table and sweep calls read."""
+    return Skeleton(**core.model_dump(exclude={"decisions", "events"}),
+                    decisions=[DecisionStub(**d.model_dump(), answers=[]) for d in core.decisions],
+                    events=[EventStub(**e.model_dump(), cases=[]) for e in core.events], inputs=[])
+
+
+def join_skeleton(core: SkeletonCore, det: SkeletonDetails) -> tuple[Skeleton, list[str]]:
+    """Core + details -> the full Skeleton. Returns the detail ids the core does not have (reported, not added: the
+    core owns the ids). A core id the details skip keeps an empty list, which checks.skeleton_issues reports."""
+    # NCT05856331 (2026-12-19, first paid split run): the details call wrote every block id as shown in the document,
+    # "[p65_b4]", so all 471 citations failed the id check. Ids are kept without the brackets.
+    det = det.model_copy(deep=True)
+    for x in [a for d in det.decisions for a in d.answers] + [c for e in det.events for c in e.cases] + det.inputs:
+        x.blocks = [b.strip().strip("[]").strip() for b in x.blocks]
+    answers = {d.id: d.answers for d in det.decisions}
+    cases = {e.id: e.cases for e in det.events}
+    sk = core_skeleton(core)
+    for d in sk.decisions:
+        d.answers = answers.get(d.id, [])
+    for e in sk.events:
+        e.cases = cases.get(e.id, [])
+    sk.inputs = list(det.inputs)
+    unknown = sorted((set(answers) - {d.id for d in core.decisions}) | (set(cases) - {e.id for e in core.events}))
+    return sk, unknown
+
+
 # ------------------------------------------------------------------ stage 2
 class TableVisit(BaseModel):
     id: str

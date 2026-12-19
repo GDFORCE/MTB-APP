@@ -51,7 +51,7 @@ class SpecAnswerer:
 
     def answer(self, stage, text):
         P = self.P
-        if stage == "skeleton":
+        if stage in ("skeleton", "skeleton_details"):     # the split skeleton's two models read their fields from it
             return self.skeleton()
         if stage == "sweep":
             return self.sweep(text)

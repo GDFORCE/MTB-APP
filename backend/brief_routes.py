@@ -97,11 +97,14 @@ RECORD_ROLES = ("pi", "crc")
 ISO_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The screen's stages <- the pipeline's progress.json stages
 STAGES = (("parse", "Reading every page", ("parse",)),
-          ("read", "Finding visits, tables and every rule", ("render", "skeleton", "tables", "sweep")),
+          ("read", "Finding visits, tables and every rule", ("render", "skeleton", "skeleton_details", "tables", "sweep")),
           ("merge", "Building and checking the brief", ("merge", "fix")),
           ("review", "Your answers to the open questions", ("review",)),
           ("brief", "Writing the brief with your answers", ("apply", "narrative", "handoff")),
           ("template", "Writing the schedule template", ("template",)))
+# Pipeline stages only some runs have: a skeleton saved whole (BRIEF_SKELETON=one, runs before 2026-12-19) has no
+# separate details call, so its absence never holds the "read" stage back.
+OPTIONAL_PARTS = {"skeleton_details"}
 EXTRACT_TIMEOUT_S = 3 * 3600
 TEMPLATE_TIMEOUT_S = 2 * 3600
 
@@ -295,7 +298,8 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             return
         states = prog.get("stages") or {}
         for stage in job["stages"]:
-            parts = [states.get(p) for p in next(x[2] for x in STAGES if x[0] == stage["id"])]
+            parts = [states.get(p) for p in next(x[2] for x in STAGES if x[0] == stage["id"])
+                     if p not in OPTIONAL_PARTS or p in states]
             if any(p == "error" for p in parts):
                 stage["status"], stage["detail"] = "wait", "stopped"
             elif parts and all(p == "done" for p in parts):
