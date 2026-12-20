@@ -717,4 +717,32 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                 out[pid] = bs.summary(result)
         return out
 
+    @router.get("/brief/attention", dependencies=[Depends(roles("pi", "crc", "smo", "site"))])
+    async def attention(asOf: Optional[str] = None, user=Depends(current_user)):
+        """The "Needs attention" list: the caller's own brief patients (a PI's by ``pi_id``, a CRC's by ``crc_id``,
+        as ``GET /patients``) with overdue visits, visits due today and questions waiting for an answer."""
+        day = _as_of(asOf)
+        if user["role"] not in ("pi", "crc"):
+            # SMO and Site share the PI dashboard but see no named patients: nothing to list for them.
+            return {"asOf": day, "patients": [], "counts": {"overdue": 0, "today": 0, "decisions": 0}, "checked": 0}
+        owner = "pi_id" if user["role"] == "pi" else "crc_id"
+        patients = await db.patients.find({owner: user["id"], "brief": {"$exists": True}}, {"_id": 0}).to_list(500)
+        titles: Dict[str, str] = {}
+        for trial_id in dict.fromkeys(p["trial_id"] for p in patients if p.get("trial_id")):
+            t = await db.trials.find_one({"id": trial_id}, {"_id": 0, "title": 1, "name": 1, "protocol_id": 1}) or {}
+            titles[trial_id] = t.get("title") or t.get("name") or t.get("protocol_id") or ""
+        rows = []
+        for p in patients:
+            doc, result = await schedule_for(db, p, day)
+            if doc is None:
+                continue
+            found = bs.attention(doc["brief"], result)
+            if not any(found.values()):
+                continue
+            rows.append({"patientId": p["id"], "patient": p.get("full_name") or p.get("name") or p.get("subject_id")
+                         or "Patient", "subjectId": p.get("subject_id"), "trialId": p.get("trial_id"),
+                         "trial": titles.get(p.get("trial_id") or "", ""), **found})
+        counts = {k: sum(len(r[k]) for r in rows) for k in ("overdue", "today", "decisions")}
+        return {"asOf": day, "patients": rows, "counts": counts, "checked": len(patients)}
+
     return router

@@ -304,7 +304,13 @@ def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None)
                 v["status"] = "missed" if closed and closed < end_day else "cancelled"
                 v["because"] = "; ".join(x for x in (v["because"], f"participation ended {end_day}") if x)
                 v["waiting"] = None
+    not_asked = {str(x) for x in value.get("inputs_not_needed") or [] if isinstance(x, str)}
+    pending = [{"input": str(p["input"]), "neededFor": [str(n) for n in p.get("needed_for") or []]}
+               for p in value.get("pending_inputs") or []
+               if isinstance(p, dict) and p.get("input") and str(p["input"]) not in not_asked]
     out = {"asOf": as_of, "visits": visits, "ended": ended, "notes": notes, "path": value.get("path"),
+           # what the schedule is still waiting for an answer to (the template's pending_inputs, structured)
+           "pending": pending,
            "schedule": value.get("schedule"),
            # inputs this patient is not asked (another arm's or path's questions); optional in the template contract
            "notAsked": [str(x) for x in value.get("inputs_not_needed") or [] if isinstance(x, str)],
@@ -325,6 +331,55 @@ def dates(doc: dict, record: dict, as_of: str, root: Path) -> dict:
         return {"asOf": as_of, "error": f"The schedule could not be worked out: {ran.get('error')}", "visits": [],
                 "ended": None, "notes": []}
     return normalize(doc["brief"], ran["value"], as_of, doc.get("brief_md"))
+
+
+def attention(brief: dict, result: dict) -> dict:
+    """What staff must act on for one patient on ``result['asOf']`` (the "Needs attention" screen):
+
+    - ``overdue``: planned visits whose window (else date) closed before today and that are not recorded;
+    - ``today``: planned or waiting visits dated today, or whose window is open today;
+    - ``decisions``: questions the schedule waits for whose visit has come. A question is dated by the visit it is
+      asked at (the patient's ``askedAt``, else the brief input's ``stage``); one asked at a later visit is left out,
+      one with no visit (initial / any / ongoing) is listed undated. Event days are not decisions and are left out.
+    Nothing is listed once participation has ended or when the schedule could not be worked out."""
+    out: dict = {"overdue": [], "today": [], "decisions": []}
+    if result.get("error") or result.get("ended"):
+        return out
+    as_of = str(result.get("asOf") or "")[:10]
+    visits = result.get("visits") or []
+
+    def row(v: dict) -> dict:
+        return {"visit": v["visit"], "n": v.get("n") or 1, "name": v.get("name") or v["visit"],
+                "date": v.get("date"), "earliest": v.get("earliest"), "latest": v.get("latest")}
+
+    for v in visits:
+        status = v.get("status")
+        day = str(v.get("date") or "")[:10]
+        first, last = str(v.get("earliest") or "")[:10], str(v.get("latest") or "")[:10]
+        if status == "planned" and (last or day) and (last or day) < as_of:
+            out["overdue"].append(row(v))
+        elif status in ("planned", "waiting") and (day == as_of or (first and last and first <= as_of <= last)):
+            out["today"].append(row(v))
+
+    sp = specs(brief)
+    names = {v["visit"]: v.get("name") or v["visit"] for v in visits}
+    asked_at = result.get("askedAt") or {}
+    for p in result.get("pending") or []:
+        spec = sp["inputs"].get(p["input"])
+        if not spec or spec.get("event"):
+            continue
+        where = asked_at.get(p["input"]) or str(spec.get("stage") or "")
+        dated = sorted(str(v["date"])[:10] for v in visits
+                       if v.get("visit") == where and v.get("date") and v.get("status") not in ("cancelled", "not_applicable"))
+        due = dated[0] if dated else None
+        if due and due > as_of:
+            continue
+        out["decisions"].append({
+            "input": p["input"], "name": spec["name"], "type": spec["type"], "choices": spec.get("choices"),
+            "note": spec.get("note"), "due": due, "askedAt": names.get(where) if where in names else None,
+            "neededFor": [names.get(n.split("#")[0], n) for n in p.get("neededFor") or []],
+        })
+    return out
 
 
 def summary(result: dict) -> dict:

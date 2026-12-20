@@ -195,6 +195,52 @@ def test_history_message_and_read_are_membership_scoped(world):
     run(flow())
 
 
+def test_chat_paginates_recent_history_and_deduplicates_retries(world):
+    async def flow():
+        async with client() as cli:
+            out = await cli.post('/api/conversations', headers=world['pi_a_h'], json={
+                'participant_ids': [world['crc_a']['id']], 'is_group': True, 'title': 'Chat paging',
+            })
+            assert out.status_code == 200
+            cid = out.json()['id']
+            CONVERSATION_IDS.append(cid)
+            path = f'/api/conversations/{cid}/messages'
+            headers = world['pi_a_h']
+            await cli.post(path, headers=headers, json={'content': 'first'})
+            posted = await asyncio.gather(*[
+                cli.post(path, headers=headers, json={'content': 'second', 'client_id': 'retry-key'})
+                for _ in range(5)
+            ])
+            assert all(row.status_code == 200 for row in posted)
+            assert len({row.json()['id'] for row in posted}) == 1
+            conflict = await cli.post(path, headers=headers, json={'content': 'changed', 'client_id': 'retry-key'})
+            assert conflict.status_code == 409
+            await cli.post(path, headers=headers, json={'content': 'third'})
+
+            reader = world['crc_a_h']
+            recent = (await cli.get(path, headers=reader, params={'limit': 2})).json()
+            assert [row['content'] for row in recent] == ['second', 'third']
+            first = recent[0]
+            older = (await cli.get(path, headers=reader, params={
+                'limit': 2, 'before': f"{first['created_at']}|{first['id']}",
+            })).json()
+            assert [row['content'] for row in older] == ['first']
+            assert (await cli.post(f'/api/conversations/{cid}/read', headers=reader,
+                                   params={'through': first['id']})).json()['count'] == 2
+            latest = (await cli.get(path, headers=reader, params={'limit': 2})).json()
+            assert world['crc_a']['id'] in latest[0]['read_by']
+            assert world['crc_a']['id'] not in latest[1]['read_by']
+
+    run(flow())
+
+
+def test_shared_verification_code_cannot_override_provider_code():
+    actual = server.pwd_ctx.hash('129479')
+    assert server._otp_matches('129479', actual)
+    assert not server._otp_matches('000000', actual)
+    assert not server._otp_matches('000000', None)
+
+
 class FakeWebSocket:
     def __init__(self, events):
         self.events = list(events)
