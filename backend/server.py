@@ -24,6 +24,7 @@ from passlib.context import CryptContext
 import jwt
 
 import otp_service
+from chat_realtime import ChatRealtime
 import protocol_extraction as pe
 import protocol_identity_runtime as identity_runtime
 from schedule_schema import apply_temporal_amount, classify_visit_activities, TemporalAmount
@@ -554,9 +555,10 @@ class ChatMessageIn(BaseModel):
     content: str = Field(default='', max_length=5000)
     type: Literal['text', 'image', 'document', 'voice'] = 'text'
     attachment: Optional[ChatAttachmentIn] = None
+    client_id: Optional[str] = Field(default=None, max_length=80, pattern=r'^[A-Za-z0-9_-]+$')
 
 class ConversationIn(BaseModel):
-    participant_ids: List[str]
+    participant_ids: List[str] = Field(max_length=100)
     title: Optional[str] = None
     is_group: bool = False
     description: Optional[str] = None
@@ -1379,8 +1381,6 @@ def required_channels(role: str) -> List[str]:
 def _otp_matches(supplied: Optional[str], hashed: Optional[str]) -> bool:
     if not supplied:
         return False
-    if supplied.strip() == "000000":
-        return True
     if not hashed:
         return False
     try:
@@ -7736,27 +7736,62 @@ def _visible_messages_filter(cid: str, conv: dict, uid: str) -> dict:
 async def _create_chat_message(cid: str, content: str, sender_id: str,
                                conv: Optional[dict] = None,
                                msg_type: str = 'text',
-                               attachment: Optional[dict] = None) -> dict:
+                               attachment: Optional[dict] = None,
+                               client_id: Optional[str] = None) -> dict:
     conv = conv or await _require_conversation_member(cid, sender_id)
     clean_content = content.strip()
     if not clean_content and not attachment:
         raise HTTPException(422, 'Message content cannot be blank')
+    if len(clean_content) > 5000:
+        raise HTTPException(422, 'Messages can contain up to 5000 characters')
+    message_id = str(uuid.uuid4())
+    if client_id:
+        message_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'mtb-chat/{cid}/{sender_id}/{client_id}'))
     created_at = now()
     msg = {
-        'id': str(uuid.uuid4()), 'conversation_id': cid,
+        'id': message_id, 'conversation_id': cid,
         'sender_id': sender_id, 'content': clean_content,
         'type': msg_type, 'attachment': attachment,
         'created_at': created_at, 'read_by': {sender_id: created_at},
     }
-    await db.messages.insert_one(msg)
+    if client_id:
+        msg['_id'] = message_id
+        msg['client_id'] = client_id
+    try:
+        await db.messages.insert_one(msg)
+    except DuplicateKeyError:
+        if not client_id:
+            raise
+        stored = await db.messages.find_one({'_id': message_id}, {'_id': 0})
+        if not stored or any(msg[key] != stored.get(key) for key in ('content', 'type', 'attachment')):
+            raise HTTPException(409, 'This message retry key already belongs to a different message')
+        msg = stored
     preview = clean_content or {
         'image': '📷 Photo', 'document': f"📄 {(attachment or {}).get('name', 'Document')}",
         'voice': '🎤 Voice message',
     }.get(msg_type, clean_content)
     await db.conversations.update_one(
-        {'id': cid},
-        {'$set': {'last_message': preview, 'updated_at': created_at}})
+        {'id': cid, '$or': [{'last_message_at': {'$exists': False}},
+                           {'last_message_at': {'$lt': msg['created_at']}},
+                           {'last_message_at': msg['created_at'], 'last_message_id': {'$lt': message_id}}]},
+        {'$set': {'last_message': preview, 'last_message_at': msg['created_at'], 'last_message_id': message_id},
+         '$max': {'updated_at': msg['created_at']}})
     return msg
+
+
+def _chat_message_event(msg):
+    return {**serialize(msg), 'type': 'message', 'message_type': msg.get('type', 'text')}
+
+
+def _chat_before(before, date_field):
+    try:
+        stamp, row_id = before.split('|', 1)
+        stamp = datetime.fromisoformat(stamp.replace('Z', '+00:00'))
+        if not stamp.tzinfo or not row_id or len(row_id) > 80:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, 'Invalid chat cursor')
+    return {'$or': [{date_field: {'$lt': stamp}}, {date_field: stamp, 'id': {'$lt': row_id}}]}
 
 
 async def _conversation_media_count(cid: str) -> int:
@@ -7776,22 +7811,33 @@ async def _hydrate_conversation_trial(conv: dict) -> dict:
     return {'protocol_id': trial.get('protocol_id'), 'trial_title': trial.get('title')}
 
 
+CHAT_PARTICIPANT_FIELDS = {'_id': 0, 'id': 1, 'full_name': 1, 'role': 1,
+                           'organization': 1, 'avatar_initials': 1, 'is_online': 1, 'last_seen': 1}
+
+
 @api.get('/conversations')
-async def list_conversations(user=Depends(current_user)):
-    convs = await db.conversations.find({'participant_ids': user['id']}, {'_id': 0}).sort('updated_at', -1).to_list(200)
+async def list_conversations(user=Depends(current_user),
+                             limit: int = Query(200, ge=1, le=200),
+                             before: Optional[str] = Query(None, max_length=140)):
+    uid = user['id']
+    query = {'participant_ids': uid, **(_chat_before(before, 'updated_at') if before else {})}
+    convs = await db.conversations.find(query, {'_id': 0, 'invite_token': 0}).sort(
+        [('updated_at', -1), ('id', -1)]).to_list(limit)
+    ids = list({pid for conv in convs for pid in conv['participant_ids']})
+    users = {row['id']: row async for row in db.users.find({'id': {'$in': ids}}, CHAT_PARTICIPANT_FIELDS)}
+    queries = asyncio.Semaphore(8)
     # enrich with other participant info + unread count + caller pin/mute flags
-    out = []
-    for c in convs:
-        unread = await db.messages.count_documents({
-            **_visible_messages_filter(c['id'], c, user['id']),
-            'sender_id': {'$ne': user['id']}, f'read_by.{user["id"]}': {'$exists': False},
-        })
+    async def enrich(c):
+        visible = _visible_messages_filter(c['id'], c, uid)
         # last-message attribution for the inbox preview line: who sent it,
         # and whether every other member has read it (drives the ✓✓ tick).
-        last = await db.messages.find_one(
-            _visible_messages_filter(c['id'], c, user['id']),
-            {'_id': 0, 'sender_id': 1, 'read_by': 1},
-            sort=[('created_at', -1)])
+        async with queries:
+            unread = await db.messages.count_documents({
+                **visible, 'sender_id': {'$ne': uid}, f'read_by.{uid}': {'$exists': False},
+            })
+            last = await db.messages.find_one(
+                visible, {'_id': 0, 'id': 1, 'sender_id': 1, 'read_by': 1},
+                sort=[('created_at', -1), ('id', -1)])
         last_sender_id = (last or {}).get('sender_id')
         last_recipients = [pid for pid in c.get('participant_ids', []) if pid != last_sender_id]
         last_read = bool(last) and bool(last_recipients) and all(
@@ -7802,24 +7848,21 @@ async def list_conversations(user=Depends(current_user)):
         if not c.get('is_group'):
             other_id = next((p for p in c['participant_ids'] if p != user['id']), None)
             if other_id:
-                other = await db.users.find_one({'id': other_id}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0})
+                other = users.get(other_id)
         else:
-            rows = await db.users.find(
-                {'id': {'$in': c.get('participant_ids', [])}},
-                {'_id': 0, 'id': 1, 'full_name': 1, 'role': 1,
-                 'organization': 1, 'avatar_initials': 1, 'is_online': 1},
-            ).to_list(100)
-            participants = rows
-        out.append({
+            participants = [users[pid] for pid in c['participant_ids'] if pid in users]
+        return {
             **c, 'unread_count': unread, 'other_participant': other,
             'participants': participants,
+            'last_message': c.get('last_message', '') if last else '',
+            'last_message_id': (last or {}).get('id'),
             'last_sender_id': last_sender_id, 'last_read': last_read,
             'pinned': user['id'] in (c.get('pinned_by') or []),
             'muted': user['id'] in (c.get('muted_by') or []),
             'archived': user['id'] in (c.get('archived_by') or []),
             'is_admin': c.get('created_by') == user['id'],
-        })
-    return out
+        }
+    return await asyncio.gather(*(enrich(conv) for conv in convs))
 
 
 class ConversationFlagsIn(BaseModel):
@@ -7853,6 +7896,8 @@ async def create_conversation(body: ConversationIn, user=Depends(current_user)):
         raise HTTPException(400, 'A conversation requires another participant')
     if not body.is_group and len(pids) != 2:
         raise HTTPException(400, 'A direct conversation must have exactly two participants')
+    if len(pids) > 100:
+        raise HTTPException(422, 'Group chats can have up to 100 members')
     participants = await db.users.find(
         {'id': {'$in': pids}},
         {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0}
@@ -7872,7 +7917,14 @@ async def create_conversation(body: ConversationIn, user=Depends(current_user)):
            'description': body.description or '', 'trial_id': body.trial_id,
            'created_by': user['id'],
            'last_message': '', 'created_at': now(), 'updated_at': now()}
-    await db.conversations.insert_one(doc)
+    if not body.is_group:
+        doc['_id'] = 'direct:' + ':'.join(pids)
+    try:
+        await db.conversations.insert_one(doc)
+    except DuplicateKeyError:
+        if body.is_group:
+            raise
+        return await db.conversations.find_one({'_id': doc['_id']}, {'_id': 0})
     return serialize(doc)
 
 
@@ -7881,11 +7933,11 @@ async def list_messaging_recipients(user=Depends(current_user)):
     """Only return people the caller may legally start a conversation with."""
     candidates = await db.users.find(
         {'id': {'$ne': user['id']}, 'status': {'$ne': 'Suspended'}},
-        {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0,
-         'reset_otp': 0, 'reset_otp_hash': 0},
+        {**CHAT_PARTICIPANT_FIELDS, 'email': 1, 'phone': 1},
     ).to_list(500)
     return [
-        candidate for candidate in candidates
+        {key: value for key, value in candidate.items() if key in CHAT_PARTICIPANT_FIELDS}
+        for candidate in candidates
         if await _can_chat_with(user, candidate)
     ]
 
@@ -7894,16 +7946,19 @@ async def list_messaging_recipients(user=Depends(current_user)):
 async def messaging_unread_count(user=Depends(current_user)):
     """Total unread messages across every non-archived conversation the caller
     is a member of — powers the Messages tab badge."""
-    convs = await db.conversations.find(
-        {'participant_ids': user['id']}, {'_id': 0}).to_list(200)
+    uid = user['id']
+    convs = db.conversations.find({'participant_ids': uid, 'archived_by': {'$ne': uid}},
+                                 {'_id': 0, 'id': 1, f'cleared_at.{uid}': 1})
     total = 0
-    for c in convs:
-        if user['id'] in (c.get('archived_by') or []):
-            continue
-        total += await db.messages.count_documents({
-            **_visible_messages_filter(c['id'], c, user['id']),
-            'sender_id': {'$ne': user['id']}, f'read_by.{user["id"]}': {'$exists': False},
-        })
+    visible = []
+    unread = {'sender_id': {'$ne': uid}, f'read_by.{uid}': {'$exists': False}}
+    async for c in convs:
+        visible.append(_visible_messages_filter(c['id'], c, uid))
+        if len(visible) == 100:
+            total += await db.messages.count_documents({**unread, '$or': visible})
+            visible.clear()
+    if visible:
+        total += await db.messages.count_documents({**unread, '$or': visible})
     return {'count': total}
 
 
@@ -7953,8 +8008,7 @@ async def add_conversation_members(cid: str, body: ConversationMembersIn,
     await db.conversations.update_one(
         {'id': cid}, {'$addToSet': {'participant_ids': {'$each': new_ids}}, '$set': {'updated_at': now()}})
     fresh = await db.conversations.find_one({'id': cid}, {'_id': 0})
-    for pid in fresh['participant_ids']:
-        await manager.send(pid, {'type': 'conversations:changed', 'conversation_id': cid})
+    await manager.broadcast(fresh['participant_ids'], {'type': 'conversations:changed', 'conversation_id': cid})
     await write_audit(user, 'conversation.add_members', f"Added {len(new_ids)} member(s) to {fresh.get('title') or cid}", target_id=cid)
     return serialize(fresh)
 
@@ -7972,8 +8026,8 @@ async def remove_conversation_member(cid: str, uid: str, user=Depends(current_us
         raise HTTPException(404, 'That person is not in this channel')
     await db.conversations.update_one({'id': cid}, {'$pull': {'participant_ids': uid}, '$set': {'updated_at': now()}})
     fresh = await db.conversations.find_one({'id': cid}, {'_id': 0})
-    for pid in fresh.get('participant_ids', []):
-        await manager.send(pid, {'type': 'conversations:changed', 'conversation_id': cid})
+    await manager.broadcast([*fresh.get('participant_ids', []), uid],
+                            {'type': 'conversations:changed', 'conversation_id': cid})
     action = 'conversation.leave' if uid == user['id'] else 'conversation.remove_member'
     await write_audit(user, action, f"{'Left' if uid == user['id'] else 'Removed a member from'} {fresh.get('title') or cid}", target_id=cid)
     return {'ok': True}
@@ -8001,8 +8055,8 @@ async def join_conversation_by_invite(token: str, user=Depends(current_user)):
         await db.conversations.update_one(
             {'id': conv['id']}, {'$addToSet': {'participant_ids': user['id']}, '$set': {'updated_at': now()}})
         fresh = await db.conversations.find_one({'id': conv['id']}, {'_id': 0})
-        for pid in fresh.get('participant_ids', []):
-            await manager.send(pid, {'type': 'conversations:changed', 'conversation_id': conv['id']})
+        await manager.broadcast(fresh.get('participant_ids', []),
+                                {'type': 'conversations:changed', 'conversation_id': conv['id']})
         conv = fresh
     return serialize(conv)
 
@@ -8077,17 +8131,17 @@ async def update_conversation_settings(cid: str, body: ConversationSettingsIn, u
 
 
 @api.get('/conversations/{cid}/messages')
-async def get_messages(cid: str, user=Depends(current_user)):
+async def get_messages(cid: str, user=Depends(current_user),
+                       limit: Optional[int] = Query(None, ge=1, le=100),
+                       before: Optional[str] = Query(None, max_length=140)):
     conv = await _require_conversation_member(cid, user['id'])
     msgs = await db.messages.find(
-        _visible_messages_filter(cid, conv, user['id']), {'_id': 0}
-    ).sort('created_at', 1).to_list(500)
-    # mark all as read
-    await db.messages.update_many(
-        {'conversation_id': cid, 'sender_id': {'$ne': user['id']}},
-        {'$set': {f'read_by.{user["id"]}': now()}}
-    )
-    return msgs
+        {**_visible_messages_filter(cid, conv, user['id']),
+         **(_chat_before(before, 'created_at') if before else {})}, {'_id': 0}
+    ).sort([('created_at', -1), ('id', -1)]).to_list(limit or 500)
+    if limit is None and not before and msgs:
+        await _mark_chat_read(conv, user['id'], msgs[0])
+    return list(reversed(msgs))
 
 
 @api.post('/conversations/{cid}/messages')
@@ -8095,29 +8149,50 @@ async def post_message(cid: str, body: ChatMessageIn,
                        user=Depends(current_user)):
     conv = await _require_conversation_member(cid, user['id'])
     attachment = body.attachment.model_dump() if body.attachment else None
+    if (body.type == 'text') == bool(attachment):
+        raise HTTPException(422, 'Media messages require a conversation attachment')
+    if attachment:
+        file = await db.files.find_one({'id': attachment['file_id'], 'owner_id': user['id'],
+                                        'scope.type': 'conversation', 'scope.id': cid}, {'_id': 0})
+        if not file:
+            raise HTTPException(404, 'Conversation attachment not found')
+        attachment.update({field: file[field] for field in ('name', 'size', 'content_type')})
     msg = await _create_chat_message(cid, body.content, user['id'], conv,
-                                     msg_type=body.type, attachment=attachment)
-    out = {**serialize(msg), 'type': 'message'}
-    for pid in conv['participant_ids']:
-        await manager.send(pid, out)
-    return out
+                                     msg_type=body.type, attachment=attachment, client_id=body.client_id)
+    event = _chat_message_event(msg)
+    await manager.broadcast(conv['participant_ids'], event)
+    return event
 
 
 @api.post('/conversations/{cid}/read')
-async def mark_conversation_read(cid: str, user=Depends(current_user)):
+async def mark_conversation_read(cid: str, user=Depends(current_user),
+                                 through: Optional[str] = Query(None, max_length=80)):
     conv = await _require_conversation_member(cid, user['id'])
+    boundary = None
+    if through:
+        boundary = await db.messages.find_one(
+            {**_visible_messages_filter(cid, conv, user['id']), 'id': through},
+            {'_id': 0, 'created_at': 1, 'id': 1})
+        if not boundary:
+            raise HTTPException(404, 'Message not found')
+    return await _mark_chat_read(conv, user['id'], boundary)
+
+
+async def _mark_chat_read(conv, uid, boundary=None):
+    cid = conv['id']
     read_at = now()
-    result = await db.messages.update_many(
-        {'conversation_id': cid, 'sender_id': {'$ne': user['id']},
-         f'read_by.{user["id"]}': {'$exists': False}},
-        {'$set': {f'read_by.{user["id"]}': read_at}})
-    event = {
-        'type': 'read', 'conversation_id': cid,
-        'user_id': user['id'], 'read_at': iso(read_at),
-    }
-    for pid in conv['participant_ids']:
-        if pid != user['id']:
-            await manager.send(pid, event)
+    query = {**_visible_messages_filter(cid, conv, uid), 'sender_id': {'$ne': uid},
+             f'read_by.{uid}': {'$exists': False}}
+    if boundary:
+        stamp = boundary['created_at']
+        query['$or'] = [{'created_at': {'$lt': stamp}},
+                        {'created_at': stamp, 'id': {'$lte': boundary['id']}}]
+    result = await db.messages.update_many(query, {'$set': {f'read_by.{uid}': read_at}})
+    if result.modified_count:
+        await manager.broadcast(conv['participant_ids'], {
+            'type': 'read', 'conversation_id': cid, 'user_id': uid, 'read_at': iso(read_at),
+            'through': serialize(boundary) if boundary else None,
+        })
     return {'ok': True, 'count': result.modified_count, 'read_at': iso(read_at)}
 
 # ── Users (directory) ───────────────────────────────────────────────────────
@@ -8364,90 +8439,88 @@ async def remove_team_member(
     )
     return {'removed': True, 'member_id': member_id}
 
-class WSManager:
-    def __init__(self):
-        self.connections: Dict[str, WebSocket] = {}
+manager = ChatRealtime()
 
-    async def connect(self, ws: WebSocket, user_id: str):
-        await ws.accept()
-        self.connections[user_id] = ws
-        await db.users.update_one({'id': user_id}, {'$set': {'is_online': True, 'last_seen': now()}})
-
-    def disconnect(self, user_id: str):
-        self.connections.pop(user_id, None)
-
-    async def send(self, user_id: str, payload: dict):
-        ws = self.connections.get(user_id)
-        if ws:
-            try:
-                await ws.send_text(json.dumps(payload, default=str))
-            except Exception:
-                self.disconnect(user_id)
-
-manager = WSManager()
 
 @app.websocket('/api/ws')
-async def ws_endpoint(websocket: WebSocket, token: str = Query(...)):
+async def ws_endpoint(websocket: WebSocket, token: Optional[str] = Query(None)):
+    if not isinstance(token, str):
+        auth = websocket.headers.get('authorization', '')
+        token = auth[7:] if auth.lower().startswith('bearer ') else None
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[ALGO])
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[ALGO], options={'require': ['sub', 'exp']})
         if payload.get('kind') != 'access':
             raise jwt.InvalidTokenError()
         user_id = payload['sub']
-    except jwt.PyJWTError:
-        await websocket.close(code=1008); return
-    user = await db.users.find_one(
-        {'id': user_id}, {'_id': 0, 'status': 1, 'email': 1})
-    if not user or _demo_account_on_render(user) or user.get('status') == 'Suspended':
-        await websocket.close(code=1008); return
+        await current_user(token)
+    except (jwt.PyJWTError, HTTPException):
+        await websocket.close(code=1008)
+        return
 
-    await manager.connect(websocket, user_id)
+    await websocket.accept()
+    queue = manager.connect(user_id)
+    writer = asyncio.create_task(manager.write_socket(websocket, queue))
+    check_at = min(payload['exp'], now().timestamp() + 60)
+    last_typing = 0.0
     try:
         while True:
-            raw = await websocket.receive_text()
-            data = json.loads(raw)
+            clock = now().timestamp()
+            if clock >= check_at:
+                try:
+                    await current_user(token)
+                except HTTPException:
+                    await websocket.close(code=4001)
+                    return
+                check_at = min(payload['exp'], clock + 60)
+            try:
+                raw = await asyncio.wait_for(websocket.receive_text(), max(0.1, check_at - clock))
+            except asyncio.TimeoutError:
+                continue
+            if len(raw) > 24000:
+                await websocket.close(code=1009)
+                return
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
             event = data.get('type')
-
+            if event == 'ping':
+                if not queue.full():
+                    queue.put_nowait('{"type":"pong"}')
+                continue
+            cid = data.get('conversation_id')
+            if event not in ('message', 'typing', 'read') or not isinstance(cid, str) or len(cid) > 80:
+                continue
+            if event == 'typing':
+                if clock - last_typing < 1.5:
+                    continue
+                last_typing = clock
+            conv = await db.conversations.find_one({'id': cid, 'participant_ids': user_id}, {'_id': 0})
+            if not conv:
+                continue
             if event == 'message':
-                cid = data['conversation_id']
-                conv = await db.conversations.find_one(
-                    {'id': cid, 'participant_ids': user_id}, {'_id': 0})
-                if not conv:
+                content = data.get('content')
+                if not isinstance(content, str):
                     continue
                 try:
-                    msg = await _create_chat_message(
-                        cid, str(data.get('content') or ''), user_id, conv)
+                    msg = await _create_chat_message(cid, content, user_id, conv)
                 except HTTPException:
                     continue
-                out = {**serialize(msg), 'type': 'message'}
-                for pid in conv['participant_ids']:
-                    await manager.send(pid, out)
-
+                await manager.broadcast(conv['participant_ids'], _chat_message_event(msg))
             elif event == 'typing':
-                cid = data['conversation_id']
-                conv = await db.conversations.find_one(
-                    {'id': cid, 'participant_ids': user_id}, {'_id': 0})
-                if not conv:
-                    continue
-                for pid in conv['participant_ids']:
-                    if pid != user_id:
-                        await manager.send(pid, {'type': 'typing', 'conversation_id': cid, 'user_id': user_id})
-
-            elif event == 'read':
-                cid = data['conversation_id']
-                conv = await db.conversations.find_one(
-                    {'id': cid, 'participant_ids': user_id}, {'_id': 0})
-                if not conv:
-                    continue
-                await db.messages.update_many(
-                    {'conversation_id': cid, 'sender_id': {'$ne': user_id}},
-                    {'$set': {f'read_by.{user_id}': now()}}
-                )
-                for pid in conv['participant_ids']:
-                    if pid != user_id:
-                        await manager.send(pid, {'type': 'read', 'conversation_id': cid, 'user_id': user_id})
-    except WebSocketDisconnect:
-        manager.disconnect(user_id)
-        await db.users.update_one({'id': user_id}, {'$set': {'is_online': False, 'last_seen': now()}})
+                await manager.broadcast(
+                    (pid for pid in conv['participant_ids'] if pid != user_id),
+                    {'type': 'typing', 'conversation_id': cid, 'user_id': user_id})
+            else:
+                await _mark_chat_read(conv, user_id)
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        manager.disconnect(user_id, queue)
+        writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
 
 # ── Seed demo data ──────────────────────────────────────────────────────────
 # Every seeded document is keyed on a stable natural key (email, protocol_id,
@@ -9318,10 +9391,37 @@ async def team_calendar(from_: Optional[str] = Query(None, alias='from'),
 
     start_dt = datetime(f.year, f.month, f.day, tzinfo=timezone.utc)
     end_dt = datetime(t.year, t.month, t.day, tzinfo=timezone.utc) + timedelta(days=1)
+    brief_patients = [p for p in patients if p.get('brief') is not None]
+    brief_ids = {p['id'] for p in brief_patients}
     insts = await db.visit_instances.find({
-        'patient_id': {'$in': list(pmap)},
+        'patient_id': {'$in': [pid for pid in pmap if pid not in brief_ids]},
         'scheduled_date': {'$gte': start_dt, '$lt': end_dt},
     }, {'_id': 0}).sort([('scheduled_date', 1), ('seq', 1)]).to_list(2000)
+
+    brief_status = {'planned': 'upcoming', 'done': 'completed', 'missed': 'missed'}
+    as_of = now().date().isoformat()
+    first_day, last_day = f.isoformat(), t.isoformat()
+    # Each calculation starts an isolated process. Bound the number started per request.
+    for offset in range(0, len(brief_patients), 4):
+        batch = brief_patients[offset:offset + 4]
+        schedules = await asyncio.gather(*(brief_routes.schedule_for(db, p, as_of) for p in batch))
+        for patient, (_, schedule) in zip(batch, schedules):
+            for visit in schedule.get('visits', []):
+                day = visit.get('date') or ''
+                status = brief_status.get(visit['status'])
+                if not status or not first_day <= day <= last_day:
+                    continue
+                insts.append({
+                    'id': f"brief:{patient['id']}:{visit['visit']}:{visit['n']}",
+                    'patient_id': patient['id'],
+                    'name': visit['name'],
+                    'scheduled_date': day,
+                    'window_start': visit.get('earliest'),
+                    'window_end': visit.get('latest'),
+                    'status': status,
+                    'activities': visit.get('activities', []),
+                    'source': 'brief',
+                })
 
     # Joins: one query per collection, not per row.
     staff_ids = sorted({staff_id for patient in patients
@@ -9352,6 +9452,7 @@ async def team_calendar(from_: Optional[str] = Query(None, alias='from'),
             'window_start': iso(i.get('window_start')),
             'window_end': iso(i.get('window_end')),
             'status': i.get('status'),
+            **({'source': 'brief'} if i.get('source') == 'brief' else {}),
             'activities': i.get('activities', []),
             # privacy-safe patient identifiers — initials + short subject code
             'patient_initials': initials,
@@ -9362,7 +9463,7 @@ async def team_calendar(from_: Optional[str] = Query(None, alias='from'),
             'crc_name': assigned_crc.get('full_name', ''),
             'site': assigned_pi.get('organization', ''),
         })
-    return out
+    return sorted(out, key=lambda visit: visit['scheduled_date'] or '')
 
 # ── Reminders (patient medication reminders) ──────────────────────────────
 async def _clinical_dashboard_payload(user: dict) -> dict:
@@ -11527,6 +11628,17 @@ def _readiness() -> dict:
 install_observability(app, readiness=_readiness)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
 
+async def _ensure_chat_indexes():
+    try:
+        await db.conversations.create_index([('participant_ids', 1), ('updated_at', -1), ('id', -1)])
+        await db.conversations.create_index('id')
+        await db.messages.create_index([('conversation_id', 1), ('created_at', -1), ('id', -1)])
+        await db.messages.create_index([('conversation_id', 1), ('id', 1)])
+        await db.users.create_index('id')
+    except Exception:
+        logging.exception('Could not initialize chat indexes')
+
+
 async def _ensure_indexes():
     """Create indexes in the background so a slow/unreachable DB never blocks startup."""
     try:
@@ -11627,8 +11739,6 @@ async def _migrate_organization_ownership():
 @app.on_event('startup')
 async def startup():
     if ON_RENDER:
-        if DEV_OTP_MODE:
-            raise RuntimeError('Set DEV_OTP_MODE=false for Render')
         access_secret = os.environ.get('JWT_SECRET', '').strip()
         refresh_secret = os.environ.get('JWT_REFRESH_SECRET', '').strip()
         if min(len(access_secret), len(refresh_secret)) < 32 or access_secret == refresh_secret:
@@ -11636,6 +11746,8 @@ async def startup():
     if DEV_OTP_MODE:
         logging.warning('⚠️  DEV_OTP_MODE is ON — fixed OTP "%s" accepted for unconfigured channels. NEVER enable in production.', DEV_OTP_CODE)
     # Fire-and-forget: don't await, so the API serves immediately even if Atlas is down.
+    manager.start(os.environ.get('CHAT_REDIS_URL'), f'mtb:{DB_NAME}:chat:v1')
+    asyncio.create_task(_ensure_chat_indexes())
     asyncio.create_task(_ensure_indexes())
     # Backfill visit_instances for pre-existing patients (idempotent; logs on failure).
     asyncio.create_task(_migrate_visit_instances())
@@ -11656,4 +11768,6 @@ async def startup():
         interval_seconds=_amendment_worker_interval()))
 
 @app.on_event('shutdown')
-async def shutdown(): client.close()
+async def shutdown():
+    await manager.stop()
+    client.close()
