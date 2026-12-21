@@ -1,5 +1,9 @@
 # Current continuation prompt
 
+**Current next action (21 December 2026):** Ayutra sets up Firebase for push notifications by following [firebase-push-setup-ayutra-2026-12-21.md](firebase-push-setup-ayutra-2026-12-21.md) (Parts 1–4). The Android app ID is now `com.ayutra.mytrialboard`. Then Claude builds the new APK and tests every notification on a phone (Part 5). The notifications themselves are built ([plan and status](notifications-plan-2026-12-21.md)).
+
+**Current next action (19 December 2026):** Finish the [standalone Android APK release](android-render-apk-continuation-prompt-2026-12-19.md). Render and Atlas were reachable on the verified deploy. The Android preview profile is configured locally. Verify the current hosted authentication settings, Expo project access and signing, then build and test the APK.
+
 **Current next action (9 December 2026, later):** [brief-full-detail-coder-prompt-2026-12-09.md](brief-full-detail-coder-prompt-2026-12-09.md) is built (record: last section of [brief-engine-2026-12-07.md](brief-engine-2026-12-07.md)). Every saved template now fails the check until regenerated: none defines `BRIEF_DISAGREEMENTS`. The owner decides whether to regenerate templates (paid writer calls, or hand runs) and re-save the trials. No paid AI runs without asking; nothing was re-saved.
 
 **Earlier (8 December 2026):** add OpenAI credits, then upload the Picankibart PDF again in Add Trial to finish the brief run (stopped at the narrative step on no credits; 21 answers saved). Handover: [handover-picankibart-brief-run-2026-12-08.md](handover-picankibart-brief-run-2026-12-08.md).

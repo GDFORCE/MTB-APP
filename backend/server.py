@@ -15,7 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
-import os, re, json, logging, uuid, asyncio, hashlib, secrets
+import os, re, json, logging, uuid, asyncio, hashlib, secrets, time
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from typing import Any, List, Optional, Dict, Literal
@@ -1581,6 +1581,15 @@ async def _complete_registration(pending: dict) -> dict:
             )
             if result.modified_count != 1:
                 raise RuntimeError('Invitation acceptance could not be finalized')
+            if invitation.get('trial_id') and accepted_details['role'] in ('pi', 'crc'):
+                # S17: staff who joined through a trial invitation see which trial and role they were added to.
+                _trial = await db.trials.find_one({'id': invitation['trial_id']}, {'_id': 0, 'protocol_id': 1, 'title': 1}) or {}
+                _spawn(notify_service.deliver(
+                    db, created_user_id, code='S17', title='Added to trial',
+                    body=f"You were added to {_trial.get('protocol_id') or _trial.get('title') or 'a trial'} "
+                         f"as {accepted_details['role'].upper()}.",
+                    push_body='You were added to a trial.', key=f"S17:{invitation['id']}",
+                    route='/(app)/clinical/my-trials'))
 
             if invitation.get('role') == 'patient' and invitation.get('trial_id'):
                 patient_data = invitation.get('patient_data')
@@ -1647,6 +1656,7 @@ async def _complete_registration(pending: dict) -> dict:
                         f"({created_visits} visit instance(s) materialized from {schedule_source})",
                         target_id=patient_id, trial_id=invitation['trial_id'],
                     )
+                    _spawn(notify_enrolled(patient_doc, enrollment_trial))   # P1 + S8
                 else:
                     # Legacy patient invitations link the account to a record that
                     # was created before the invitation was sent.
@@ -3003,6 +3013,22 @@ async def sponsor_dashboard(user=Depends(current_user)):
             stats['completed'] += 1
         if status == 'overdue':
             stats['overdue'] += 1
+    # Protocol-brief patients have no visit rows: count their worked-out
+    # schedules instead (counts only, nothing about the patient leaves here).
+    brief_patients = await db.patients.find(
+        {'id': {'$in': patient_ids}, 'brief': {'$ne': None}}, {'_id': 0},
+    ).to_list(5000) if patient_ids else []
+    if brief_patients:
+        import brief_service as _bs
+        worked = await brief_routes.schedules_for(db, brief_patients, now().date().isoformat())
+        for patient in brief_patients:
+            site_name = patient_site.get(patient['id'])
+            if not site_name or patient['id'] not in worked:
+                continue
+            counted = _bs.visit_counts(worked[patient['id']][1])
+            stats = instance_stats.setdefault(site_name, {'total': 0, 'completed': 0, 'overdue': 0})
+            for field in ('total', 'completed', 'overdue'):
+                stats[field] += counted[field]
 
     # Aggregate de-identified dose outcomes in one bounded portfolio query.
     # This keeps the dashboard composite honest without exposing medication or
@@ -3886,6 +3912,13 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
         f'Added {site_name} to {trial.get("protocol_id") or trial_id} and shared with PI',
         target_id=site_id, trial_id=trial_id, org_id=organization['id'])
     stored = await db.org_sites.find_one({'id': site_id}, {'_id': 0})
+    if registered_pi:
+        # S17: a registered PI is told they were added (an unregistered one gets the invitation email instead).
+        protocol = trial.get('protocol_id') or trial.get('title') or 'a trial'
+        _spawn(notify_service.deliver(
+            db, registered_pi['id'], code='S17', title='Added to trial',
+            body=f"You were added to {protocol} as PI at {site_name}.", push_body='You were added to a trial.',
+            key=f"S17:{trial_id}:{registered_pi['id']}:{site_id}", route='/(app)/clinical/my-trials'))
     return {
         'site': serialize(stored),
         'invitation': {
@@ -4029,7 +4062,8 @@ async def smo_dashboard(user=Depends(current_user)):
     patients = await db.patients.find(
         {'trial_id': {'$in': trial_ids}} if trial_ids else {'trial_id': {'$in': []}},
         {'_id': 0, 'id': 1, 'trial_id': 1, 'pi_id': 1, 'crc_id': 1,
-         'avatar_initials': 1, 'subject_id': 1, 'status': 1}).to_list(5000)
+         'avatar_initials': 1, 'subject_id': 1, 'status': 1,
+         'brief': 1, 'brief_version': 1}).to_list(5000)
 
     staff_ids = {
         staff_id for patient in patients
@@ -4060,9 +4094,10 @@ async def smo_dashboard(user=Depends(current_user)):
         })
 
     upcoming = []
-    if patient_ids:
+    legacy_ids = [patient['id'] for patient in patients if patient.get('brief') is None]
+    if legacy_ids:
         rows = await db.visit_instances.find({
-            'patient_id': {'$in': patient_ids},
+            'patient_id': {'$in': legacy_ids},
             'status': {'$in': ['scheduled', 'upcoming', 'overdue']},
         }, {'_id': 0}).sort('scheduled_date', 1).to_list(100)
         patient_map = {patient['id']: patient for patient in masked_patients}
@@ -4080,6 +4115,13 @@ async def smo_dashboard(user=Depends(current_user)):
                 'priority': 'high' if row.get('status') == 'overdue' else 'medium',
                 'status': row.get('status'),
             })
+    # Protocol-brief patients: overdue visits and those due in the next 14 days,
+    # from their worked-out schedules (de-identified like the rows above).
+    upcoming.extend(await _brief_workload_rows(
+        [patient for patient in patients if patient.get('brief') is not None],
+        {patient['id']: patient for patient in masked_patients}))
+    upcoming.sort(key=lambda row: str(row.get('due') or ''))
+    upcoming = upcoming[:100]
 
     organization = await db.organizations.find_one(
         {'name': org_name}, {'_id': 0}) or {}
@@ -4121,6 +4163,45 @@ async def smo_dashboard(user=Depends(current_user)):
         'tasks': upcoming,
         'sites': network_sites,
     })
+
+async def _brief_workload_rows(patients: list, masked: dict, ahead_days: int = 14) -> list:
+    """SMO/Site workload rows for protocol-brief patients: planned visits whose
+    window (else date) has closed (``overdue_visit``) or that fall within the next
+    ``ahead_days`` days (``visit_today``), in the legacy rows' shape plus
+    ``source: 'brief'``. ``masked``: the de-identified patient rows by id."""
+    if not patients:
+        return []
+    today = now().date()
+    day, last = today.isoformat(), (today + timedelta(days=ahead_days)).isoformat()
+    worked = await brief_routes.schedules_for(db, patients, day)
+    rows = []
+    for patient in patients:
+        _, result = worked.get(patient['id'], (None, {}))
+        if result.get('error') or result.get('ended'):
+            continue
+        shown = masked.get(patient['id']) or {}
+        for visit in result.get('visits') or []:
+            date_ = str(visit.get('date') or '')[:10]
+            if visit.get('status') != 'planned' or not date_:
+                continue
+            closes = str(visit.get('latest') or date_)[:10]
+            overdue = closes < day
+            if not overdue and date_ > last:
+                continue
+            rows.append({
+                'id': f"brief:{patient['id']}:{visit['visit']}#{visit.get('n') or 1}",
+                'type': 'overdue_visit' if overdue else 'visit_today',
+                'title': visit.get('name') or visit['visit'],
+                'subtitle': ' · '.join(filter(None, [shown.get('subject_id'), shown.get('site')])),
+                'due': date_,
+                'patient_id': patient['id'],
+                'trial_id': patient.get('trial_id'),
+                'priority': 'high' if overdue else 'medium',
+                'status': 'overdue' if overdue else 'upcoming',
+                'source': 'brief',
+            })
+    return rows
+
 
 async def _persist_schedule_definition(
     trial_id: str,
@@ -6290,6 +6371,253 @@ async def extend_stale_horizons() -> None:
             {'id': external_id}, {'$set': {'uctsm_horizon_refresh': state}})
 
 
+async def _sync_brief_reminders_for_one_patient(patient_doc: dict, worked: tuple) -> None:
+    """One protocol-brief patient's reminder pass: the same keyed diff as the
+    UCTSM path (``reminder_delivery.sync_patient_reminders``), fed from the
+    patient's worked-out schedule. Only planned, dated visits from 7 days back
+    to 14 days ahead are reminded about (``brief_service.reminder_visits``); the
+    wording follows the brief visit's mode, and a visit with no stated mode gets
+    the neutral "study activity" wording, never a request to travel."""
+    import brief_service as _bs
+    from app.application.schedule_projection import ProjectedEvent, project
+    from app.services.reminder_delivery import sync_patient_reminders
+
+    target_user_id = patient_doc.get('user_id')
+    if not target_user_id and patient_doc.get('email'):
+        matched = await db.users.find_one(
+            {'email': patient_doc['email'], 'role': 'patient'}, {'_id': 0, 'id': 1})
+        target_user_id = matched['id'] if matched else None
+    if not target_user_id:
+        return
+    doc, result = worked
+    if doc is None or result.get('error'):
+        return
+    today = date.fromisoformat(str(result['asOf'])[:10])
+    events = [ProjectedEvent(
+        logical_key=v['key'], event_code=v['visit'], event_type='OTHER', visit_mode=v['mode'],
+        display_name=v['name'], status='RESOLVED', nominal_date=date.fromisoformat(v['date']),
+        earliest_date=date.fromisoformat(v['earliest']) if v['earliest'] else None,
+        latest_date=date.fromisoformat(v['latest']) if v['latest'] else None,
+    ) for v in _bs.reminder_visits(doc['brief'], result)]
+    projection = project(events, today=today)
+
+    existing = await db.notifications.find(
+        {'patient_id': patient_doc['id'], 'type': 'visit_reminder',
+         'withdrawn': {'$ne': True}},
+        {'_id': 0, 'reminder_key': 1},
+    ).to_list(500)
+    outcome = sync_patient_reminders(
+        user_id=target_user_id, patient_id=patient_doc['id'],
+        trial_id=patient_doc['trial_id'], projection=projection,
+        existing_keys=[item['reminder_key'] for item in existing if item.get('reminder_key')],
+        now=now(),
+    )
+    for item in outcome.to_create:
+        item['source'] = 'brief'
+    if outcome.to_create:
+        await db.notifications.insert_many(outcome.to_create)
+    if outcome.to_withdraw_keys:
+        await db.notifications.update_many(
+            {'patient_id': patient_doc['id'], 'reminder_key': {'$in': outcome.to_withdraw_keys}},
+            {'$set': {'withdrawn': True, 'read': True}},
+        )
+
+
+async def sync_all_brief_reminders() -> None:
+    """One pass over every protocol-brief patient (the UCTSM pass above only
+    sees patients linked to the canonical engine). A patient's failure is
+    recorded on ``brief_reminder_sync`` and never stops the others."""
+    patients = await db.patients.find(
+        {'brief': {'$ne': None}, 'uctsm_patient_id': {'$in': [None, '']}}, {'_id': 0},
+    ).to_list(REMINDER_WORKER_PATIENT_CAP)
+    day = now().date().isoformat()
+    for offset in range(0, len(patients), 50):
+        batch = patients[offset:offset + 50]
+        try:
+            worked = await brief_routes.schedules_for(db, batch, day)
+        except Exception:
+            logging.exception('Brief schedules for reminders failed')
+            continue
+        for patient_doc in batch:
+            try:
+                if patient_doc['id'] in worked:
+                    await _sync_brief_reminders_for_one_patient(patient_doc, worked[patient_doc['id']])
+            except Exception as error:
+                logging.exception('Brief reminder sync failed for patient %s', patient_doc.get('id'))
+                await db.patients.update_one({'id': patient_doc['id']}, {'$set': {'brief_reminder_sync': {
+                    'status': 'FAILED', 'last_error': str(error)[:500], 'last_attempt_at': now()}}})
+            else:
+                await db.patients.update_one({'id': patient_doc['id']}, {'$set': {'brief_reminder_sync': {
+                    'status': 'OK', 'last_attempt_at': now()}}})
+
+
+def _aware(value):
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value:
+        try:
+            return _aware(datetime.fromisoformat(value.replace('Z', '+00:00')))
+        except ValueError:
+            return None
+    return None
+
+
+async def brief_notification_pass(at: Optional[datetime] = None) -> dict:
+    """Every scheduled notice about protocol-brief patients (docs/notifications-plan-2026-12-21.md): patient visit
+    notices (P2-P11, P14, P16), staff alerts (S2-S4, S6, S7, S12) and the staff digests (S1 daily, S5 tomorrow,
+    S21 weekly). Each patient's schedule is worked out for the patient's own local date; each notice has a dedupe key,
+    so running the pass again (every REMINDER_WORKER_INTERVAL_SEC) never repeats one. A patient's failure is recorded
+    on ``brief_reminder_sync`` and never stops the others."""
+    at = at or now()
+    bn = brief_notices
+    # The 14-day in-app reminders of the old brief pass are replaced by this pass's notices.
+    await db.notifications.update_many(
+        {'type': 'visit_reminder', 'source': 'brief', 'withdrawn': {'$ne': True}},
+        {'$set': {'withdrawn': True, 'read': True}})
+    patients = await db.patients.find(
+        {'brief': {'$ne': None}, 'uctsm_patient_id': {'$in': [None, '']}}, {'_id': 0},
+    ).to_list(REMINDER_WORKER_PATIENT_CAP)
+    ids = bn.unique(x for p in patients for x in (p.get('user_id'), p.get('pi_id'), p.get('crc_id')))
+    users = {u['id']: u for u in await db.users.find(
+        {'id': {'$in': ids}}, {'_id': 0, 'id': 1, 'timezone': 1, 'role': 1}).to_list(None)}
+    groups: Dict[str, list] = {}
+    for p in patients:
+        local = notify_service.local_now(users.get(p.get('user_id')) or users.get(p.get('pi_id')), at)
+        groups.setdefault(local.date().isoformat(), []).append((p, local.hour))
+    totals: Dict[str, dict] = {}
+    tomorrow: Dict[str, int] = {}
+    delivered = 0
+    for day, group in groups.items():
+        today = date.fromisoformat(day)
+        for offset in range(0, len(group), 50):
+            batch = group[offset:offset + 50]
+            try:
+                worked = await brief_routes.schedules_for(db, [p for p, _ in batch], day)
+            except Exception:
+                logging.exception('Brief schedules for notifications failed')
+                continue
+            for patient_doc, hour in batch:
+                pid = patient_doc['id']
+                try:
+                    doc, result = worked.get(pid, (None, {}))
+                    if doc is None:
+                        continue
+                    state = await db.notify_state.find_one({'_id': pid}, {'_id': 0})
+                    notices, new_state, counts = bn.plan_patient(
+                        doc['brief'], result, patient_doc, today=today, patient_hour=hour, state=state)
+                    for n in notices:
+                        for uid in bn.recipients(patient_doc, n['to']):
+                            if await notify_service.deliver_notice(db, n, uid, at=at,
+                                                                   extra={'patient_id': pid,
+                                                                          'trial_id': patient_doc.get('trial_id')}):
+                                delivered += 1
+                    await db.notify_state.update_one({'_id': pid}, {'$set': new_state}, upsert=True)
+                    created = _aware(patient_doc.get('created_at'))
+                    counts = {**counts, 'enrolled': int(bool(created and at - created <= timedelta(days=7)))}
+                    for uid in bn.unique([patient_doc.get('pi_id'), patient_doc.get('crc_id')]):
+                        bn.add_counts(totals.setdefault(uid, {}), counts)
+                    for uid in bn.recipients(patient_doc, 'crc'):
+                        tomorrow[uid] = tomorrow.get(uid, 0) + counts['tomorrow']
+                except Exception as error:
+                    logging.exception('Brief notifications failed for patient %s', pid)
+                    await db.patients.update_one({'id': pid}, {'$set': {'brief_reminder_sync': {
+                        'status': 'FAILED', 'last_error': str(error)[:500], 'last_attempt_at': now()}}})
+                else:
+                    await db.patients.update_one({'id': pid}, {'$set': {'brief_reminder_sync': {
+                        'status': 'OK', 'last_attempt_at': now()}}})
+    # Digests, in each staff member's own time.
+    for uid, total in totals.items():
+        user = users.get(uid) or {}
+        local = notify_service.local_now(user, at)
+        picks = []
+        if local.hour >= 7:
+            picks.append(bn.daily_summary(uid, total, local.date()))
+        if local.hour >= 16 and uid in tomorrow:
+            picks.append(bn.tomorrow_summary(uid, {'tomorrow': tomorrow[uid]}, local.date()))
+        if local.weekday() == 0 and local.hour >= 8 and user.get('role') == 'pi':
+            picks.append(bn.weekly_summary(uid, total, local.date()))
+        for n in picks:
+            if n and await notify_service.deliver_notice(db, n, uid, at=at):
+                delivered += 1
+    return {'patients': len(patients), 'delivered': delivered}
+
+
+async def invitation_reminder_pass(at: Optional[datetime] = None) -> int:
+    """S9: a patient invitation not accepted after 3 days, and one expiring within a day, to whoever sent it."""
+    at = at or now()
+    sent = 0
+    for inv in await db.invitations.find({'role': 'patient', 'status': 'pending'}, {'_id': 0}).to_list(2000):
+        created, expires = _aware(inv.get('created_at')), _aware(inv.get('expires_at'))
+        if not created or (expires and expires < at) or not inv.get('invited_by'):
+            continue
+        sid = str((inv.get('patient_data') or {}).get('subject_id') or '').strip()
+        who = f'Subject {sid}' if sid else 'An invited patient'
+        name = f" ({inv.get('full_name')})" if inv.get('full_name') else ''
+        expiry = f" Expires {brief_notices.day_label(expires.date())}." if expires else ''
+        picks = []
+        if at - created >= timedelta(days=brief_notices.INVITE_REMIND_DAYS):
+            picks.append(('pending', 'Invitation pending'))
+        if expires and expires - at <= timedelta(days=1):
+            picks.append(('expiring', 'Invitation expiring'))
+        for tag, title in picks:
+            if await notify_service.deliver(
+                    db, inv['invited_by'], code='S9', title=title, body=f"{who}{name} hasn't accepted yet.{expiry}",
+                    push_body=f"{who} hasn't accepted the invitation yet.", key=f"S9:{inv['id']}:{tag}",
+                    push=tag == 'expiring', route='/(app)/clinical/patients', at=at):
+                sent += 1
+    return sent
+
+
+async def notify_enrolled(patient_doc: dict, trial: dict) -> None:
+    """P1 to the patient and S8 to their PI and CRC when an invitation is accepted."""
+    protocol = trial.get('protocol_id') or trial.get('title') or 'the trial'
+    sid = str(patient_doc.get('subject_id') or '').strip()
+    who = f'Subject {sid}' if sid else 'A patient'
+    name = f" ({patient_doc.get('full_name')})" if patient_doc.get('full_name') else ''
+    await notify_service.deliver(
+        db, patient_doc.get('user_id'), code='P1', title='Welcome to the study',
+        body="You're enrolled. Your visit schedule is in the app.", key=f"P1:{patient_doc['id']}",
+        route='/(app)/patient/my-visits', kind='reminder')
+    for uid in brief_notices.unique([patient_doc.get('pi_id'), patient_doc.get('crc_id')]):
+        await notify_service.deliver(
+            db, uid, code='S8', title='Patient enrolled', body=f"{who}{name} accepted and is enrolled in {protocol}.",
+            push_body=f"{who} accepted the invitation and is enrolled.", key=f"S8:{patient_doc['id']}",
+            route='/(app)/clinical/brief-patient' if patient_doc.get('brief') else '/(app)/clinical/patients',
+            params={'id': patient_doc['id']} if patient_doc.get('brief') else {})
+
+
+async def push_chat_message(conv: dict, msg: dict) -> None:
+    """P13 / S16: a phone push to every other member of the conversation (not muted). The chat keeps its own unread
+    badge, so no in-app notification row is shown. The lock screen never shows the message text or a patient's name."""
+    sender = await db.users.find_one({'id': msg['sender_id']}, {'_id': 0, 'full_name': 1, 'role': 1}) or {}
+    muted = set(conv.get('muted_by') or [])
+    members = [u for u in conv.get('participant_ids') or [] if u != msg['sender_id'] and u not in muted]
+    if not members:
+        return
+    roles_of = {u['id']: u.get('role') for u in await db.users.find(
+        {'id': {'$in': members}}, {'_id': 0, 'id': 1, 'role': 1}).to_list(None)}
+    for uid in members:
+        if roles_of.get(uid) == 'patient':
+            title, body, code = 'New message', 'You have a new message from your study team.', 'P13'
+        elif sender.get('role') == 'patient':
+            title, body, code = 'New message', 'You have a new message from a patient.', 'S16'
+        else:
+            title, body, code = 'New message', f"New message from {sender.get('full_name') or 'your team'}.", 'S16'
+        await notify_service.deliver(
+            db, uid, code=code, title=title, body=body, key=f"chat:{msg['id']}", in_app=False, kind='message',
+            respect_quiet=False, route='/(app)/conversation/[id]', params={'id': conv['id']})
+
+
+def _spawn(coro) -> None:
+    """Run a notification in the background: a failure is logged and never fails the request that caused it."""
+    async def run():
+        try:
+            await coro
+        except Exception:
+            logging.exception('Notification failed')
+    asyncio.create_task(run())
+
+
 async def reminder_worker_loop():
     """Long-running startup task: keep in-app reminders current (doc s15),
     and keep every patient's materialized horizon from running dry (AD-10's
@@ -6299,6 +6627,20 @@ async def reminder_worker_loop():
             await sync_all_patient_reminders()
         except Exception:
             logging.exception('Reminder worker pass failed')
+        try:
+            # Replaced the 14-day brief visit reminders (sync_all_brief_reminders) on 2026-12-21: every visit
+            # notice (7 days, day before, same day, moved, cancelled, missed) now comes from this pass.
+            await brief_notification_pass()
+        except Exception:
+            logging.exception('Brief notification pass failed')
+        try:
+            await invitation_reminder_pass()
+        except Exception:
+            logging.exception('Invitation reminder pass failed')
+        try:
+            await notify_service.flush_pending(db)
+        except Exception:
+            logging.exception('Held push pass failed')
         try:
             await extend_stale_horizons()
         except Exception:
@@ -6816,9 +7158,11 @@ async def reminder_sync_status(user=Depends(require_roles('sponsor', 'cro', 'pi'
             trial_or.append({'sponsor_name': org})
         trials = await db.trials.find({'$or': trial_or}, {'_id': 0, 'id': 1}).to_list(2000)
         q = {'trial_id': {'$in': [t['id'] for t in trials]}}
-    q['uctsm_reminder_sync.status'] = 'FAILED'
+    q['$or'] = [{'uctsm_reminder_sync.status': 'FAILED'},
+                {'brief_reminder_sync.status': 'FAILED'}]
     failed = await db.patients.find(q, {
         '_id': 0, 'id': 1, 'full_name': 1, 'trial_id': 1, 'uctsm_reminder_sync': 1,
+        'brief_reminder_sync': 1,
     }).to_list(500)
     worker = await db.worker_status.find_one({'id': 'reminder_worker'}, {'_id': 0})
     return {
@@ -7598,15 +7942,16 @@ async def my_notifications(user=Depends(current_user)):
     # moved or cancelled visit withdraws its old reminder rather than leaving
     # it visible as if still due. Absent for every other notification type,
     # so $ne True includes them unchanged.
+    # 'in_app': False marks push-only rows (chat messages: the chat has its own unread badge).
     items = await db.notifications.find(
-        {'user_id': user['id'], 'withdrawn': {'$ne': True}}, {'_id': 0},
+        {'user_id': user['id'], 'withdrawn': {'$ne': True}, 'in_app': {'$ne': False}}, {'_id': 0},
     ).sort('created_at', -1).to_list(100)
     return items
 
 @api.get('/notifications/unread-count')
 async def unread_notification_count(user=Depends(current_user)):
     count = await db.notifications.count_documents(
-        {'user_id': user['id'], 'read': {'$ne': True}, 'withdrawn': {'$ne': True}})
+        {'user_id': user['id'], 'read': {'$ne': True}, 'withdrawn': {'$ne': True}, 'in_app': {'$ne': False}})
     return {'count': count}
 
 @api.post('/notifications/read-all')
@@ -7757,6 +8102,7 @@ async def _create_chat_message(cid: str, content: str, sender_id: str,
     if client_id:
         msg['_id'] = message_id
         msg['client_id'] = client_id
+    fresh = True
     try:
         await db.messages.insert_one(msg)
     except DuplicateKeyError:
@@ -7766,6 +8112,9 @@ async def _create_chat_message(cid: str, content: str, sender_id: str,
         if not stored or any(msg[key] != stored.get(key) for key in ('content', 'type', 'attachment')):
             raise HTTPException(409, 'This message retry key already belongs to a different message')
         msg = stored
+        fresh = False
+    if fresh:
+        _spawn(push_chat_message(conv, msg))     # P13 / S16: a retry of the same message is not pushed again
     preview = clean_content or {
         'image': '📷 Photo', 'document': f"📄 {(attachment or {}).get('name', 'Document')}",
         'voice': '🎤 Voice message',
@@ -9194,9 +9543,18 @@ VISIT_QUEUE_TERMINAL_STATUSES = [
 
 @api.get('/tasks')
 async def my_tasks(user=Depends(require_roles('pi', 'crc'))):
-    """Action queue for site staff: overdue visit instances, visits due today,
-    trials awaiting schedule review, and an unread-messages rollup. Computed
-    from existing collections on every read — nothing is stored."""
+    """Action queue for site staff: overdue visits, visits due today, questions a
+    protocol-brief schedule waits for, trials awaiting schedule review, and an
+    unread-messages rollup. Computed from existing collections on every read —
+    nothing is stored."""
+    return await _build_tasks(user)
+
+
+async def _build_tasks(user: dict, memo: Optional[dict] = None) -> list:
+    """``GET /tasks``. Legacy patients' visits come from their visit_instances;
+    protocol-brief patients' from their worked-out schedule (``brief_service.attention``,
+    the same reading as the Needs Attention screen), marked ``source: 'brief'``.
+    ``memo`` shares worked-out schedules with the caller (see brief_routes.schedules_for)."""
     q = {'pi_id': user['id']} if user['role'] == 'pi' else {'crc_id': user['id']}
     patients = await db.patients.find(q, {'_id': 0}).to_list(500)
     pmap = {p['id']: p for p in patients}
@@ -9287,6 +9645,8 @@ async def my_tasks(user=Depends(require_roles('pi', 'crc'))):
                     ),
                 })
 
+    tasks.extend(await _brief_tasks(patients, memo))
+
     if user['role'] == 'pi':
         pending_reviews = await db.schedule_reviews.find(
             {'reviewer_id': user['id'], 'status': 'pending'}, {'_id': 0}
@@ -9310,6 +9670,10 @@ async def my_tasks(user=Depends(require_roles('pi', 'crc'))):
             })
 
     trial_ids = sorted({p['trial_id'] for p in patients if p.get('trial_id')})
+    # A protocol-brief trial's schedule is its checked template: there is no
+    # legacy schedule to sign off, so it never gets a review task.
+    brief_trials = await brief_routes.brief_trial_ids(db, trial_ids)
+    trial_ids = [tid for tid in trial_ids if tid not in brief_trials]
     if user['role'] == 'pi' and not pending_reviews and trial_ids:
         # Compatibility for older trials created before per-site submissions
         # existed. Newly shared schedules always use the assigned queue above.
@@ -9351,6 +9715,57 @@ async def my_tasks(user=Depends(require_roles('pi', 'crc'))):
     tasks.sort(key=lambda t: (rank.get(t['priority'], 3), t['due'] or '~'))
     return tasks
 
+async def _brief_tasks(patients: list, memo: Optional[dict] = None) -> list:
+    """Task rows for the protocol-brief patients among ``patients``: overdue
+    visits, visits due today (or whose window is open today) and questions the
+    schedule waits for whose visit has come. Same row shape as the legacy rows,
+    plus ``source: 'brief'`` and ``visit_key`` (``V3#2``); no ``visit_instance_id``,
+    because a brief visit is recorded on the patient's brief record."""
+    import brief_service as _bs
+    brief_patients = [p for p in patients if p.get('brief') is not None]
+    if not brief_patients:
+        return []
+    day = now().date().isoformat()
+    worked = await brief_routes.schedules_for(db, brief_patients, day, memo)
+    out = []
+    for p in brief_patients:
+        doc, result = worked.get(p['id'], (None, {}))
+        if doc is None:
+            continue
+        found = _bs.attention(doc['brief'], result)
+        subject = p.get('subject_id') or f"SUBJ-{(p['id'] or '')[-3:].upper()}"
+        base = {'subtitle': subject, 'patient_id': p['id'], 'trial_id': p.get('trial_id'),
+                'source': 'brief'}
+        for kind in ('overdue', 'today'):
+            for v in found[kind]:
+                key = f"{v['visit']}#{v.get('n') or 1}"
+                closes = str(v.get('latest') or v.get('date') or '')[:10]
+                if kind == 'overdue':
+                    late = max(1, (date.fromisoformat(day) - date.fromisoformat(closes)).days) if closes else 1
+                    task_type, state, label, priority, due = (
+                        'overdue_visit', 'overdue', f'{late} day{"s" if late != 1 else ""} overdue', 'high', closes)
+                elif v.get('latest') and str(v['latest'])[:10] == day:
+                    late, (task_type, state, label, priority, due) = 0, (
+                        'window_closes_today', 'window_closes_today', 'Window closes today', 'high', closes)
+                else:
+                    late = 0
+                    due = str(v.get('date') or day)[:10]
+                    task_type, state, priority = 'visit_today', 'scheduled_today', 'medium'
+                    label = 'Today' if due == day else 'Window open'
+                title = {'overdue_visit': 'Overdue', 'window_closes_today': 'Window closes today'}.get(task_type, 'Today')
+                out.append({**base, 'id': f"{task_type}:brief:{p['id']}:{key}", 'type': task_type,
+                            'title': f"{title}: {v.get('name') or v['visit']}", 'due': due, 'due_label': label,
+                            'deadline_state': state, 'days_overdue': late, 'visit_name': v.get('name') or v['visit'],
+                            'visit_key': key, 'priority': priority})
+        for d in found['decisions']:
+            out.append({**base, 'id': f"brief_decision:{p['id']}:{d['input']}", 'type': 'brief_decision',
+                        'title': f"Answer: {d['name']}",
+                        'due': d.get('due'), 'due_label': (f"At {d['askedAt']}" if d.get('askedAt') else 'Waiting'),
+                        'deadline_state': 'waiting', 'days_overdue': 0, 'input': d['input'],
+                        'visit_name': d.get('askedAt') or '', 'priority': 'medium'})
+    return out
+
+
 # ── Team calendar (site-wide visit schedule for pi/crc) ─────────────────────
 TEAM_CALENDAR_MAX_DAYS = 100
 
@@ -9358,6 +9773,11 @@ TEAM_CALENDAR_MAX_DAYS = 100
 async def team_calendar(from_: Optional[str] = Query(None, alias='from'),
                         to: Optional[str] = Query(None, alias='to'),
                         user=Depends(require_roles('pi', 'crc'))):
+    return await _team_calendar_rows(from_, to, user)
+
+
+async def _team_calendar_rows(from_: Optional[str], to: Optional[str], user: dict,
+                              memo: Optional[dict] = None) -> list:
     """Read-only site schedule: visit instances for the caller's OWN patients
     (pi_id / crc_id scoping — same rule as GET /patients) within a bounded
     date range, joined with privacy-safe patient identifiers (initials +
@@ -9401,27 +9821,28 @@ async def team_calendar(from_: Optional[str] = Query(None, alias='from'),
     brief_status = {'planned': 'upcoming', 'done': 'completed', 'missed': 'missed'}
     as_of = now().date().isoformat()
     first_day, last_day = f.isoformat(), t.isoformat()
-    # Each calculation starts an isolated process. Bound the number started per request.
-    for offset in range(0, len(brief_patients), 4):
-        batch = brief_patients[offset:offset + 4]
-        schedules = await asyncio.gather(*(brief_routes.schedule_for(db, p, as_of) for p in batch))
-        for patient, (_, schedule) in zip(batch, schedules):
-            for visit in schedule.get('visits', []):
-                day = visit.get('date') or ''
-                status = brief_status.get(visit['status'])
-                if not status or not first_day <= day <= last_day:
-                    continue
-                insts.append({
-                    'id': f"brief:{patient['id']}:{visit['visit']}:{visit['n']}",
-                    'patient_id': patient['id'],
-                    'name': visit['name'],
-                    'scheduled_date': day,
-                    'window_start': visit.get('earliest'),
-                    'window_end': visit.get('latest'),
-                    'status': status,
-                    'activities': visit.get('activities', []),
-                    'source': 'brief',
-                })
+    # Each calculation starts an isolated process; schedules_for bounds how many run at once.
+    worked = await brief_routes.schedules_for(db, brief_patients, as_of, memo)
+    for patient in brief_patients:
+        if patient['id'] not in worked:
+            continue
+        _, schedule = worked[patient['id']]
+        for visit in schedule.get('visits', []):
+            day = visit.get('date') or ''
+            status = brief_status.get(visit['status'])
+            if not status or not first_day <= day <= last_day:
+                continue
+            insts.append({
+                'id': f"brief:{patient['id']}:{visit['visit']}:{visit['n']}",
+                'patient_id': patient['id'],
+                'name': visit['name'],
+                'scheduled_date': day,
+                'window_start': visit.get('earliest'),
+                'window_end': visit.get('latest'),
+                'status': status,
+                'activities': visit.get('activities', []),
+                'source': 'brief',
+            })
 
     # Joins: one query per collection, not per row.
     staff_ids = sorted({staff_id for patient in patients
@@ -9474,14 +9895,12 @@ async def _clinical_dashboard_payload(user: dict) -> dict:
         {key: user['id']}, {'_id': 0}).to_list(500)
     patient_ids = [patient['id'] for patient in patients]
     trials = await list_trials(user)
-    tasks = await my_tasks(user)
+    memo: dict = {}   # each brief patient's schedule is worked out once for both lists
+    tasks = await _build_tasks(user, memo)
 
     today = now().date()
-    upcoming = await team_calendar(
-        from_=today.isoformat(),
-        to=(today + timedelta(days=6)).isoformat(),
-        user=user,
-    )
+    upcoming = await _team_calendar_rows(
+        today.isoformat(), (today + timedelta(days=6)).isoformat(), user, memo)
     today_visits = [
         visit for visit in upcoming
         if (visit.get('scheduled_date') or '')[:10] == today.isoformat()
@@ -9490,12 +9909,16 @@ async def _clinical_dashboard_payload(user: dict) -> dict:
     start_today = datetime(
         today.year, today.month, today.day, tzinfo=timezone.utc)
     overdue_count = 0
-    if patient_ids:
+    legacy_ids = [patient['id'] for patient in patients if patient.get('brief') is None]
+    if legacy_ids:
         overdue_count = await db.visit_instances.count_documents({
-            'patient_id': {'$in': patient_ids},
+            'patient_id': {'$in': legacy_ids},
             'window_end': {'$lt': start_today},
             'status': {'$nin': VISIT_QUEUE_TERMINAL_STATUSES},
         })
+    # Protocol-brief patients: their overdue visits are already in the task list.
+    overdue_count += sum(1 for task in tasks
+                         if task.get('source') == 'brief' and task.get('type') == 'overdue_visit')
     completed_today = sum(
         1 for visit in today_visits if visit.get('status') == 'completed')
     pending_today = sum(
@@ -10628,12 +11051,29 @@ async def patch_prefs(body: dict, user=Depends(current_user)):
     await db.preferences.update_one({'user_id': user['id']}, {'$set': upd, '$setOnInsert': {'user_id': user['id']}}, upsert=True)
     return {'ok': True, **upd}
 
-# ── Push notification token registration (Emergent push - real values at deploy time) ─
+# ── Push notification token registration (Expo push, 2026-12-21: push_service / notify_service) ─
 @api.post('/push/register')
 async def register_push(body: dict, user=Depends(current_user)):
-    token = body.get('token')
+    """The phone's Expo push token, platform and time zone. A token belongs to one account at a time: signing in
+    as someone else on the same phone moves it, so pushes never reach the previous person."""
+    import push_service
+    token = str(body.get('token') or '').strip()
     if not token: raise HTTPException(400, 'Token required')
-    await db.push_tokens.update_one({'user_id': user['id'], 'token': token}, {'$set': {'platform': body.get('platform', 'unknown'), 'updated_at': now()}, '$setOnInsert': {'created_at': now()}}, upsert=True)
+    if not push_service.valid_token(token): raise HTTPException(422, 'Not an Expo push token')
+    await db.push_tokens.delete_many({'token': token, 'user_id': {'$ne': user['id']}})
+    await db.push_tokens.update_one({'user_id': user['id'], 'token': token}, {'$set': {'platform': str(body.get('platform') or 'unknown')[:20], 'updated_at': now()}, '$setOnInsert': {'created_at': now()}}, upsert=True)
+    tz = str(body.get('timezone') or '').strip()
+    if tz and notify_service.zone(tz).key == tz:
+        await db.users.update_one({'id': user['id']}, {'$set': {'timezone': tz}})
+    return {'ok': True}
+
+
+@api.post('/push/unregister')
+async def unregister_push(body: dict, user=Depends(current_user)):
+    """Sign-out: this phone stops receiving this account's pushes."""
+    token = str(body.get('token') or '').strip()
+    if token:
+        await db.push_tokens.delete_many({'user_id': user['id'], 'token': token})
     return {'ok': True}
 
 def _deidentify_audit_row(row: dict, patient: Optional[dict]) -> dict:
@@ -10936,6 +11376,29 @@ async def _role_report_rows(user, rtype: str, trial_ids: Optional[List[str]] = N
                     counts['overdue'] += 1
                 else:
                     counts['upcoming'] += 1
+        # Protocol-brief patients: their worked-out schedules (a visit counts in
+        # the date range by its date; undated visits only when no range is set).
+        # Every brief patient of these trials (the enrolment-date filter above is
+        # for patient lists; visits are filtered by their own dates).
+        brief_patients = await db.patients.find(
+            {'trial_id': {'$in': trial_ids}, 'brief': {'$ne': None}}, {'_id': 0},
+        ).to_list(10000) if trial_ids else []
+        if brief_patients:
+            import brief_service
+            worked = await brief_routes.schedules_for(db, brief_patients, today)
+            for p in brief_patients:
+                if p['id'] not in worked:
+                    continue
+                result = worked[p['id']][1]
+                if date_from or date_to:
+                    result = {**result, 'visits': [
+                        v for v in result.get('visits') or [] if v.get('date')
+                        and _report_date_in_range(v['date'], date_from, date_to)]}
+                counted = brief_service.visit_counts(result)
+                counts = per.setdefault(p['trial_id'], {'total': 0, 'completed': 0,
+                                                        'upcoming': 0, 'overdue': 0, 'missed': 0})
+                for field in counts:
+                    counts[field] += counted[field]
         rows = []
         for t in trials:
             counts = per.get(t['id'], {'total': 0, 'completed': 0,
@@ -11592,6 +12055,8 @@ import admin_routes                              # noqa: E402
 import org_routes                                # noqa: E402
 import remote_audit_routes                       # noqa: E402
 import brief_routes                              # noqa: E402  protocol brief + checked template (default engine)
+import notify_service                            # noqa: E402  in-app rows + phone pushes (2026-12-21)
+import brief_notices                             # noqa: E402  what to tell patients/PI/CRC about brief patients
 app.include_router(admin_routes.router)
 app.include_router(org_routes.router)
 app.include_router(org_routes.trial_access_router)
@@ -11607,8 +12072,69 @@ async def _trial_for(user: dict, trial_id: str) -> dict:
     return trial
 
 
+async def _brief_notify(event: str, **kw) -> None:
+    """Notices from the protocol-brief routes: S13/S14 when an analysis finishes, S15 when a trial's brief gets a new
+    version, S10/S11 when staff save a patient's record (brief_notices.record_saved_notices)."""
+    if event == 'job_finished':
+        job = kw['job']
+        uid, status, sha = job.get('user_id'), job.get('status'), job.get('sha')
+        title = (((job.get('result') or {}).get('protocol') or {}).get('title')) or job.get('file_name') or 'Your protocol'
+        route, params = '/(app)/sponsor/add-trial', {'draft': sha}
+        if status == 'questions':
+            n = len(job.get('questions') or [])
+            await notify_service.deliver(
+                db, uid, code='S13', title='Questions waiting',
+                body=f"{title}: {n} question{'s' if n != 1 else ''} to answer before the schedule is written.",
+                push_body='Your protocol analysis has questions waiting.', key=f"S13:{job['id']}:questions:{n}:{int(time.time() // 60)}",
+                route=route, params=params)
+        elif status == 'done':
+            await notify_service.deliver(
+                db, uid, code='S13', title='Protocol ready', body=f"{title}: the schedule is ready to review.",
+                push_body='Your protocol analysis is ready to review.', key=f"S13:{job['id']}:done:{int(time.time() // 60)}",
+                route=route, params=params)
+            check = (((job.get('result') or {}).get('template') or {}).get('check')) or {}
+            if check.get('passed') is False:
+                report = check.get('report') or []
+                n = sum(1 for line in report if str(line).upper().startswith('FAIL')) or len(report) or 1
+                await notify_service.deliver(
+                    db, uid, code='S14', title='Schedule needs review',
+                    body=f"{title}: the schedule check found {n} problem{'s' if n != 1 else ''}.", push=False,
+                    key=f"S14:{job['id']}:{int(time.time() // 60)}", route=route, params=params)
+        elif status == 'failed':
+            message = ((job.get('error') or {}).get('message')) or 'The analysis stopped.'
+            await notify_service.deliver(
+                db, uid, code='S13', title='Protocol reading stopped', body=f"{title}: {message}",
+                push_body='Your protocol analysis stopped. Open the app for details.',
+                key=f"S13:{job['id']}:failed:{int(time.time() // 60)}", route=route, params=params)
+    elif event == 'brief_saved':
+        trial = await db.trials.find_one({'id': kw['trial_id']}, {'_id': 0, 'protocol_id': 1, 'title': 1}) or {}
+        protocol = trial.get('protocol_id') or trial.get('title') or 'A trial'
+        older: Dict[str, int] = {}
+        for p in await db.patients.find({'trial_id': kw['trial_id'], 'brief': {'$exists': True}},
+                                        {'_id': 0, 'pi_id': 1, 'brief_version': 1}).to_list(5000):
+            if p.get('pi_id') and int(p.get('brief_version') or 0) < kw['version']:
+                older[p['pi_id']] = older.get(p['pi_id'], 0) + 1
+        for pi_id, n in older.items():
+            await notify_service.deliver(
+                db, pi_id, code='S15', title='New schedule version',
+                body=f"{protocol} schedule version {kw['version']} was saved. {n} of your patient{'s' if n != 1 else ''} "
+                     f"stay{'s' if n == 1 else ''} on an earlier version.",
+                push=False, key=f"S15:{kw['trial_id']}:{kw['version']}:{pi_id}", route='/(app)/clinical/my-trials')
+    elif event == 'record_saved':
+        patient, actor = kw['patient'], kw['user']
+        today = date.fromisoformat(str(kw['today'])[:10])
+        for n in brief_notices.record_saved_notices(kw['brief'], patient, kw['old'], kw['new'], kw['before'],
+                                                    kw['after'], today=today, actor=actor):
+            for uid in brief_notices.recipients(patient, n['to']):
+                if uid == actor.get('id'):
+                    continue                                    # the person who saved it already knows
+                await notify_service.deliver_notice(db, n, uid, respect_quiet=False,
+                                                    extra={'patient_id': patient['id'], 'trial_id': patient.get('trial_id')})
+
+
 app.include_router(brief_routes.create_router(require_roles, current_user, db=db, trial_for=_trial_for,
-                                              require_patient=_require_patient, audit=write_audit))
+                                              require_patient=_require_patient, audit=write_audit,
+                                              notify=_brief_notify))
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 from app.observability.install import install as install_observability  # noqa: E402
 
@@ -11677,6 +12203,10 @@ async def _ensure_indexes():
         )
     except Exception as e:
         logging.warning('Index setup deferred (DB unreachable or existing duplicates?): %s', e)
+    try:
+        await notify_service.ensure_indexes(db)
+    except Exception as e:
+        logging.warning('Notification index setup deferred: %s', e)
 
 async def _ensure_admin_seed():
     """Guarantee the platform-admin account exists (admins cannot self-register,

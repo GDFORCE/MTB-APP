@@ -29,7 +29,7 @@ from app.services.remote_audit.attestation import (  # noqa: E402
 )
 
 NONCE = "a3f1c8e29b7d4506a3f1c8e29b7d4506"
-PACKAGE = "com.gdforce.mytrialboard"
+PACKAGE = "com.ayutra.mytrialboard"
 NOW = datetime(2026, 9, 17, 12, 0, 0, tzinfo=timezone.utc)
 
 

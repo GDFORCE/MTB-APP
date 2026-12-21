@@ -1,5 +1,9 @@
 # Saved Claude Code prompts
 
+## Standalone Android APK and Render test release (19 December 2026)
+
+- **Current app release task** [Android APK continuation prompt](android-render-apk-continuation-prompt-2026-12-19.md). Covers verified hosting, authentication, the EAS build and the phone test checklist.
+
 ## Protocol checker for the brief pipeline's single test — 16 December 2026
 
 - **Current:** [brief-protocol-checker-prompt-2026-12-16.md](brief-protocol-checker-prompt-2026-12-16.md): a cheap-model checker reads only the protocol pages and the written tests (verdict per test, missed cases), one quote function everywhere, anchor from the anchor visit's `anchor` field, brief-id set-asides always in brief_gaps, the extra-round flag persisted. Hand-checked on NCT05686928 and NCT02728752; no paid calls.

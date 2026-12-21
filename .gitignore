@@ -118,3 +118,7 @@ frontend/modules/**/android/.gradle/
 /hs_err_pid*.log
 /replay_pid*.log
 /test_file.py
+
+# Firebase service-account keys (FCM V1) are secrets: upload them to Expo only, never commit (2026-12-21)
+*firebase-adminsdk*.json
+fcm-service-account*.json

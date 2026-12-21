@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -229,6 +230,35 @@ async def schedule_for(db: Any, patient: dict, as_of: str) -> tuple[Optional[dic
     return doc, await run_in_threadpool(bs.dates, doc, record, as_of, work_root())
 
 
+#: Each schedule calculation starts an isolated process: at most this many run at once per request.
+SCHEDULE_BATCH = 4
+
+
+async def schedules_for(db: Any, patients: List[dict], as_of: str,
+                        memo: Optional[Dict[str, tuple]] = None) -> Dict[str, tuple]:
+    """``{patient id: (brief doc, result)}`` for the brief patients among ``patients`` (others are skipped), worked
+    out ``SCHEDULE_BATCH`` at a time. ``memo`` (keyed ``<patient id>|<as_of>``) lets one request that needs the same
+    schedules twice (a dashboard reading its task list and its calendar) work each out once."""
+    memo = {} if memo is None else memo
+    todo = [p for p in patients if p.get("brief") is not None and f"{p['id']}|{as_of}" not in memo]
+    for offset in range(0, len(todo), SCHEDULE_BATCH):
+        batch = todo[offset:offset + SCHEDULE_BATCH]
+        done = await asyncio.gather(*(schedule_for(db, p, as_of) for p in batch))
+        for p, pair in zip(batch, done):
+            memo[f"{p['id']}|{as_of}"] = pair
+    return {p["id"]: memo[f"{p['id']}|{as_of}"] for p in patients
+            if p.get("brief") is not None and f"{p['id']}|{as_of}" in memo}
+
+
+async def brief_trial_ids(db: Any, trial_ids: List[str]) -> set:
+    """The trials among ``trial_ids`` that have a saved protocol brief (their schedule is the brief's, so the legacy
+    schedule review and versions do not apply to them)."""
+    if not trial_ids:
+        return set()
+    return {d["trial_id"] async for d in db.trial_briefs.find({"trial_id": {"$in": list(trial_ids)}},
+                                                               {"_id": 0, "trial_id": 1})}
+
+
 async def summarize_patients(db: Any, patients: List[dict], as_of: Optional[str] = None) -> None:
     """Fill ``status``, ``next_visit`` and ``brief_schedule`` (the list screens' marker) on brief patients, in place."""
     day = as_of or date.today().isoformat()
@@ -274,9 +304,12 @@ class SummaryIn(BaseModel):
 def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *, db: Any,
                   trial_for: Callable[[dict, str], Any], require_patient: Callable[[dict, str], Any],
                   audit: Callable[..., Any], engine: Optional[Callable[[str, Path, Optional[dict]], dict]] = None,
-                  background: bool = True, preflight_check: Optional[Callable[[], List[Dict[str, Any]]]] = None) -> APIRouter:
+                  background: bool = True, preflight_check: Optional[Callable[[], List[Dict[str, Any]]]] = None,
+                  notify: Optional[Callable[..., Any]] = None) -> APIRouter:
     """``engine(cmd, run_dir, stdin)`` runs one pipeline command (tests pass a scripted one); ``background=False`` runs
-    jobs inside the request."""
+    jobs inside the request. ``notify(event, **details)`` (async, optional) is told when an analysis finishes
+    ("job_finished"), a trial's brief is saved ("brief_saved") and a patient's record is saved ("record_saved"); a
+    failure there never fails the request."""
     router = APIRouter(prefix="/api")
     jobs: Dict[str, Dict[str, Any]] = {}
     running: Dict[str, str] = {}
@@ -286,6 +319,14 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         def engine(cmd: str, run: Path, stdin: Optional[dict] = None) -> dict:
             timeout = {"extract": EXTRACT_TIMEOUT_S, "template": TEMPLATE_TIMEOUT_S}.get(cmd, 120)
             return bs.cli(cmd, run, stdin, timeout)
+
+    async def tell(event: str, **details: Any) -> None:
+        if notify is None:
+            return
+        try:
+            await notify(event, **details)
+        except Exception:  # noqa: BLE001 - a notification never fails the request that caused it
+            logging.getLogger(__name__).exception("Notification for %s failed", event)
 
     # ------------------------------------------------------------------------------------------------
     # Jobs
@@ -353,6 +394,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                 await keep_draft(job)
             except Exception:  # noqa: BLE001 - a draft is a convenience; never fail the analysis over it
                 pass
+            await tell("job_finished", job=job)
 
     # ------------------------------------------------------------------------------------------------
     # Drafts: a protocol read for Add Trial but not saved as a trial yet, kept per user (`trial_drafts`,
@@ -589,6 +631,8 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         await db.trial_briefs.replace_one({"trial_id": trial_id}, doc, upsert=True)
         await db.trial_drafts.delete_one({"_id": draft_id(user["id"], body.fileSha256)})   # saved: no longer a draft
         await audit(user, "trial.brief_save", f"Saved protocol brief version {version} ({doc['status']}) for trial {trial_id}")
+        if previous:
+            await tell("brief_saved", trial_id=trial_id, version=version, user=user)
         return saved_view(doc)
 
     @router.get("/trials/{trial_id}/brief", dependencies=[Depends(roles(*READ_ROLES))])
@@ -688,6 +732,8 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         except bs.RecordError as error:
             raise HTTPException(422, str(error)) from error
         old = (patient.get("brief") or {}).get("record") or {"inputs": {}, "visits": {}}
+        today = _as_of(None)
+        before = (await schedule_for(db, patient, today))[1] if notify is not None else None
         await db.patient_brief_revisions.update_one(
             {"_id": f"{patient_id}:{revision}"},
             {"$setOnInsert": {"patient_id": patient_id, "revision": revision, "record": old, "replaced_at": _stamp(),
@@ -699,6 +745,10 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         await audit(user, "patient.brief_record", f"Saved the protocol-brief record of patient {patient_id} "
                                                   f"(revision {revision + 1})", target_id=patient_id, trial_id=patient["trial_id"])
         patient = {**patient, "brief": {"record": record}, "brief_revision": revision + 1}
+        if notify is not None:
+            after = (await schedule_for(db, patient, today))[1]
+            await tell("record_saved", patient=patient, user=user, brief=doc["brief"], old=old, new=record,
+                       before=before or {}, after=after, today=today)
         doc, result = await schedule_for(db, patient, _as_of(asOf))
         latest = await db.trial_briefs.find_one({"trial_id": patient["trial_id"]}, {"_id": 0, "version": 1, "status": 1})
         return staff_payload(patient, doc, result, latest, user)
@@ -716,5 +766,34 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                 _, result = await schedule_for(db, patient, day)
                 out[pid] = bs.summary(result)
         return out
+
+    @router.get("/brief/attention", dependencies=[Depends(roles("pi", "crc", "smo", "site"))])
+    async def attention(asOf: Optional[str] = None, user=Depends(current_user)):
+        """The "Needs attention" list: the caller's own brief patients (a PI's by ``pi_id``, a CRC's by ``crc_id``,
+        as ``GET /patients``) with overdue visits, visits due today and questions waiting for an answer."""
+        day = _as_of(asOf)
+        if user["role"] not in ("pi", "crc"):
+            # SMO and Site share the PI dashboard but see no named patients: nothing to list for them.
+            return {"asOf": day, "patients": [], "counts": {"overdue": 0, "today": 0, "decisions": 0}, "checked": 0}
+        owner = "pi_id" if user["role"] == "pi" else "crc_id"
+        patients = await db.patients.find({owner: user["id"], "brief": {"$exists": True}}, {"_id": 0}).to_list(500)
+        titles: Dict[str, str] = {}
+        for trial_id in dict.fromkeys(p["trial_id"] for p in patients if p.get("trial_id")):
+            t = await db.trials.find_one({"id": trial_id}, {"_id": 0, "title": 1, "name": 1, "protocol_id": 1}) or {}
+            titles[trial_id] = t.get("title") or t.get("name") or t.get("protocol_id") or ""
+        rows = []
+        worked = await schedules_for(db, patients, day)
+        for p in patients:
+            doc, result = worked.get(p["id"], (None, {}))
+            if doc is None:
+                continue
+            found = bs.attention(doc["brief"], result)
+            if not any(found.values()):
+                continue
+            rows.append({"patientId": p["id"], "patient": p.get("full_name") or p.get("name") or p.get("subject_id")
+                         or "Patient", "subjectId": p.get("subject_id"), "trialId": p.get("trial_id"),
+                         "trial": titles.get(p.get("trial_id") or "", ""), **found})
+        counts = {k: sum(len(r[k]) for r in rows) for k in ("overdue", "today", "decisions")}
+        return {"asOf": day, "patients": rows, "counts": counts, "checked": len(patients)}
 
     return router

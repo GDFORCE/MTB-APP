@@ -80,7 +80,7 @@ self-attestation this replaces.
 
 ```bash
 GOOGLE_PLAY_INTEGRITY_CREDENTIALS_PATH=/secure/path/play-integrity-sa.json
-GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME=com.gdforce.mytrialboard
+GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME=com.ayutra.mytrialboard
 # Optional. How stale a verdict may be, in seconds. Default 600.
 REMOTE_AUDIT_ATTESTATION_MAX_AGE_SECONDS=600
 ```

@@ -157,11 +157,20 @@ def make(monkeypatch, tmp_path, engine):
     async def audit(user, action, text, **kw):
         audits.append(action)
 
+    events = []
+
+    async def notify(event, **details):
+        import copy
+        events.append((event, copy.deepcopy(details)))      # the job dict changes later
+
     app = FastAPI()
     app.include_router(routes.create_router(roles, current_user, db=db, trial_for=trial_for, require_patient=require_patient,
                                             audit=audit, engine=engine, background=False,
-                                            preflight_check=lambda: [{"id": "ai_key", "ok": True, "blocking": True, "detail": "set"}]))
-    return TestClient(app), db, audits
+                                            preflight_check=lambda: [{"id": "ai_key", "ok": True, "blocking": True, "detail": "set"}],
+                                            notify=notify))
+    client = TestClient(app)
+    client.events = events
+    return client, db, audits
 
 
 def upload(client):
@@ -241,6 +250,12 @@ def test_add_trial_questions_template_save_enrol_dates(monkeypatch, tmp_path):
     asyncio.run(routes.summarize_patients(db, patients, "2027-01-05"))
     assert all(p["brief_schedule"] for p in patients)
     assert {"trial.brief_analyze", "trial.brief_answers", "trial.brief_save", "patient.brief_record"} <= set(audits)
+    # notifications (2026-12-21): analysis finished (questions, then done) and a record saved with its schedules
+    finished = [d["job"]["status"] for e, d in client.events if e == "job_finished"]
+    assert finished[:2] == ["questions", "done"]
+    saved = next(d for e, d in client.events if e == "record_saved")
+    assert saved["new"]["inputs"]["E1"] and not saved["old"]["inputs"].get("E1")
+    assert saved["before"]["visits"] and saved["after"]["ended"]["date"] == "2027-01-08"
 
 
 def test_legacy_template_verdict_does_not_gate_use(monkeypatch, tmp_path):

@@ -169,6 +169,32 @@ _OWNER_SIDE_ROLES = {"reviewer", "approver"}
 _SITE_SIDE_ROLES = {"capturer", "site_admin", "observer"}
 
 
+# ── Notifications (S19, 2026-12-21) ─────────────────────────────────────────
+# Remote-audit items for a person: in-app row + phone push through notify_service. The push never names the trial;
+# a failure is logged and never fails the request.
+
+async def _tell(user_ids, *, code: str, title: str, body: str, push_body: str, key: str, route: str,
+                params: Optional[dict] = None, skip: Optional[str] = None) -> None:
+    import logging
+    import notify_service
+    for uid in dict.fromkeys(u for u in user_ids if u and u != skip):
+        try:
+            await notify_service.deliver(db, uid, code=code, title=title, body=body, push_body=push_body,
+                                         key=f"{key}:{uid}", route=route, params=params or {}, kind="audit")
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("Remote audit notification failed")
+
+
+async def _site_people(audit_id: str) -> List[str]:
+    rows = await db[participants_service.PARTICIPANTS_COLLECTION].find(
+        {"audit_id": audit_id, "role_in_audit": {"$in": sorted(_SITE_SIDE_ROLES)}}, {"_id": 0, "user_id": 1}).to_list(200)
+    return [r["user_id"] for r in rows]
+
+
+def _due(value) -> str:
+    return f" Due {str(value)[:10]}." if value else ""
+
+
 @router.post("/audits/{audit_id}/participants")
 async def add_participant_endpoint(audit_id: str, body: AddParticipantIn, user=Depends(current_user)):
     audit = await _resolve_audit_or_404(audit_id)
@@ -188,6 +214,10 @@ async def add_participant_endpoint(audit_id: str, body: AddParticipantIn, user=D
     await write_audit(user, "remote_audit.participant.assigned",
                       f"Assigned {body.user_id} as {body.role_in_audit} on audit {audit_id}",
                       target_id=audit_id, org_id=org_id)
+    await _tell([body.user_id], code="S19", title="Added to an audit",
+                body=f"You were added to a remote audit as {body.role_in_audit.replace('_', ' ')}.",
+                push_body="You were added to a remote audit.", key=f"S19:participant:{audit_id}:{body.role_in_audit}",
+                route="/(app)/remote-audit/[auditId]", params={"auditId": audit_id}, skip=user["id"])
     return grant
 
 
@@ -1036,6 +1066,11 @@ async def decide_document_endpoint(
     await write_audit(user, f"remote_audit.document.{body.decision.lower()}",
                       f"{body.decision} document {document_id}", target_id=document_id,
                       org_id=audit["audit_owner_org_id"])
+    await _tell([doc.get("uploaded_by")], code="S19", title=f"Document {body.decision.lower()}",
+                body=f"{doc.get('file_name') or 'Your document'} was {body.decision.lower()}."
+                     + (f" Reason: {body.reason_code}." if body.decision == "REJECTED" and body.reason_code else ""),
+                push_body=f"An audit document was {body.decision.lower()}.", key=f"S19:document:{document_id}:{body.decision}",
+                route="/(app)/remote-audit/[auditId]", params={"auditId": audit["id"]}, skip=user["id"])
     response = serialize(updated)
     await _complete_idempotent(scope, idempotency_key, 200, response)
     return response
@@ -1127,6 +1162,10 @@ async def create_query_endpoint(
         raise _query_error(exc) from exc
     await write_audit(user, "remote_audit.query.raised", f"Raised query {query['id']}",
                       target_id=query["id"], org_id=audit["audit_owner_org_id"])
+    await _tell(await _site_people(audit_id), code="S19", title="Audit query for your site",
+                body=f"{query['title']} ({query['criticality']}).{_due(query.get('due_date'))}",
+                push_body="A new audit query for your site.", key=f"S19:query:{query['id']}",
+                route="/(app)/remote-audit/queries/[id]", params={"id": query["id"]}, skip=user["id"])
     response = serialize(query)
     await _complete_idempotent(scope, idempotency_key, 201, response)
     return response
@@ -1179,6 +1218,10 @@ async def respond_to_query_endpoint(
         raise _query_error(exc) from exc
     await write_audit(user, "remote_audit.query.responded", f"Responded to query {query_id}",
                       target_id=query_id, org_id=audit["site_org_id"])
+    await _tell([query.get("raised_by")], code="S19", title="Query answered",
+                body=f"The site answered: {query.get('title') or 'your query'}.", push_body="An audit query was answered.",
+                key=f"S19:answered:{query_id}:{response.get('id') if isinstance(response, dict) else ''}",
+                route="/(app)/remote-audit/queries/[id]", params={"id": query_id}, skip=user["id"])
     payload = serialize(response)
     await _complete_idempotent(scope, idempotency_key, 201, payload)
     return payload
@@ -1230,6 +1273,11 @@ async def decide_query_endpoint(
     await write_audit(user, f"remote_audit.query.{body.action.lower()}",
                       f"{body.action} on query {query_id}", target_id=query_id,
                       org_id=audit["audit_owner_org_id"])
+    _word = {"CLOSE": "closed", "REJECT": "returned for another answer", "REOPEN": "reopened"}.get(body.action, body.action.lower())
+    await _tell(await _site_people(query["audit_id"]), code="S19", title=f"Audit query {_word}",
+                body=f"{query.get('title') or 'A query'} was {_word}.", push_body=f"An audit query was {_word}.",
+                key=f"S19:decision:{query_id}:{body.action}:{query.get('version')}",
+                route="/(app)/remote-audit/queries/[id]", params={"id": query_id}, skip=user["id"])
     payload = serialize(result)
     await _complete_idempotent(scope, idempotency_key, 200, payload)
     return payload
@@ -1270,6 +1318,10 @@ async def create_capa_endpoint(
         raise _query_error(exc) from exc
     await write_audit(user, "remote_audit.capa.created", f"Created CAPA {capa['id']}",
                       target_id=capa["id"], org_id=audit["audit_owner_org_id"])
+    await _tell([capa["owner_user_id"]], code="S19", title="CAPA assigned to you",
+                body=f"{capa['title']} ({capa['criticality']}).{_due(capa.get('due_date'))}",
+                push_body="A corrective action (CAPA) was assigned to you.", key=f"S19:capa:{capa['id']}",
+                route="/(app)/remote-audit/capas/[id]", params={"id": capa["id"]}, skip=user["id"])
     response = serialize({**capa, "is_overdue": queries_service.is_overdue(capa)})
     await _complete_idempotent(scope, idempotency_key, 201, response)
     return response
@@ -1471,6 +1523,10 @@ async def schedule_virtual_session_endpoint(
     await write_audit(user, "remote_audit.virtual_session.scheduled",
                       f"Scheduled virtual session {session['id']} ({session['privacy_mode']})",
                       target_id=session["id"], org_id=audit["audit_owner_org_id"])
+    await _tell(await _site_people(audit_id), code="S19", title="Virtual audit session scheduled",
+                body=f"A virtual audit session is scheduled for {str(session.get('scheduled_start_utc'))[:16].replace('T', ' ')} UTC.",
+                push_body="A virtual audit session was scheduled.", key=f"S19:session:{session['id']}",
+                route="/(app)/remote-audit/virtual-sessions/[id]", params={"id": session["id"]}, skip=user["id"])
     response = serialize({**session, "livekit_configured": virtual_visits.livekit_configured()})
     await _complete_idempotent(scope, idempotency_key, 201, response)
     return response

@@ -1107,6 +1107,19 @@ async def _trial_aggregates(trial: dict) -> dict:
         {'trial_id': tid, 'status': 'upcoming'})
     missed = await db.visit_instances.count_documents(
         {'trial_id': tid, 'status': 'missed'})
+    # Protocol-brief patients have no visit rows: add their worked-out schedules.
+    brief_patients = await db.patients.find(
+        {'trial_id': tid, 'brief': {'$ne': None}}, {'_id': 0}).to_list(5000)
+    if brief_patients:
+        import brief_routes
+        import brief_service
+        worked = await brief_routes.schedules_for(
+            db, brief_patients, datetime.now(timezone.utc).date().isoformat())
+        for _, result in worked.values():
+            counted = brief_service.visit_counts(result)
+            completed += counted['completed']
+            upcoming += counted['upcoming']
+            missed += counted['missed']
     creator = await db.users.find_one(
         {'id': trial.get('created_by')},
         {'_id': 0, 'full_name': 1, 'role': 1, 'organization': 1})
