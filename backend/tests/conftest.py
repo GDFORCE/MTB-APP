@@ -18,6 +18,13 @@ still reports exactly what it finds.
 
 from __future__ import annotations
 
+import os as _os
+
+# Tests never send real pushes or emails (backend/.env may hold live Brevo keys); a test that checks sending
+# turns it back on with monkeypatch.
+_os.environ.setdefault("PUSH_SEND", "0")
+_os.environ.setdefault("NOTIFY_EMAIL", "0")
+
 import asyncio
 import os
 

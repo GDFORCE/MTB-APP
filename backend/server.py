@@ -6503,8 +6503,12 @@ async def brief_notification_pass(at: Optional[datetime] = None) -> dict:
                     if doc is None:
                         continue
                     state = await db.notify_state.find_one({'_id': pid}, {'_id': 0})
+                    prefs = (await db.preferences.find_one({'user_id': patient_doc.get('user_id')},
+                                                           {'_id': 0, 'visit_remind_days': 1})
+                             if patient_doc.get('user_id') else None) or {}
                     notices, new_state, counts = bn.plan_patient(
-                        doc['brief'], result, patient_doc, today=today, patient_hour=hour, state=state)
+                        doc['brief'], result, patient_doc, today=today, patient_hour=hour, state=state,
+                        remind_days=prefs.get('visit_remind_days'))
                     for n in notices:
                         for uid in bn.recipients(patient_doc, n['to']):
                             if await notify_service.deliver_notice(db, n, uid, at=at,
@@ -11033,21 +11037,33 @@ async def share_pdf(token: str):
 # ── User preferences ──────────────────────────────────────────────────────
 @api.get('/preferences')
 async def get_prefs(user=Depends(current_user)):
-    p = await db.preferences.find_one({'user_id': user['id']}, {'_id': 0}) or {'user_id': user['id'], 'notifications_email': True, 'notifications_push': True, 'notifications_sms': False, 'language': 'en'}
+    # What the server does when a setting was never changed (notify_service reads the same defaults).
+    defaults = {'notifications_email': True, 'notifications_push': True, 'language': 'en',
+                'visit_push': True, 'visit_email': False, 'visit_remind_days': brief_notices.VISIT_WEEK_DAYS,
+                'med_push': True, 'trial_updates': True, 'pi_messages': True, 'system_notifs': True,
+                'calendar_default_view': 'month', 'week_start': 'sunday'}
+    p = {**defaults, **(await db.preferences.find_one({'user_id': user['id']}, {'_id': 0}) or {}), 'user_id': user['id']}
     return p
 
 @api.patch('/preferences')
 async def patch_prefs(body: dict, user=Depends(current_user)):
+    # Every key here is read somewhere (2026-12-22): notify_service (push/email per kind of notice), the reminder
+    # worker (visit_remind_days), the phone's medicine alarms (med_push) and the calendars (view, week start).
+    # SMS switches were removed: SMS needs a DLT-approved template per message and only the OTP one exists.
     allow = {
-        'notifications_email', 'notifications_push', 'notifications_sms', 'language',
-        # granular patient notification preferences (Profile → Notifications)
-        'visit_push', 'visit_sms', 'visit_email', 'visit_remind_days',
-        'med_push', 'med_sms', 'trial_updates', 'pi_messages', 'system_notifs',
-        # calendar settings (Clinical → Calendar → Settings)
-        'calendar_default_view', 'week_start', 'reminders_visits', 'reminders_meds',
-        'reminder_hours_before',
+        'notifications_email', 'notifications_push', 'language',
+        'visit_push', 'visit_email', 'visit_remind_days',
+        'med_push', 'trial_updates', 'pi_messages', 'system_notifs',
+        'calendar_default_view', 'week_start',
     }
     upd = {k: v for k, v in body.items() if k in allow}
+    if 'visit_remind_days' in upd and not (isinstance(upd['visit_remind_days'], int)
+                                           and 2 <= upd['visit_remind_days'] <= 14):
+        raise HTTPException(422, 'visit_remind_days must be a whole number of days from 2 to 14')
+    if 'calendar_default_view' in upd and upd['calendar_default_view'] not in ('day', 'week', 'month'):
+        raise HTTPException(422, 'calendar_default_view must be day, week or month')
+    if 'week_start' in upd and upd['week_start'] not in ('sunday', 'monday'):
+        raise HTTPException(422, 'week_start must be sunday or monday')
     await db.preferences.update_one({'user_id': user['id']}, {'$set': upd, '$setOnInsert': {'user_id': user['id']}}, upsert=True)
     return {'ok': True, **upd}
 

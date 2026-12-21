@@ -105,12 +105,14 @@ def notice(to: str, kind: str, key: str, title: str, body: str, *, push_title: O
 # One patient's scheduled notices (the worker pass)
 
 def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patient_hour: int,
-                 state: Optional[dict]) -> tuple[list[dict], dict, dict]:
+                 state: Optional[dict], remind_days: Optional[int] = None) -> tuple[list[dict], dict, dict]:
     """(notices, new state, counts) for one patient on ``today`` (the patient's local date).
 
     ``state`` is what the previous pass saw ({"visits": {key: {date, status}}, "ended": bool}); None on the first
     pass, which only records the state (no "moved"/"cancelled" notice from an unknown past). ``counts`` feed the staff
-    digests: today, overdue, questions, tomorrow, week, enrolled."""
+    digests: today, overdue, questions, tomorrow, week, enrolled. ``remind_days`` is the patient's "Remind me before
+    visit" setting (Profile -> Notifications): the early reminder (P2) comes that many days before the visit instead
+    of ``VISIT_WEEK_DAYS``."""
     out: list[dict] = []
     counts = {"today": 0, "overdue": 0, "questions": 0, "tomorrow": 0, "week": 0}
     visits = [v for v in result.get("visits") or [] if v.get("status") != "not_applicable"]
@@ -154,6 +156,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
             out.append(notice("patient", "P14", f"P14:{(ended or {}).get('date') or 'ended'}", "Study participation ended",
                               f"Thank you for taking part.{extra}", route="/(app)/patient/my-visits"))
 
+    early = remind_days if isinstance(remind_days, int) and 2 <= remind_days <= 14 else VISIT_WEEK_DAYS
     # ---- every live visit
     recorded = []   # (date, status) of visits whose time has passed, for S12
     for v in visits:
@@ -183,7 +186,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
         prep = "; ".join(x for x in (notes.get(v["visit"], ""), f"What happens: {what}" if what else "") if x)
         days_to = (day - today).days
         # P2: about a week before (once; a later enrolment gets it as soon as the visit is within the week)
-        if 1 < days_to <= VISIT_WEEK_DAYS:
+        if 1 < days_to <= early:
             title = ("Study call next week" if call else "Visit next week") if days_to >= 5 else \
                     ("Study call coming up" if call else "Visit coming up")
             body = (f"Your study team will contact you on {day_label(day)} ({label})." if call

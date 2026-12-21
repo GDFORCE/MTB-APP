@@ -410,9 +410,9 @@ class TestPreferences:
             payload = {
                 'calendar_default_view': 'week',
                 'week_start': 'monday',
-                'reminders_visits': False,
-                'reminders_meds': True,
-                'reminder_hours_before': 72,
+                'visit_push': False,
+                'med_push': True,
+                'visit_remind_days': 3,
             }
             async with make_client() as cli:
                 r = await cli.patch('/api/preferences', headers=headers, json=payload)
@@ -422,6 +422,12 @@ class TestPreferences:
                 got = r2.json()
             for k, v in payload.items():
                 assert got.get(k) == v, f'{k}: expected {v!r}, got {got.get(k)!r}'
+            # A setting nothing reads is refused silently (not stored); a bad value is a 422.
+            async with make_client() as cli:
+                await cli.patch('/api/preferences', headers=headers, json={'visit_sms': True})
+                assert 'visit_sms' not in (await cli.get('/api/preferences', headers=headers)).json()
+                bad = await cli.patch('/api/preferences', headers=headers, json={'visit_remind_days': 1})
+                assert bad.status_code == 422
         run(flow())
 
 
