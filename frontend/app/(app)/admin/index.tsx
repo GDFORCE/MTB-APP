@@ -16,7 +16,8 @@
 //   notif stats ............ GET /admin/notifications/stats  (failures_24h, total)
 //   activity feed .......... GET /admin/audit-logs?limit=8
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, ActivityIndicator, RefreshControl } from "react-native";
+import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, ActivityIndicator } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, type Href } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";

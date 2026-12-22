@@ -22,3 +22,6 @@ def _older_tests_without_new_requests(monkeypatch, request):
     # 2026-12-19: the skeleton is two calls by default (core, then details); older fake clients answer one skeleton
     if "skeleton_split" not in request.node.nodeid:
         monkeypatch.setenv("BRIEF_SKELETON", "one")
+    # 2026-12-22: the details are two calls side by side by default; older fake clients answer one details call
+    if "speed_fixes" not in request.node.nodeid:
+        monkeypatch.setenv("BRIEF_DETAILS", "one")

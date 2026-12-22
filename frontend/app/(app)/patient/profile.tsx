@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { View, Text, ScrollView, Pressable, Switch, TextInput, StyleSheet, Modal, KeyboardAvoidingView, Platform, ActivityIndicator, Image, Linking } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   ChevronLeft, ChevronRight, ChevronDown, Camera, User, Lock, Globe, Bell, FileText, Shield, ShieldCheck,
   HelpCircle, LogOut, AlertTriangle, Eye, EyeOff, Check, X, MessageCircle, Mail, Phone, Clock, Ticket, Sparkles,
@@ -12,6 +12,8 @@ import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { changePassword as changeAccountPassword } from "@/src/auth/changePassword";
+import { syncMedicineAlarms } from "@/src/notifications";
 import { LinearGradient } from "expo-linear-gradient";
 import { fetchFileUri } from "@/src/lib/upload";
 import { useAvatarUpload } from "@/src/hooks/use-avatar-upload";
@@ -89,7 +91,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 export default function Profile() {
   const router = useRouter();
   const { user, signOut, refresh } = useAuth();
-  const [section, setSection] = useState<Section>("main");
+  // Other screens may open one section directly (e.g. chat's "Notification settings" -> ?section=notification-prefs).
+  const { section: sectionParam, at: openedAt } = useLocalSearchParams<{ section?: string; at?: string }>();
+  const [section, setSection] = useState<Section>(sectionParam === "notification-prefs" || sectionParam === "tickets" ? sectionParam : "main");
   const [showLogout, setShowLogout] = useState(false);
   const [showLang, setShowLang] = useState(false);
   const [genderOpen, setGenderOpen] = useState(false);
@@ -115,7 +119,7 @@ export default function Profile() {
   const [pwErr, setPwErr] = useState(""); const [pwSaving, setPwSaving] = useState(false);
 
   // Notification prefs
-  const [prefs, setPrefs] = useState<any>({ visit_push: true, visit_sms: true, visit_email: false, visit_remind_days: 2, med_push: true, med_sms: true, trial_updates: true, pi_messages: true, system_notifs: false });
+  const [prefs, setPrefs] = useState<any>({ visit_push: true, visit_email: false, visit_remind_days: 7, med_push: true, trial_updates: true, pi_messages: true, system_notifs: true });
   const [prefsLoading, setPrefsLoading] = useState(true);
   const [prefsError, setPrefsError] = useState("");
   const [prefSaving, setPrefSaving] = useState<string | null>(null);
@@ -210,6 +214,9 @@ export default function Profile() {
       setTicketsLoading(false);
     }
   }, []);
+
+  // A support notice opens the tickets with the new reply.
+  useEffect(() => { if (sectionParam === "tickets") { setSection("tickets"); void loadTickets(); } }, [sectionParam, openedAt, loadTickets]);
 
   const loadFaq = useCallback(async () => {
     setFaqLoading(true);
@@ -404,7 +411,7 @@ export default function Profile() {
     if (!canUpdatePass) return;
     setPwSaving(true); setPwErr("");
     try {
-      await api.post("/auth/change-password", { current_password: pw.current, new_password: pw.next });
+      await changeAccountPassword(pw.current, pw.next);
       setPw({ current: "", next: "", confirm: "" });
       setSection("main");
     } catch (e: any) { setPwErr(e?.response?.data?.detail || "Could not change password."); } finally { setPwSaving(false); }
@@ -419,6 +426,7 @@ export default function Profile() {
     setPrefs((current: any) => ({ ...current, [k]: value }));
     try {
       await api.patch("/preferences", { [k]: value });
+      if (k === "med_push") void syncMedicineAlarms();   // turn this phone's medicine alarms on or off now
       setPrefsFeedback({ type: "success", message: "Preference saved." });
     } catch (error: any) {
       setPrefs((current: any) => ({ ...current, [k]: previous }));
@@ -716,9 +724,9 @@ export default function Profile() {
 
   if (section === "notification-prefs") {
     const groups: { title: string; items: { label: string; key: string }[]; remind?: boolean }[] = [
-      { title: "Visit Reminders", items: [{ label: "Push Notifications", key: "visit_push" }, { label: "SMS Reminders", key: "visit_sms" }, { label: "Email Reminders", key: "visit_email" }], remind: true },
-      { title: "Medication Reminders", items: [{ label: "Push Notifications", key: "med_push" }, { label: "SMS Reminders", key: "med_sms" }] },
-      { title: "General Notifications", items: [{ label: "Trial Updates", key: "trial_updates" }, { label: "Messages from PI", key: "pi_messages" }, { label: "System Notifications", key: "system_notifs" }] },
+      { title: "Visit Reminders", items: [{ label: "Push Notifications", key: "visit_push" }, { label: "Email Reminders", key: "visit_email" }], remind: true },
+      { title: "Medication Reminders", items: [{ label: "Medicine alarms on this phone", key: "med_push" }] },
+      { title: "General Notifications", items: [{ label: "Trial Updates", key: "trial_updates" }, { label: "Messages from your study team", key: "pi_messages" }, { label: "System Notifications", key: "system_notifs" }] },
     ];
     return (
       <SafeAreaView style={p.container} edges={["top"]}>
@@ -759,13 +767,13 @@ export default function Profile() {
                 ))}
                 {g.remind && (
                   <View style={{ paddingTop: 12 }}>
-                    <Body style={{ marginBottom: 8 }}>Remind me before visit</Body>
+                    <Body style={{ marginBottom: 8 }}>Early reminder before a visit (you also get one the evening before and on the day)</Body>
                     <View style={{ flexDirection: "row", gap: 8 }}>
-                      {[1, 2, 3].map(d => {
+                      {[2, 3, 7].map(d => {
                         const active = prefs.visit_remind_days === d;
                         return (
                           <Springy key={d} disabled={prefsLoading || !!prefSaving} onPress={() => setRemindDays(d)} style={[p.dayBtn, active ? { borderColor: colors.primary, backgroundColor: colors.primary + "14" } : { borderColor: colors.border }, (prefsLoading || !!prefSaving) && { opacity: 0.6 }]}>
-                            <Small weight="700" color={active ? colors.primary : colors.mutedFg}>{d} day{d > 1 ? "s" : ""}</Small>
+                            <Small weight="700" color={active ? colors.primary : colors.mutedFg}>{d === 7 ? "1 week" : `${d} days`}</Small>
                           </Springy>
                         );
                       })}
@@ -948,6 +956,9 @@ export default function Profile() {
                 </View>
                 <Body weight="600">{t.subject}</Body>
                 <Small style={{ marginTop: 2 }}>{t.category}{t.created_at ? ` · ${new Date(t.created_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}` : ""}</Small>
+                {(t.notes || []).map((note: { text: string; mine?: boolean }, index: number) => (
+                  <Small key={index} selectable style={{ marginTop: 8 }} color={colors.foreground}><Small weight="700" color={colors.primary}>{note.mine ? "You: " : "MTB support: "}</Small>{note.text}</Small>
+                ))}
               </View>
             </Rise>
           ))}

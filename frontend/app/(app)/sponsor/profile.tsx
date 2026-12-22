@@ -96,7 +96,7 @@ export default function SponsorProfile() {
       title: "ACCOUNT",
       rows: [
         { icon: UserPen, label: "Edit Profile", route: "/(app)/clinical/profile/edit" },
-        { icon: Building2, label: "Entity Change", route: "/(app)/clinical/profile/entity-change" },
+        { icon: Building2, label: "Organization Details", route: "/(app)/clinical/profile/entity-change" },
         { icon: Lock, label: "Change Password", route: "/(app)/clinical/profile/change-password" },
         { icon: Bell, label: "Notification Preferences", route: "/(app)/clinical/profile/notifications" },
       ],
@@ -114,7 +114,7 @@ export default function SponsorProfile() {
       rows: [
         { icon: BarChart2, label: "Reports", route: "/(app)/clinical/profile/reports" },
         { icon: ScrollText, label: "Audit Trail", route: "/(app)/audit-trail" },
-        { icon: FileText, label: "T&C", route: "/(app)/clinical/profile/tnc" },
+        { icon: FileText, label: "Terms & Privacy", route: "/(app)/clinical/profile/tnc" },
         { icon: HelpCircle, label: "Help & Support", route: "/(app)/clinical/profile/help" },
       ],
     },

@@ -1,22 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
-import { ArrowUpRight, Bell, FlaskConical, Plus, Search, SlidersHorizontal } from "lucide-react-native";
-import { colors, spacing, radii } from "@/src/theme/tokens";
+import { ArrowUpDown, ArrowUpRight, Bell, FlaskConical, Plus, Search, SlidersHorizontal } from "lucide-react-native";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { colors, fonts, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small, Card, Button } from "@/src/components/ui";
 import { ScreenContainer } from "@/src/components/ScreenHeader";
 import { Rise } from "@/src/components/Rise";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { TrialFilterSheet } from "@/src/features/clinical/components/TrialFilterSheet";
+import { activeCount, filterTrials, NO_FILTERS, optionsFor, type TrialFilters, type TrialSort } from "@/src/features/clinical/trialFilters";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 
 type Trial = {
   id: string; protocol_id?: string; title?: string; phase?: string; condition?: string; drug?: string;
   status?: string; recruitment_status?: string; site_names?: string[]; sponsor_name?: string;
-  pi_name?: string; department?: string; created_by_name?: string;
+  pi_name?: string; department?: string; created_by_name?: string; created_at?: string | null;
 };
-const ALL = "all";
 
 export default function MyTrials() {
   const router = useRouter();
@@ -27,9 +29,9 @@ export default function MyTrials() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [phase, setPhase] = useState(ALL);
-  const [status, setStatus] = useState(ALL);
-  const [showPhaseFilters, setShowPhaseFilters] = useState(false);
+  const [filters, setFilters] = useState<TrialFilters>(NO_FILTERS);
+  const [sort, setSort] = useState<TrialSort>("newest");
+  const [sheetOpen, setSheetOpen] = useState(false);
   const load = useCallback(async () => {
     setLoading(true); setError("");
     try { const response = await api.get("/trials"); setTrials(Array.isArray(response.data) ? response.data : []); }
@@ -37,31 +39,35 @@ export default function MyTrials() {
     finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
-  const phases = useMemo(() => [ALL, ...Array.from(new Set(trials.map(t => t.phase).filter(Boolean) as string[]))], [trials]);
-  const statuses = useMemo(() => [ALL, ...Array.from(new Set(trials.map(t => t.recruitment_status || t.status).filter(Boolean) as string[]))], [trials]);
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return trials.filter(t => {
-      const text = [t.protocol_id, t.title, t.condition, t.drug, ...(t.site_names || [])].filter(Boolean).join(" ").toLowerCase();
-      const state = t.recruitment_status || t.status || "";
-      return (!needle || text.includes(needle)) && (phase === ALL || t.phase === phase) && (status === ALL || state === status);
-    });
-  }, [phase, query, status, trials]);
-  const statusOptions = useMemo(() => [
-    { value: ALL, label: "All", count: trials.length },
-    ...statuses.filter(value => value !== ALL).map(value => ({ value, label: value, count: trials.filter(t => (t.recruitment_status || t.status) === value).length })),
-  ], [statuses, trials]);
+  useReconnect(load);
+  const filtered = useMemo(() => filterTrials(trials, filters, query, sort), [trials, filters, query, sort]);
+  const statusOptions = useMemo(() => optionsFor(trials, "status", filters, query), [trials, filters, query]);
+  const anyStatus = statusOptions.reduce((sum, option) => sum + option.count, 0);
+  const active = activeCount(filters);
   const canAdd = user?.role === "sponsor" || user?.role === "cro" || user?.role === "pi";
   return <ScreenContainer>
-    <View style={s.piHeader}><View><Text style={s.piEyebrow}>PRINCIPAL INVESTIGATOR</Text><Text style={s.piTitle}>My Trials</Text></View><View style={s.headerActions}><Pressable testID="pi-trials-bell" onPress={() => router.push("/(app)/notifications")} style={s.bell}><Bell size={18} color={colors.primaryFg} />{(unread ?? 0) > 0 && <View style={s.unread}><Text style={s.unreadText}>{Math.min(unread ?? 0, 9)}</Text></View>}</Pressable><View style={s.headerAvatar}><Text style={s.headerAvatarText}>{user?.avatar_initials || (user?.full_name || "PI").split(" ").map(x => x[0]).join("").slice(0, 2)}</Text></View></View></View>
+    <View style={s.piHeader}><View><Text style={s.piEyebrow}>{user?.role === "smo" ? "SMO" : user?.role === "site" ? "SITE" : user?.role === "crc" ? "RESEARCH TEAM" : "PRINCIPAL INVESTIGATOR"}</Text><Text style={s.piTitle}>My Trials</Text></View><View style={s.headerActions}><Pressable testID="pi-trials-bell" onPress={() => router.push("/(app)/notifications")} style={s.bell}><Bell size={18} color={colors.primaryFg} />{(unread ?? 0) > 0 && <View style={s.unread}><Text style={s.unreadText}>{Math.min(unread ?? 0, 9)}</Text></View>}</Pressable><View style={s.headerAvatar}><Text style={s.headerAvatarText}>{user?.avatar_initials || (user?.full_name || "PI").split(" ").map(x => x[0]).join("").slice(0, 2)}</Text></View></View></View>
     <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-      <Rise><View style={s.controlRow}><View style={s.search}><Search size={15} color={colors.mutedFg} /><TextInput testID="trial-search" value={query} onChangeText={setQuery} placeholder="Search trials..." placeholderTextColor={colors.mutedFg} style={s.searchInput} /></View><Pressable testID="trial-phase-filter" onPress={() => setShowPhaseFilters(open => !open)} style={[s.filterIcon, (showPhaseFilters || phase !== ALL) && s.filterIconActive]}><SlidersHorizontal size={15} color={showPhaseFilters || phase !== ALL ? colors.primaryFg : colors.mutedFg} /></Pressable>{canAdd && <Pressable testID="add-trial" onPress={() => router.push("/(app)/sponsor/add-trial")} style={s.addTrial}><Plus size={15} color={colors.primaryFg} /><Text style={s.addTrialText}>Add Trial</Text></Pressable>}</View></Rise>
-      {showPhaseFilters && <Rise delay={40}><View style={s.phasePanel}><View style={s.phasePanelTop}><Eyebrow>FILTER BY PHASE</Eyebrow>{phase !== ALL && <Pressable onPress={() => setPhase(ALL)}><Small color={colors.primary} weight="700">Clear</Small></Pressable>}</View><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>{phases.map(value => <Pressable key={value} onPress={() => setPhase(value)} style={[s.filterChip, phase === value && s.filterChipActive]}><Small color={phase === value ? colors.primaryFg : colors.foreground} weight="700">{value === ALL ? "All" : value}</Small></Pressable>)}</ScrollView></View></Rise>}
-      <Rise delay={60}><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.statusRow}>{statusOptions.map(option => <Pressable key={option.value} onPress={() => setStatus(option.value)} style={[s.filterChip, status === option.value && s.filterChipActive]}><Small color={status === option.value ? colors.primaryFg : colors.foreground} weight="700">{option.label} {option.count}</Small></Pressable>)}</ScrollView></Rise>
-      {loading ? <View style={s.state}><ActivityIndicator color={colors.primary} /><Small>Loading your trials...</Small></View> : error ? <Card style={s.stateCard}><Small color={colors.destructive} weight="700">{error}</Small><Button variant="secondary" style={{ marginTop: spacing.md }} onPress={() => load()}><Small color={colors.primary} weight="700">Retry</Small></Button></Card> : filtered.length === 0 ? <Card style={s.stateCard}><FlaskConical size={28} color={colors.mutedFg + "88"} /><Body weight="700" style={{ marginTop: spacing.sm }}>{trials.length ? "No matching trials" : "No trials assigned"}</Body><Small style={{ marginTop: 4, textAlign: "center" }}>{trials.length ? "Try changing your search or filters." : "Assigned studies will appear here."}</Small></Card> : filtered.map((trial, index) => <Rise key={trial.id} delay={140 + Math.min(index, 8) * 55}><TrialCard trial={trial} onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } })} /></Rise>)}
+      <Rise><View style={s.controlRow}><View style={s.search}><Search size={18} color={colors.mutedFg} /><TextInput testID="trial-search" value={query} onChangeText={setQuery} placeholder="Search trials" placeholderTextColor={colors.mutedFg} style={s.searchInput} /></View><Pressable testID="trial-filter" accessibilityRole="button" accessibilityLabel={active ? `Filters, ${active} on` : "Filters"} onPress={() => setSheetOpen(true)} style={[s.filterIcon, active > 0 && s.filterIconActive]}><SlidersHorizontal size={18} color={active ? colors.primaryFg : colors.foreground} />{active > 0 && <View style={s.filterBadge}><Text style={s.filterBadgeText}>{active}</Text></View>}</Pressable>{canAdd && <Pressable testID="add-trial" accessibilityRole="button" accessibilityLabel="Add trial" onPress={() => router.push("/(app)/sponsor/add-trial")} style={s.addTrial}><Plus size={15} color={colors.primaryFg} /><Text style={s.addTrialText}>Add</Text></Pressable>}</View></Rise>
+      {trials.length > 0 && <Rise delay={60}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.statusScroll} contentContainerStyle={s.statusRow}>
+          <StatusChip label="All" count={anyStatus} on={!filters.status.length} testID="trial-status-all" onPress={() => setFilters({ ...filters, status: [] })} />
+          {statusOptions.map(option => <StatusChip key={option.value} label={option.label} count={option.count} on={filters.status.includes(option.value)} testID={`trial-status-${option.value}`} onPress={() => setFilters({ ...filters, status: [option.value] })} />)}
+        </ScrollView>
+        <View style={s.resultRow}>
+          <Text style={s.resultText}>{filtered.length} trial{filtered.length === 1 ? "" : "s"}</Text>
+          <Pressable testID="trial-sort" accessibilityRole="button" accessibilityLabel={`Sorted: ${sort === "newest" ? "newest first" : "name A to Z"}. Tap to change`} hitSlop={12} onPress={() => setSort(sort === "newest" ? "name" : "newest")} style={s.sort}><Text style={s.sortText}>{sort === "newest" ? "Newest first" : "Name A–Z"}</Text><ArrowUpDown size={14} color={colors.primary} /></Pressable>
+        </View>
+      </Rise>}
+      {loading ? <View style={s.state}><ActivityIndicator color={colors.primary} /><Small>Loading your trials...</Small></View> : error ? <Card style={s.stateCard}><Small color={colors.destructive} weight="700">{error}</Small><Button variant="secondary" style={{ marginTop: spacing.md }} onPress={() => load()}><Small color={colors.primary} weight="700">Retry</Small></Button></Card> : filtered.length === 0 ? <Card style={s.stateCard}><FlaskConical size={28} color={colors.mutedFg + "88"} /><Body weight="700" style={{ marginTop: spacing.sm }}>{trials.length ? "No matching trials" : "No trials assigned"}</Body><Small style={{ marginTop: 4, textAlign: "center" }}>{trials.length ? "Try changing your search or filters." : "Assigned studies will appear here."}</Small>{trials.length > 0 && <Pressable testID="trial-clear" accessibilityRole="button" hitSlop={10} onPress={() => { setFilters(NO_FILTERS); setQuery(""); }} style={{ marginTop: 12 }}><Text style={s.sortText}>Clear search and filters</Text></Pressable>}</Card> : filtered.map((trial, index) => <Rise key={trial.id} delay={140 + Math.min(index, 8) * 55}><TrialCard trial={trial} onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } })} /></Rise>)}
     </ScrollView>
+    {sheetOpen && <TrialFilterSheet trials={trials} filters={filters} query={query} shown={filtered.length} onChange={setFilters} onClose={() => setSheetOpen(false)} />}
     <PiBottomNav active="trials" calendarRole={navRole} role={navRole} />
   </ScreenContainer>;
+}
+
+function StatusChip({ label, count, on, onPress, testID }: { label: string; count: number; on: boolean; onPress: () => void; testID: string }) {
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={onPress} hitSlop={{ top: 4, bottom: 4 }} style={[s.filterChip, on && s.filterChipActive]}><Text style={[s.chipText, on && { color: colors.primaryFg }]}>{label} {count}</Text></Pressable>;
 }
 
 function TrialCard({ trial, onPress }: { trial: Trial; onPress: () => void }) {
@@ -74,6 +80,11 @@ function TrialCard({ trial, onPress }: { trial: Trial; onPress: () => void }) {
 
 const s = StyleSheet.create({
   piHeader: { backgroundColor: colors.primaryDeep, minHeight: 68, paddingHorizontal: spacing.md, paddingVertical: 11, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }, piEyebrow: { color: colors.overlay25, fontSize: 9, fontWeight: "700", letterSpacing: 1 }, piTitle: { color: colors.primaryFg, fontSize: 17, fontWeight: "700", marginTop: 2 }, headerActions: { flexDirection: "row", alignItems: "center", gap: 10 }, bell: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.overlay20, alignItems: "center", justifyContent: "center" }, unread: { position: "absolute", top: -2, right: -2, minWidth: 15, height: 15, borderRadius: 8, backgroundColor: colors.destructive, alignItems: "center", justifyContent: "center" }, unreadText: { color: colors.white, fontSize: 9, fontWeight: "700" }, headerAvatar: { width: 34, height: 34, borderRadius: 17, backgroundColor: colors.overlay20, alignItems: "center", justifyContent: "center" }, headerAvatarText: { color: colors.primaryFg, fontSize: 11, fontWeight: "700" },
-  content: { padding: spacing.md, paddingBottom: 104 }, controlRow: { flexDirection: "row", alignItems: "center", gap: 7, marginBottom: 10 }, search: { flex: 1, height: 40, paddingHorizontal: 12, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, flexDirection: "row", alignItems: "center", gap: 8 }, searchInput: { flex: 1, color: colors.foreground, paddingVertical: 0, fontSize: 12 }, filterIcon: { height: 40, width: 40, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, alignItems: "center", justifyContent: "center" }, filterIconActive: { backgroundColor: colors.primary, borderColor: colors.primary }, addTrial: { height: 40, borderRadius: radii.lg, paddingHorizontal: 11, flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: colors.primary }, addTrialText: { color: colors.primaryFg, fontSize: 12, fontWeight: "700" }, phasePanel: { marginBottom: 10, padding: 10, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card }, phasePanelTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 7 }, statusRow: { gap: 7, paddingBottom: 12 }, filterChip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: radii.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card }, filterChipActive: { backgroundColor: colors.primary, borderColor: colors.primary }, buttonInner: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 }, state: { minHeight: 180, alignItems: "center", justifyContent: "center", gap: spacing.sm }, stateCard: { minHeight: 150, alignItems: "center", justifyContent: "center", marginTop: spacing.md },
+  content: { padding: spacing.md, paddingBottom: 104 }, controlRow: { flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 12 }, search: { flex: 1, height: 46, paddingHorizontal: 13, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, flexDirection: "row", alignItems: "center", gap: 8 }, searchInput: { flex: 1, color: colors.foreground, paddingVertical: 0, fontSize: 15 }, filterIcon: { height: 46, width: 46, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, alignItems: "center", justifyContent: "center" }, filterIconActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  filterBadge: { position: "absolute", top: -6, right: -6, minWidth: 20, height: 20, paddingHorizontal: 5, borderRadius: 10, backgroundColor: colors.destructive, alignItems: "center", justifyContent: "center" }, filterBadgeText: { color: colors.white, fontFamily: fonts.bold, fontSize: 12 },
+  addTrial: { height: 46, borderRadius: 14, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: colors.primary }, addTrialText: { color: colors.primaryFg, fontFamily: fonts.bold, fontSize: 14 },
+  statusScroll: { marginHorizontal: -spacing.md }, statusRow: { gap: 8, paddingHorizontal: spacing.md, paddingVertical: 4 }, filterChip: { minHeight: 38, justifyContent: "center", paddingHorizontal: 14, borderRadius: radii.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card }, filterChipActive: { backgroundColor: colors.primary, borderColor: colors.primary }, chipText: { color: colors.foreground, fontFamily: fonts.semibold, fontSize: 13 },
+  resultRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 8, marginBottom: 12, paddingHorizontal: 2 }, resultText: { color: colors.mutedFg, fontFamily: fonts.medium, fontSize: 13 }, sort: { flexDirection: "row", alignItems: "center", gap: 5 }, sortText: { color: colors.primary, fontFamily: fonts.bold, fontSize: 13 },
+  buttonInner: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7 }, state: { minHeight: 180, alignItems: "center", justifyContent: "center", gap: spacing.sm }, stateCard: { minHeight: 150, alignItems: "center", justifyContent: "center", marginTop: spacing.md },
   trialCard: { flexDirection: "row", overflow: "hidden", marginBottom: spacing.md, borderRadius: radii.xl, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, shadowColor: "#0F1B2D", shadowOpacity: 0.08, shadowRadius: 8, elevation: 2 }, trialCardPressed: { opacity: 0.86, transform: [{ scale: 0.99 }] }, trialStripe: { width: 5, backgroundColor: colors.accent }, trialContent: { flex: 1, padding: spacing.md }, trialTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: spacing.sm }, protocol: { fontFamily: "monospace" as any, backgroundColor: colors.secondary, overflow: "hidden", paddingHorizontal: 9, paddingVertical: 4, borderRadius: radii.pill }, stateAction: { flexDirection: "row", alignItems: "center", gap: 6 }, statusPill: { maxWidth: 92, paddingHorizontal: 8, paddingVertical: 4, borderRadius: radii.pill }, arrow: { width: 28, height: 28, borderRadius: 14, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center" }, trialTitle: { fontSize: 16, lineHeight: 21, marginTop: 10 }, tags: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 10 }, tag: { maxWidth: "100%", paddingHorizontal: 9, paddingVertical: 4, borderRadius: radii.pill, backgroundColor: colors.surface }, detailGrid: { flexDirection: "row", flexWrap: "wrap", rowGap: 11, paddingTop: 11, marginTop: 12, borderTopWidth: 1, borderColor: colors.border }, detailItem: { width: "50%", paddingRight: 8 }, detailLabel: { color: colors.mutedFg, opacity: 0.72, fontSize: 9 }, detailValue: { fontSize: 11, marginTop: 3 },
 });

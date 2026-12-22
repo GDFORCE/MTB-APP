@@ -45,7 +45,7 @@ VISIT_CODES = {"P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P1
 # the staff "Visit alerts" switch (``visit_push``) covers them.
 STAFF_VISIT_CODES = {"S2", "S3", "S4", "S5", "S7"}
 MESSAGE_CODES = {"P13", "S16"}
-TRIAL_CODES = {"P1", "P14", "P15", "S8", "S13", "S14", "S15", "S17", "S19"}
+TRIAL_CODES = {"P1", "P14", "P15", "S8", "S13", "S14", "S15", "S17", "S19", "S20"}
 # Staff email: only these (plus urgent notices) - an email for every notice would bury the ones that matter.
 STAFF_EMAIL_CODES = {"S1", "S13", "S14", "S21"}
 PATIENT_EMAIL_CODES = {"P2", "P3", "P5", "P9", "P10", "P14"}

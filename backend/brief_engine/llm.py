@@ -29,14 +29,18 @@ CHEAP = os.getenv("MODEL_CHEAP") or _DEFAULTS[PROVIDER][1]
 EFFORT = (os.getenv("BRIEF_EFFORT") or "high").strip()
 FALLBACK = os.getenv("MODEL_FALLBACK", "claude-opus-4-8").strip()
 MAX_OUT = int(os.getenv("BRIEF_MAX_OUTPUT_TOKENS", "64000"))
-MAX_PARALLEL = int(os.getenv("MAX_PARALLEL", "15"))
+# 15 until 2026-12-22. T5's 50 sweep calls total ~460k tokens, inside the 1M tokens/minute of OpenAI's lowest paid tier.
+MAX_PARALLEL = int(os.getenv("MAX_PARALLEL", "30"))
+RATE_LIMIT_RETRIES = 10        # "too many tokens this minute" only needs waiting: counted apart from real failures
 # A non-streamed call returns nothing until it is done, so this is the limit for the WHOLE answer.
 # Merge B is split in two calls to stay well under it (S-103: one 24k-token answer took 286 s).
 TIMEOUT_S = float(os.getenv("LLM_TIMEOUT", "600"))
 # Stages whose one answer can be long (the single-call merge writes the whole coder brief): streamed on OpenAI too
 # (Claude is always streamed), with this limit on the whole stream instead of TIMEOUT_S.
 STREAM_STAGES = {"merge_single", "single_repair", "single_apply", "parallel_review", "part_timing",
-                 "part_decisions", "part_paths", "part_activities"}
+                 "part_decisions", "part_paths", "part_activities",
+                 # 2026-12-22: schedule.py (20k+ tokens) and the skeleton calls (T5 ran past 600 s) are long too
+                 "template", "skeleton", "skeleton_details", "skeleton_logic", "skeleton_inputs"}
 STREAM_TIMEOUT_S = float(os.getenv("BRIEF_STREAM_TIMEOUT", "1800"))
 MAX_TIMEOUT_RETRIES = 1        # a call that timed out once will likely time out again: retry once, then fail
 
@@ -104,10 +108,10 @@ class LLM:
 
     async def _call(self, stage, model, system, prefix, payload, out, retries):
         async with self.sem:
-            timeouts = 0
-            for attempt in range(retries + 1):
+            timeouts = attempt = limited = 0
+            while True:
+                t0 = time.time()
                 try:
-                    t0 = time.time()
                     if self.provider == "anthropic":
                         return await self._claude(stage, model, system, prefix, payload, out, t0)
                     return await self._openai(stage, model, system, prefix, payload, out, t0)
@@ -120,9 +124,29 @@ class LLM:
                     text = str(e)
                     if "insufficient_quota" in text or "credit balance is too low" in text:
                         transient = False                 # out of credits: waiting never fixes it
-                    if not transient or attempt == retries or timeouts > MAX_TIMEOUT_RETRIES:
+                    rate_limited = transient and "RateLimit" in name
+                    give_up = (not transient or timeouts > MAX_TIMEOUT_RETRIES
+                               or (limited >= RATE_LIMIT_RETRIES if rate_limited else attempt >= retries))
+                    wait = 0.0 if give_up else _wait(e, limited if rate_limited else attempt)
+                    self._log_failure(stage, model, e, time.time() - t0, wait, give_up)
+                    if give_up:
                         raise
-                    await asyncio.sleep(_wait(e, attempt))
+                    if rate_limited:
+                        limited += 1
+                    else:
+                        attempt += 1
+                    await asyncio.sleep(wait)
+
+    def _log_failure(self, stage, model, e, secs, wait, gave_up):
+        """Every failed attempt goes to failed_calls.jsonl (2026-12-22): T5 lost ~50 s before one answer and nothing
+        showed why. Kept apart from costs.jsonl, whose lines are paid answers. Never hides the real error."""
+        rec = {"at": round(time.time(), 1), "stage": stage, "model": model, "error": type(e).__name__,
+               "message": str(e)[:300], "secs": round(secs, 2), "wait": round(wait, 2), "gave_up": gave_up}
+        try:
+            with open(self.run_dir / "failed_calls.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
 
     # OpenAI prompt cache (2026-12-11). On GPT-5.6 and later the cache is looked up at message boundaries / explicit
     # breakpoints only: the brief used to send prefix + task as ONE message, so the boundary fell after the varying
@@ -148,10 +172,13 @@ class LLM:
             items, extra = self._openai_input(system, prefix, payload)
             try:
                 if stage in STREAM_STAGES or stage.startswith("part_"):      # a long answer: streamed, so no request time limit cuts it off
-                    async with self.client.responses.stream(model=model, input=items, text_format=out, store=False,
-                                                            extra_body=extra or None,
-                                                            timeout=STREAM_TIMEOUT_S) as stream:
-                        resp = await stream.get_final_response()
+                    async def streamed():
+                        async with self.client.responses.stream(model=model, input=items, text_format=out, store=False,
+                                                                extra_body=extra or None,
+                                                                timeout=STREAM_TIMEOUT_S) as stream:
+                            return await stream.get_final_response()
+                    # the client's timeout only limits the silence between two pieces; this limits the whole answer
+                    resp = await asyncio.wait_for(streamed(), STREAM_TIMEOUT_S)
                 else:
                     resp = await self.client.responses.parse(model=model, input=items, text_format=out, store=False,
                                                              extra_body=extra or None)

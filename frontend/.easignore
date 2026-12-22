@@ -1,0 +1,30 @@
+# Used when building from frontend/ alone (EAS_NO_VCS=1). Replaces .gitignore for the upload.
+node_modules/
+.expo/
+.metro-cache/
+.pytest_cache/
+dist/
+web-build/
+expo-env.d.ts
+.kotlin/
+tests/
+npx
+*.log
+assets/images/mtb-logo-*.png
+.env
+.env*
+!.env.example
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.pem
+.metro-health-check*
+.DS_Store
+*.tsbuildinfo
+
+# Firebase service-account keys are secrets, never uploaded with the app
+*firebase-adminsdk*.json
+fcm-service-account*.json

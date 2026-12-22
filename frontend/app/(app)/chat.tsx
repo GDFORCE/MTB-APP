@@ -11,10 +11,10 @@
 //   • send stays disabled without text; HTTP sending works even while the
 //     socket is down, so the offline banner never blocks output silently.
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, ScrollView, TextInput, Pressable, StyleSheet, FlatList, KeyboardAvoidingView, Platform, ActivityIndicator, Modal, Alert, StatusBar } from "react-native";
+import { View, ScrollView, TextInput, Pressable, StyleSheet, FlatList, KeyboardAvoidingView, Platform, ActivityIndicator, Modal, Alert, StatusBar, AppState, Image } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { ChevronLeft, Send, WifiOff, RefreshCcw, AlertTriangle, Pin, BellOff, SquarePen, Users, X, Search, Archive, Paperclip, Camera as CameraIcon, Smile, FileText, Image as ImageIcon, Mic, Check, CheckCheck, MoreVertical, ShieldCheck, Play, Pause } from "lucide-react-native";
+import { ChevronLeft, Send, WifiOff, RefreshCcw, AlertTriangle, Pin, BellOff, SquarePen, Users, X, Search, Archive, Paperclip, Camera as CameraIcon, Smile, FileText, Image as ImageIcon, Mic, Square, Check, CheckCheck, MoreVertical, ShieldCheck, Play, Pause } from "lucide-react-native";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { colors, spacing, radii, shadows, fonts } from "@/src/theme/tokens";
@@ -22,8 +22,8 @@ import { Eyebrow, H1, Body, Small, Card } from "@/src/components/ui";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api, tokenStore, wsUrl } from "@/src/api/client";
 import { animateNextLayout } from "@/src/lib/motion";
-import { uploadFile, downloadFile, PickedAsset } from "@/src/lib/upload";
-import { useAudioRecorder, useAudioRecorderState, RecordingPresets, AudioModule, useAudioPlayer } from "expo-audio";
+import { uploadFile, downloadFile, fetchFileUri, PickedAsset } from "@/src/lib/upload";
+import { useAudioRecorder, useAudioRecorderState, RecordingPresets, AudioModule, useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { PatientBottomNav } from "@/src/features/patient/components/PatientBottomNav";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
@@ -91,38 +91,78 @@ function formatSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function dayLabel(iso: string): string {
+  const day = new Date(iso);
+  const today = new Date();
+  if (day.toDateString() === today.toDateString()) return "Today";
+  today.setDate(today.getDate() - 1);
+  if (day.toDateString() === today.toDateString()) return "Yesterday";
+  return day.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+}
+
 type Connection = "connecting" | "online" | "offline";
+const PAGE_SIZE = 50;
+const RECENT_THREAD_LIMIT = 10;
+
+function sortMessages(a: any, b: any) {
+  return Date.parse(a.created_at) - Date.parse(b.created_at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+function mergeMessages(previous: any[], incoming: any[]) {
+  const rows = new Map(previous.map(row => [row.id, row]));
+  for (const row of incoming) {
+    if (row.client_id) rows.delete(row.client_id);
+    const existing = rows.get(row.id);
+    rows.set(row.id, { ...row, type: row.message_type || row.type, read_by: { ...existing?.read_by, ...row.read_by } });
+  }
+  return [...rows.values()].sort(sortMessages);
+}
 
 function VoiceBubble({ fileId, duration, mine }: { fileId: string; duration?: number; mine: boolean }) {
   const [uri, setUri] = useState<string | null>(null);
-  const [playing, setPlaying] = useState(false);
+  const [loadingUri, setLoadingUri] = useState(false);
   const player = useAudioPlayer(uri || undefined);
-  useEffect(() => { if (uri) { player.play(); setPlaying(true); } }, [uri]);
+  const status = useAudioPlayerStatus(player);
+  const playing = !!status?.playing;
+  const total = status?.duration || duration || 0;
+  const elapsed = playing || (status?.currentTime ?? 0) > 0 ? status?.currentTime ?? 0 : total;
+  const progress = total > 0 ? Math.min(1, (status?.currentTime ?? 0) / total) : 0;
+  // Auto-start once the file URI is ready; reset to the start when it finishes so Play shows again.
+  useEffect(() => { if (uri) player.play(); }, [uri]);
+  useEffect(() => { if (status?.didJustFinish) { player.pause(); player.seekTo(0); } }, [status?.didJustFinish]);
   const toggle = async () => {
     if (!uri) {
-      const { fetchFileUri } = await import("@/src/lib/upload");
-      setUri(await fetchFileUri(fileId));
+      setLoadingUri(true);
+      try { const { fetchFileUri } = await import("@/src/lib/upload"); setUri(await fetchFileUri(fileId)); }
+      catch { Alert.alert("Couldn't play", "This voice message could not be loaded. Try again in a moment."); }
+      finally { setLoadingUri(false); }
       return;
     }
-    if (playing) { player.pause(); setPlaying(false); }
-    else { player.seekTo(0); player.play(); setPlaying(true); }
+    if (playing) player.pause();
+    else { if (progress >= 1) player.seekTo(0); player.play(); }
   };
   const fg = mine ? colors.primaryFg : colors.primary;
+  const track = mine ? colors.overlay25 : colors.border;
+  const fill = mine ? colors.card : colors.primary;
   return (
     <Pressable testID={`voice-${fileId}`} onPress={toggle} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 2 }}>
-      {playing ? <Pause size={24} color={fg} /> : <Play size={24} color={fg} />}
-      <View style={{ height: 4, width: 112, borderRadius: 2, backgroundColor: mine ? colors.overlay25 : colors.border }}>
-        <View style={{ height: 4, width: "33%", borderRadius: 2, backgroundColor: mine ? colors.card : colors.primary }} />
+      {loadingUri ? <ActivityIndicator size="small" color={fg} style={{ width: 24 }} /> : playing ? <Pause size={24} color={fg} /> : <Play size={24} color={fg} />}
+      <View style={{ height: 4, width: 112, borderRadius: 2, backgroundColor: track, overflow: "hidden" }}>
+        <View style={{ height: 4, width: `${Math.max(3, progress * 100)}%`, borderRadius: 2, backgroundColor: fill }} />
       </View>
-      <Small color={mine ? colors.primaryFg + "B3" : colors.mutedFg} style={{ fontSize: 11, fontFamily: fonts.mono }}>{fmtDuration(duration ?? 0)}</Small>
+      <Small color={mine ? colors.primaryFg + "B3" : colors.mutedFg} style={{ fontSize: 11, fontFamily: fonts.mono }}>{fmtDuration(Math.round(elapsed))}</Small>
     </Pressable>
   );
 }
 
 export default function Chat() {
+  const { user } = useAuth();
+  return <ChatScreen key={user?.id} user={user} />;
+}
+
+function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
   const router = useRouter();
   const params = useLocalSearchParams<{ conversationId?: string; participantId?: string }>();
-  const { user } = useAuth();
   const [convs, setConvs] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [active, setActive] = useState<any | null>(null);
@@ -134,6 +174,7 @@ export default function Chat() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [threadLoading, setThreadLoading] = useState(false);
+  const [showThreadSpinner, setShowThreadSpinner] = useState(false);
   const [threadError, setThreadError] = useState("");
   const [starting, setStarting] = useState<string | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
@@ -146,6 +187,8 @@ export default function Chat() {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [inboxMenuOpen, setInboxMenuOpen] = useState(false);
   const [threadMenuOpen, setThreadMenuOpen] = useState(false);
+  // Search in the open conversation: null = closed; looks through the messages loaded so far.
+  const [threadSearch, setThreadSearch] = useState<string | null>(null);
   const [emojiRowOpen, setEmojiRowOpen] = useState(false);
   const [groupMode, setGroupMode] = useState(false);
   const [groupSelectedIds, setGroupSelectedIds] = useState<string[]>([]);
@@ -160,21 +203,78 @@ export default function Chat() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttempts = useRef(0);
-  const mountedRef = useRef(true);
   const autoOpenedRef = useRef(false);
   const activeIdRef = useRef<string | undefined>(undefined);
   const listRef = useRef<FlatList>(null);
-  const userId = user?.id;
-
+  const threadVersion = useRef(0);
+  const historyCursor = useRef<string | null>(null);
+  const inboxCursor = useRef<string | null>(null);
+  const inboxPaging = useRef(false);
+  const [olderLoading, setOlderLoading] = useState(false);
+  const [hasOlder, setHasOlder] = useState(false);
+  const [olderError, setOlderError] = useState(false);
+  const [hasMoreInbox, setHasMoreInbox] = useState(false);
+  const [inboxPageError, setInboxPageError] = useState(false);
+  const [inboxSearch, setInboxSearch] = useState("");
+  const [photo, setPhoto] = useState<{ id: string; name: string; uri?: string } | null>(null);
   useEffect(() => {
-    activeIdRef.current = active?.id;
-  }, [active?.id]);
+    const id = photo?.id;
+    if (!id) return;
+    let open = true;
+    let preview: string | undefined;
+    fetchFileUri(id).then(uri => {
+      if (!open) {
+        if (Platform.OS === "web") URL.revokeObjectURL(uri);
+        return;
+      }
+      preview = uri;
+      setPhoto(previous => previous?.id === id ? { ...previous, uri } : previous);
+    }).catch(() => {
+      if (open) { setPhoto(null); Alert.alert("Couldn't open photo", "Try again in a moment."); }
+    });
+    return () => { open = false; if (preview && Platform.OS === "web") URL.revokeObjectURL(preview); };
+  }, [photo?.id]);
+  const typingAt = useRef(0);
+  const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const readTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRead = useRef<any>(null);
+  const newestMessage = useRef<any>(null);
+  const recentThreads = useRef(new Map<string, any[]>());
+  const unsent = useRef(new Map<string, any>());
+  const inboxIds = useRef(new Set<string>());
+  const activeId = active?.id;
+  useEffect(() => {
+    const confirmed = messages.filter(row => !row.pending && !row.failed);
+    newestMessage.current = confirmed[confirmed.length - 1];
+    if (!activeId || activeIdRef.current !== activeId || threadLoading || threadError) return;
+    const threads = recentThreads.current;
+    threads.delete(activeId);
+    if (threads.size === RECENT_THREAD_LIMIT) threads.delete(threads.keys().next().value!);
+    threads.set(activeId, confirmed.slice(-PAGE_SIZE));
+  }, [activeId, messages, threadLoading, threadError]);
+  useEffect(() => {
+    if (!threadLoading || messages.length) return;
+    const timer = setTimeout(() => setShowThreadSpinner(true), 350);
+    return () => clearTimeout(timer);
+  }, [activeId, messages.length, threadLoading]);
+  useEffect(() => { inboxIds.current = new Set(convs.map(row => row.id)); }, [convs]);
+  const seenEvents = useRef(new Set<string>());
+  const userId = user?.id;
 
   const loadDirectory = useCallback(async (silent = false) => {
     if (!silent) { setLoading(true); setLoadError(""); }
     try {
-      const [c, u] = await Promise.all([api.get("/conversations"), api.get("/messaging/recipients")]);
-      setConvs(c.data); setUsers(u.data);
+      // A quiet refresh without internet keeps what is on screen: it may be newer than the list kept on the phone.
+      const { data } = await api.get("/conversations", { params: { limit: PAGE_SIZE }, ...(silent ? { lastKept: false } as object : {}) });
+      const last = data[data.length - 1];
+      if (!silent || !inboxCursor.current) inboxCursor.current = last ? `${last.updated_at}|${last.id}` : null;
+      if (!silent) setHasMoreInbox(data.length === PAGE_SIZE);
+      else if (data.length === PAGE_SIZE) setHasMoreInbox(true);
+      setConvs(prev => {
+        if (!silent || data.length < PAGE_SIZE) return data;
+        const newest = new Map(data.map((row: any) => [row.id, row]));
+        return [...data, ...prev.filter(row => !newest.has(row.id) && Date.parse(row.updated_at) <= Date.parse(last.updated_at))];
+      });
       setLoadError("");
     } catch {
       if (!silent) setLoadError("Couldn't load your messages. Check your connection and retry.");
@@ -184,111 +284,267 @@ export default function Chat() {
     }
   }, []);
 
+  const loadMoreInbox = async () => {
+    if (!hasMoreInbox || !inboxCursor.current || inboxPaging.current) return;
+    inboxPaging.current = true;
+    setInboxPageError(false);
+    try {
+      const { data } = await api.get("/conversations", { params: { limit: PAGE_SIZE, before: inboxCursor.current } });
+      const last = data[data.length - 1];
+      if (last) inboxCursor.current = `${last.updated_at}|${last.id}`;
+      setHasMoreInbox(data.length === PAGE_SIZE);
+      setConvs(prev => {
+        const existing = new Set(prev.map(row => row.id));
+        return [...prev, ...data.filter((row: any) => !existing.has(row.id))];
+      });
+    } catch { setInboxPageError(true); }
+    finally { inboxPaging.current = false; }
+  };
+
+  useEffect(() => {
+    if (!composeOpen) return;
+    let cancelled = false;
+    api.get("/messaging/recipients").then(({ data }) => {
+      if (!cancelled) setUsers(data);
+    }).catch(() => {
+      if (!cancelled) Alert.alert("Couldn't load contacts", "Close this panel and try again.");
+    });
+    return () => { cancelled = true; };
+  }, [composeOpen]);
+
+  const markRead = useCallback((row: any) => {
+    if (!row || row.sender_id === userId || AppState.currentState === "background") return;
+    if (!pendingRead.current || pendingRead.current.conversation_id !== row.conversation_id || sortMessages(pendingRead.current, row) < 0) pendingRead.current = row;
+    if (readTimer.current) return;
+    readTimer.current = setTimeout(() => {
+      const latest = pendingRead.current;
+      pendingRead.current = null;
+      readTimer.current = null;
+      if (!latest || activeIdRef.current !== latest.conversation_id) return;
+      api.post(`/conversations/${latest.conversation_id}/read`, undefined, { params: { through: latest.id } }).catch(() => {});
+    }, 450);
+  }, [userId]);
+
   // Re-sync the open thread (used after a reconnect so nothing is missed).
   const resyncActive = useCallback(async () => {
     const id = activeIdRef.current;
     if (!id) return;
+    const version = threadVersion.current;
+    const previousNewest = newestMessage.current;
     try {
-      const r = await api.get(`/conversations/${id}/messages`);
-      setMessages(prev => {
-        const pendingLocal = prev.filter(m => m.pending || m.failed);
-        return [...r.data, ...pendingLocal];
-      });
-    } catch { /* thread keeps its current contents; user can pull the thread again */ }
-  }, []);
+      const { data } = await api.get(`/conversations/${id}/messages`, { params: { limit: PAGE_SIZE } });
+      if (threadVersion.current !== version) return;
+      const first = data[0];
+      const resetHistory = !historyCursor.current || (first && previousNewest && sortMessages(previousNewest, first) < 0);
+      if (resetHistory || !first) {
+        historyCursor.current = first ? `${first.created_at}|${first.id}` : null;
+        setHasOlder(data.length === PAGE_SIZE);
+      }
+      setMessages(prev => mergeMessages(prev.filter(m => m.pending || m.failed || (first && (!resetHistory || sortMessages(m, first) >= 0))), data));
+      markRead([...data].reverse().find(row => row.sender_id !== userId));
+      setThreadError("");
+    } catch (err: any) {
+      if (threadVersion.current !== version) return;
+      if ([401, 403, 404].includes(err?.response?.status)) {
+        recentThreads.current.delete(id);
+        historyCursor.current = null;
+        setHasOlder(false);
+        setMessages([]);
+      }
+      setThreadError("Couldn't load this conversation.");
+    }
+  }, [markRead, userId]);
+
+  const loadOlder = async () => {
+    const id = activeIdRef.current;
+    if (!id || !historyCursor.current || olderLoading) return;
+    const version = threadVersion.current;
+    const before = historyCursor.current;
+    setOlderLoading(true);
+    setOlderError(false);
+    try {
+      const { data } = await api.get(`/conversations/${id}/messages`, { params: { limit: PAGE_SIZE, before } });
+      if (threadVersion.current !== version || historyCursor.current !== before) return;
+      if (data.length) historyCursor.current = `${data[0].created_at}|${data[0].id}`;
+      setHasOlder(data.length === PAGE_SIZE);
+      setMessages(prev => mergeMessages(prev, data));
+    } catch { if (threadVersion.current === version) setOlderError(true); }
+    finally { if (threadVersion.current === version) setOlderLoading(false); }
+  };
 
   // ── WebSocket with exponential-backoff reconnect ──
   useEffect(() => {
     if (!userId) return;
-    mountedRef.current = true;
+    let stopped = false;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let lastResponse = 0;
+    let foreground = AppState.currentState !== "background";
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    seenEvents.current.clear();
+    unsent.current.clear();
     loadDirectory();
 
+    const sync = () => {
+      if (syncTimer || !foreground) return;
+      syncTimer = setTimeout(() => {
+        syncTimer = undefined;
+        loadDirectory(true);
+        resyncActive();
+      }, 350);
+    };
     const connect = async () => {
+      if (!foreground || stopped || wsRef.current) return;
       const t = await tokenStore.get("access_token");
-      if (!t || !mountedRef.current) return;
-      setConnection(prev => (prev === "online" ? prev : "connecting"));
+      if (!t || stopped || !foreground || wsRef.current) return;
+      setConnection("connecting");
       const ws = new WebSocket(wsUrl(t));
       wsRef.current = ws;
       ws.onopen = () => {
-        if (!mountedRef.current) return;
-        const wasRetry = reconnectAttempts.current > 0;
+        if (stopped || wsRef.current !== ws) return;
         reconnectAttempts.current = 0;
+        lastResponse = Date.now();
         setConnection("online");
-        if (wasRetry) { loadDirectory(true); resyncActive(); }
+        sync();
+        heartbeat = setInterval(() => {
+          if (Date.now() - lastResponse > 55000) ws.close();
+          else if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "ping" }));
+        }, 20000);
       };
       ws.onmessage = (e) => {
+        if (stopped || wsRef.current !== ws) return;
+        lastResponse = Date.now();
         try {
           const data = JSON.parse(e.data);
           if (data.type === "message") {
-            if (data.conversation_id === activeIdRef.current) {
-              setMessages(prev => prev.some(m => m.id === data.id) ? prev : [...prev, data]);
-              ws.send(JSON.stringify({ type: "read", conversation_id: data.conversation_id }));
+            if (seenEvents.current.has(data.id)) return;
+            if (data.sender_id === userId && data.client_id) unsent.current.delete(data.client_id);
+            seenEvents.current.add(data.id);
+            if (seenEvents.current.size > 500) seenEvents.current.delete(seenEvents.current.values().next().value!);
+            if (!inboxIds.current.has(data.conversation_id)) sync();
+            const viewing = data.conversation_id === activeIdRef.current && foreground;
+            if (viewing) {
+              setMessages(prev => mergeMessages(prev, [data]));
+              markRead(data);
             }
-            setConvs(prev => prev.map(c => c.id === data.conversation_id
-              ? { ...c, last_message: previewFor(data), last_sender_id: data.sender_id, last_read: false, unread_count: data.conversation_id === activeIdRef.current ? 0 : (c.unread_count || 0) + (data.sender_id === userId ? 0 : 1) }
-              : c));
-          } else if (data.type === "typing" && data.conversation_id === activeIdRef.current) {
-            setTyping(true); setTimeout(() => setTyping(false), 2500);
+            setConvs(prev => prev.map(c => c.id !== data.conversation_id || c.last_message_id === data.id ? c : {
+              ...c,
+              ...(Date.parse(data.created_at) >= Date.parse(c.last_message_at || c.updated_at) ? {
+                updated_at: Date.parse(data.created_at) >= Date.parse(c.updated_at) ? data.created_at : c.updated_at,
+                last_message_at: data.created_at, last_message_id: data.id,
+                last_message: previewFor({ ...data, type: data.message_type || data.type }),
+                last_sender_id: data.sender_id, last_read: false,
+              } : {}),
+              unread_count: viewing ? 0 : (c.unread_count || 0) + (data.sender_id === userId ? 0 : 1),
+            }));
+          } else if (data.type === "typing" && data.conversation_id === activeIdRef.current && data.user_id !== userId) {
+            if (typingTimer.current) clearTimeout(typingTimer.current);
+            setTyping(true);
+            typingTimer.current = setTimeout(() => setTyping(false), 2500);
           } else if (data.type === "read") {
-            // live read receipt: flip the inbox ✓✓ and, when the thread is
-            // open, mark my messages as read by that member
-            setConvs(prev => prev.map(c => c.id === data.conversation_id && c.last_sender_id === userId
-              ? { ...c, last_read: true }
-              : c));
+            setConvs(prev => prev.map(c => {
+              if (c.id !== data.conversation_id) return c;
+              if (data.user_id === userId && !data.through) return { ...c, unread_count: 0 };
+              if (data.user_id !== userId && !c.is_group && c.last_sender_id === userId
+                && (!data.through || c.last_message_id === data.through.id)) return { ...c, last_read: true };
+              return c;
+            }));
             if (data.conversation_id === activeIdRef.current) {
-              setMessages(prev => prev.map(m => m.sender_id === userId
+              setMessages(prev => prev.map(m => m.sender_id === userId && data.user_id !== userId && !m.pending
+                && (!data.through || sortMessages(m, data.through) <= 0)
                 ? { ...m, read_by: { ...(m.read_by || {}), [data.user_id]: data.read_at } }
                 : m));
             }
+          } else if (data.type === "sync" || data.type === "conversations:changed") {
+            sync();
           }
-        } catch {}
+        } catch { /* Ignore malformed events. */ }
       };
-      const scheduleReconnect = () => {
-        if (!mountedRef.current) return;
+      ws.onclose = async (event) => {
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
+        if (heartbeat) clearInterval(heartbeat);
+        if (stopped || !foreground) return;
         setConnection("offline");
-        const delay = Math.min(30000, 2000 * 2 ** reconnectAttempts.current);
+        if (event.code === 4001 || event.code === 1008 || reconnectAttempts.current === 2) {
+          await api.get("/auth/me").catch(() => {});
+        }
+        if (stopped || !foreground) return;
+        const delay = Math.min(30000, 1500 * 2 ** reconnectAttempts.current) * (0.75 + Math.random() * 0.5);
         reconnectAttempts.current += 1;
-        if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
         reconnectTimer.current = setTimeout(connect, delay);
       };
       ws.onerror = () => { try { ws.close(); } catch {} };
-      ws.onclose = scheduleReconnect;
+    };
+    const stopSocket = () => {
+      if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
+      if (heartbeat) clearInterval(heartbeat);
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) ws.close();
     };
     connect();
+    const appState = AppState.addEventListener("change", state => {
+      if (state === "background") {
+        foreground = false;
+        stopSocket();
+      } else if (state === "active" && !foreground) {
+        foreground = true;
+        connect();
+        sync();
+      }
+    });
+    const fallback = setInterval(() => {
+      if (!foreground) return;
+      sync();
+    }, 45000 + Math.random() * 15000);
 
     return () => {
-      mountedRef.current = false;
-      if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
-      const ws = wsRef.current;
-      if (ws) { ws.onclose = null; ws.close(); }
+      stopped = true;
+      appState.remove();
+      stopSocket();
+      clearInterval(fallback);
+      if (syncTimer) clearTimeout(syncTimer);
+      if (typingTimer.current) clearTimeout(typingTimer.current);
+      if (readTimer.current) clearTimeout(readTimer.current);
+      readTimer.current = null;
+      pendingRead.current = null;
     };
-  }, [userId, loadDirectory, resyncActive]);
+  }, [userId, loadDirectory, markRead, resyncActive]);
 
   const openConv = useCallback(async (c: any) => {
+    const switched = activeIdRef.current !== c.id;
+    const version = ++threadVersion.current;
+    activeIdRef.current = c.id;
+    if (switched) {
+      const cached = recentThreads.current.get(c.id) || [];
+      const pending = [...unsent.current.values()].filter(row => row.conversation_id === c.id);
+      setMessages(mergeMessages(cached, pending));
+      setText("");
+      historyCursor.current = null;
+      newestMessage.current = null;
+      setHasOlder(false);
+    }
+    setTyping(false);
+    if (typingTimer.current) clearTimeout(typingTimer.current);
     setError(""); setThreadError("");
+    setOlderError(false);
+    setOlderLoading(false);
     setActive(c);
+    setShowThreadSpinner(false);
     setThreadLoading(true);
     setConvs(prev => prev.map(x => x.id === c.id ? { ...x, unread_count: 0 } : x));
-    try {
-      const r = await api.get(`/conversations/${c.id}/messages`);
-      setMessages(r.data);
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 100);
-    } catch {
-      setMessages([]);
-      setThreadError("Couldn't load this conversation.");
-    } finally {
-      setThreadLoading(false);
-    }
-  }, []);
+    await resyncActive();
+    if (threadVersion.current === version) setThreadLoading(false);
+  }, [resyncActive]);
 
   const startWith = useCallback(async (otherId: string) => {
     setStarting(otherId);
     try {
       const r = await api.post("/conversations", { participant_ids: [otherId] });
       const c = r.data;
-      const refresh = await api.get("/conversations");
-      setConvs(refresh.data);
-      const enriched = refresh.data.find((x: any) => x.id === c.id) || c;
+      const { data: detail } = await api.get(`/conversations/${c.id}`);
+      const enriched = { ...detail, other_participant: detail.participants?.find((p: any) => p.id === otherId) };
+      setConvs(prev => [enriched, ...prev.filter(row => row.id !== c.id)]);
       await openConv(enriched);
     } finally {
       setStarting(null);
@@ -307,44 +563,61 @@ export default function Chat() {
           || conversation.participant_ids?.includes(requestedParticipant)
         ))
       : null;
-    if (!requestedConversation && !requestedParticipant) return;
+    if (!requestedConversation && !requestedParticipant && !params.conversationId) return;
     autoOpenedRef.current = true;
     if (requestedConversation || existingDirect) {
       openConv(requestedConversation || existingDirect);
       return;
     }
+    if (!requestedParticipant && params.conversationId) {
+      api.get(`/conversations/${params.conversationId}`).then(({ data }) => {
+        openConv({ ...data, other_participant: data.participants?.find((p: any) => p.id !== userId) });
+      }).catch(() => setError("Could not open the requested conversation."));
+      return;
+    }
     startWith(requestedParticipant).catch((e: any) => {
       setError(e?.response?.data?.detail || "Could not open the requested conversation.");
     });
-  }, [convs, directoryLoaded, openConv, params.conversationId, params.participantId, startWith]);
+  }, [convs, directoryLoaded, openConv, params.conversationId, params.participantId, startWith, userId]);
 
   // ── Optimistic send with persistent failed-message retry ──
+  const applySent = useCallback((id: string, row: any) => {
+    setConvs(prev => prev.map(c => {
+      if (c.id !== id || c.last_message_id === row.id || Date.parse(c.last_message_at || "") > Date.parse(row.created_at)) return c;
+      return { ...c, updated_at: row.created_at, last_message_at: row.created_at, last_message_id: row.id,
+        last_message: previewFor({ ...row, type: row.message_type || row.type }), last_sender_id: row.sender_id, last_read: false };
+    }));
+  }, []);
+
   const sendContent = useCallback(async (content: string, reuseLocalId?: string) => {
     if (!active) return;
     const localId = reuseLocalId || `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const optimistic = {
-      id: localId, content, sender_id: userId,
+      id: localId, content, sender_id: userId, conversation_id: active.id,
       created_at: new Date().toISOString(), pending: true, failed: false,
     };
+    unsent.current.set(localId, optimistic);
     setMessages(prev => {
       const without = prev.filter(m => m.id !== localId);
       return [...without, optimistic];
     });
-    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
+    setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 50);
     setSending(true);
     try {
-      const response = await api.post(`/conversations/${active.id}/messages`, { content });
-      setMessages(prev => {
-        const replaced = prev.map(m => (m.id === localId ? response.data : m));
-        return replaced.filter((m, i, arr) => arr.findIndex(x => x.id === m.id) === i);
-      });
-      setConvs(prev => prev.map(c => c.id === active.id ? { ...c, last_message: previewFor(response.data), last_sender_id: userId, last_read: false } : c));
+      const response = await api.post(`/conversations/${active.id}/messages`, { content, client_id: localId });
+      unsent.current.delete(localId);
+      if (activeIdRef.current === active.id) setMessages(prev => mergeMessages(prev.filter(m => m.id !== localId), [response.data]));
+      applySent(active.id, response.data);
     } catch {
-      setMessages(prev => prev.map(m => m.id === localId ? { ...m, pending: false, failed: true } : m));
+      if (unsent.current.has(localId)) {
+        const failed = { ...optimistic, pending: false, failed: true };
+        unsent.current.set(localId, failed);
+        if (activeIdRef.current === active.id) setMessages(prev => prev.map(m => m.id === localId ? failed : m));
+      }
     } finally {
       setSending(false);
     }
-  }, [active, userId]);
+  }, [active, applySent, userId]);
 
   const sendAttachment = useCallback(async (asset: PickedAsset, msgType: "image" | "document") => {
     if (!active) return;
@@ -355,9 +628,9 @@ export default function Chat() {
         content: "", type: msgType,
         attachment: { file_id: uploaded.id, name: uploaded.name, size: uploaded.size, content_type: uploaded.content_type },
       });
-      setMessages(prev => [...prev, response.data]);
-      setConvs(prev => prev.map(c => c.id === active.id ? { ...c, last_message: previewFor(response.data), last_sender_id: userId, last_read: false } : c));
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
+      if (activeIdRef.current === active.id) setMessages(prev => mergeMessages(prev, [response.data]));
+      applySent(active.id, response.data);
+      setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 50);
     } catch {
       Alert.alert("Couldn't send attachment", "Try again in a moment.");
     } finally {
@@ -415,9 +688,9 @@ export default function Chat() {
         content: "", type: "voice",
         attachment: { file_id: uploaded.id, name: uploaded.name, size: uploaded.size, content_type: uploaded.content_type, duration: durationSec },
       });
-      setMessages(prev => [...prev, response.data]);
-      setConvs(prev => prev.map(c => c.id === active.id ? { ...c, last_message: previewFor(response.data), last_sender_id: userId, last_read: false } : c));
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 50);
+      if (activeIdRef.current === active.id) setMessages(prev => mergeMessages(prev, [response.data]));
+      applySent(active.id, response.data);
+      setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 50);
     } catch {
       Alert.alert("Couldn't send voice message", "Try again in a moment.");
     } finally {
@@ -443,7 +716,8 @@ export default function Chat() {
   const onType = (v: string) => {
     setText(v);
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN && active) {
+    if (v.trim() && ws && ws.readyState === WebSocket.OPEN && active && Date.now() - typingAt.current > 1800) {
+      typingAt.current = Date.now();
       ws.send(JSON.stringify({ type: "typing", conversation_id: active.id }));
     }
   };
@@ -497,8 +771,8 @@ export default function Chat() {
   const unreadTotal = unarchivedConvs.reduce((sum, c) => sum + (c.unread_count || 0), 0);
   const visibleConvs = (filter === "archived" ? archivedConvs : unarchivedConvs)
     .filter(c => filter === "all" || filter === "archived" ? true : filter === "unread" ? (c.unread_count || 0) > 0 : !!c.is_group)
-    .slice()
-    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+    .filter(c => !inboxSearch.trim() || `${c.title || c.other_participant?.full_name || ""} ${c.last_message || ""}`.toLowerCase().includes(inboxSearch.trim().toLowerCase()))
+    .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || Date.parse(b.updated_at) - Date.parse(a.updated_at));
 
   const connectionBanner = connection === "offline" ? (
     <View testID="chat-connection-banner" style={s.offlineBanner} accessibilityLiveRegion="polite">
@@ -527,6 +801,14 @@ export default function Chat() {
           </Pressable>
         </View>
         {connectionBanner}
+        {!loading && !loadError && (
+          <View style={s.inboxSearch}>
+            <Search size={18} color={colors.mutedFg} />
+            <TextInput value={inboxSearch} onChangeText={setInboxSearch} placeholder="Search conversations"
+              placeholderTextColor={colors.mutedFg} style={s.inboxSearchInput} accessibilityLabel="Search conversations" />
+            {!!inboxSearch && <Pressable hitSlop={10} onPress={() => setInboxSearch("")} accessibilityLabel="Clear search"><X size={18} color={colors.mutedFg} /></Pressable>}
+          </View>
+        )}
         {!loading && !loadError && (
           <View style={s.filterRow}>
             {([
@@ -571,9 +853,21 @@ export default function Chat() {
             </Card>
           </View>
         ) : (
-        <ScrollView contentContainerStyle={{ paddingBottom: isPatient || isSponsorLike || isClinical ? 120 : spacing.xxl }}>
-          {error ? <Small color={colors.destructive} style={{ marginHorizontal: spacing.md, marginVertical: spacing.sm }}>{error}</Small> : null}
-          {visibleConvs.map(c => {
+        <FlatList
+          data={visibleConvs}
+          keyExtractor={c => c.id}
+          contentContainerStyle={{ paddingBottom: isPatient || isSponsorLike || isClinical ? 120 : spacing.xxl }}
+          keyboardShouldPersistTaps="handled"
+          refreshing={false}
+          onRefresh={() => loadDirectory()}
+          ListHeaderComponent={error ? <Small color={colors.destructive} style={{ margin: spacing.md }}>{error}</Small> : null}
+          ListFooterComponent={hasMoreInbox ? (
+            <Pressable onPress={loadMoreInbox} style={[s.retryBtn, { marginHorizontal: spacing.md }]} accessibilityRole="button">
+              <Small color={colors.primary} weight="700">{inboxPageError ? "Retry loading chats" : "Load more chats"}</Small>
+            </Pressable>
+          ) : null}
+          ListEmptyComponent={<View style={s.emptyInbox}><Small color={colors.mutedFg}>No chats found</Small></View>}
+          renderItem={({ item: c }) => {
             const other = c.other_participant;
             const name = c.title || other?.full_name || "Conversation";
             const isSupport = !c.is_group && other?.role === "admin";
@@ -596,13 +890,13 @@ export default function Chat() {
                 </View>
                 <View style={s.convRowContent}>
                   <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-                    <Body weight={isUnread ? "700" : "600"} style={{ flex: 1, fontSize: 13.5 }} numberOfLines={1}>{name}</Body>
+                    <Body weight={isUnread ? "700" : "600"} style={{ flex: 1, fontSize: 15 }} numberOfLines={1}>{name}</Body>
                     {timestamp ? <Small color={isUnread ? colors.primary : colors.mutedFg} style={{ fontSize: 9.5, fontFamily: isUnread ? fonts.bold : fonts.regular }}>{timestamp}</Small> : null}
                   </View>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 }}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flex: 1, minWidth: 0 }}>
                       {lastFromSelf && !!c.last_message && <CheckCheck size={12} color={c.last_read ? colors.accent : colors.mutedFg + "99"} />}
-                      <Small numberOfLines={1} color={isUnread ? colors.foreground + "BF" : colors.mutedFg} style={{ flexShrink: 1, fontSize: 10.5, fontFamily: isUnread ? fonts.medium : fonts.regular }}>
+                      <Small numberOfLines={1} color={isUnread ? colors.foreground + "BF" : colors.mutedFg} style={{ flexShrink: 1, fontSize: 12, fontFamily: isUnread ? fonts.medium : fonts.regular }}>
                         {prefix ? <Small color={colors.foreground + "A6"} style={{ fontFamily: fonts.medium }}>{prefix}</Small> : null}
                         {c.last_message || "Start chatting"}
                       </Small>
@@ -620,14 +914,8 @@ export default function Chat() {
                 </View>
               </Pressable>
             );
-          })}
-          {visibleConvs.length === 0 && (
-            <View style={{ alignItems: "center", justifyContent: "center", paddingVertical: 80, gap: 12, paddingHorizontal: spacing.lg }}>
-              <Search size={40} color={colors.mutedFg + "66"} />
-              <Small color={colors.mutedFg}>No chats found</Small>
-            </View>
-          )}
-        </ScrollView>
+          }}
+        />
         )}
 
         {/* Inbox overflow menu (kebab in the header) */}
@@ -643,7 +931,12 @@ export default function Chat() {
               </Pressable>
               <Pressable
                 testID="chat-menu-notifications"
-                onPress={() => { setInboxMenuOpen(false); Alert.alert("Coming soon", "Notification settings will be available in a future update."); }}
+                onPress={() => {
+                  setInboxMenuOpen(false);
+                  // Chat pushes follow the person's notification settings (push on/off): open them.
+                  if (isPatient) router.push({ pathname: "/(app)/patient/profile", params: { section: "notification-prefs" } });
+                  else router.push("/(app)/clinical/profile/notifications");
+                }}
                 style={[s.menuRow, { borderTopWidth: 1, borderTopColor: colors.border }]}
               >
                 <Body weight="600">Notification settings</Body>
@@ -870,13 +1163,29 @@ export default function Chat() {
       ? "typing…"
       : active.is_group
         ? `${groupSubline}${onlineCount ? ` · ${onlineCount} online` : ""}`
-        : other?.is_online ? "online" : "offline";
+        : other?.role?.toUpperCase() || "Direct message";
+  const searchWords = threadSearch?.trim().toLowerCase() || "";
+  const shownMessages = searchWords
+    ? messages.filter((m) => `${previewFor(m)} ${m?.sender_name || ""}`.toLowerCase().includes(searchWords))
+    : messages;
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
+      <Modal visible={!!photo} onRequestClose={() => setPhoto(null)} animationType="fade">
+        <SafeAreaView style={{ flex: 1, backgroundColor: colors.primaryDeep }}>
+          <View style={s.header}>
+            <Pressable onPress={() => setPhoto(null)} style={s.headerIconBtn} accessibilityLabel="Close photo">
+              <X size={24} color={colors.primaryFg} />
+            </Pressable>
+            <Body color={colors.primaryFg} numberOfLines={1} style={{ marginLeft: 12, flex: 1 }}>{photo?.name}</Body>
+          </View>
+          {photo?.uri ? <Image source={{ uri: photo.uri }} resizeMode="contain" style={{ flex: 1 }} />
+            : <ActivityIndicator color={colors.primaryFg} style={{ flex: 1 }} />}
+        </SafeAreaView>
+      </Modal>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
         <View style={s.header}>
-          <Pressable onPress={() => setActive(null)} hitSlop={12}><ChevronLeft size={24} color={colors.primaryFg} /></Pressable>
+          <Pressable onPress={() => { activeIdRef.current = undefined; threadVersion.current += 1; setThreadSearch(null); setActive(null); }} hitSlop={12}><ChevronLeft size={24} color={colors.primaryFg} /></Pressable>
           <Pressable testID="chat-header-info" onPress={() => router.push({ pathname: "/(app)/conversation/[id]", params: { id: active.id } })} style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
             <View style={s.threadAvatar}>
               {active.is_group
@@ -895,52 +1204,46 @@ export default function Chat() {
           </Pressable>
         </View>
         {connectionBanner}
+        {threadSearch !== null && (
+          <View style={[s.inboxSearch, { marginBottom: 8 }]}>
+            <Search size={18} color={colors.mutedFg} />
+            <TextInput testID="chat-thread-search" value={threadSearch} onChangeText={setThreadSearch} autoFocus
+              placeholder="Search in this conversation" placeholderTextColor={colors.mutedFg}
+              style={s.inboxSearchInput} accessibilityLabel="Search in this conversation" />
+            <Pressable hitSlop={10} onPress={() => setThreadSearch(null)} accessibilityLabel="Close search"><X size={18} color={colors.mutedFg} /></Pressable>
+          </View>
+        )}
 
-        {threadLoading ? (
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10 }}>
-            <ActivityIndicator color={colors.primary} />
-            <Small color={colors.mutedFg}>Loading conversation…</Small>
-          </View>
-        ) : threadError ? (
-          <View style={{ flex: 1, padding: spacing.md }}>
-            <Card>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <AlertTriangle size={18} color={colors.destructive} />
-                <Body weight="600" style={{ flex: 1 }}>{threadError}</Body>
-              </View>
-              <Pressable testID="thread-retry" onPress={() => openConv(active)} style={s.retryBtn}>
-                <RefreshCcw size={14} color={colors.primary} />
-                <Small weight="700" color={colors.primary}>Retry</Small>
-              </Pressable>
-            </Card>
-          </View>
-        ) : (
         <FlatList
+          key={active.id}
           ref={listRef}
-          data={messages}
+          inverted
+          data={[...shownMessages].reverse()}
           keyExtractor={(m) => m.id}
+          style={{ backgroundColor: colors.surface }}
           contentContainerStyle={{ padding: spacing.md, gap: 8 }}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
-          ListHeaderComponent={active.is_group ? (
-            <View style={{ alignItems: "center", paddingVertical: 8 }}>
-              <View style={s.encryptedPill}>
-                <Small color={colors.mutedFg} style={{ fontSize: 11, textAlign: "center" }}>
-                  Encrypted in transit and at rest · shared with all {memberCount} organization members.
-                </Small>
-              </View>
-            </View>
+          maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 60 }}
+          ListFooterComponent={hasOlder ? (
+            <Pressable onPress={loadOlder} disabled={olderLoading} style={s.historyButton} accessibilityRole="button">
+              {olderLoading ? <ActivityIndicator color={colors.primary} /> : <Small color={colors.primary} weight="700">{olderError ? "Retry loading messages" : "Load earlier messages"}</Small>}
+            </Pressable>
           ) : null}
-          ListEmptyComponent={
+          ListEmptyComponent={threadError ? null : threadLoading ? (
+            showThreadSpinner ? <ActivityIndicator color={colors.primary} accessibilityLabel="Loading messages" /> : null
+          ) : (
             <View style={{ alignItems: "center", paddingTop: spacing.xl }}>
-              <Small color={colors.mutedFg}>No messages yet — say hello.</Small>
+              <Small color={colors.mutedFg}>{threadSearch?.trim() ? "No loaded message matches. Load earlier messages to search further back." : "No messages yet — say hello."}</Small>
             </View>
-          }
-          renderItem={({ item }) => {
+          )}
+          renderItem={({ item, index }) => {
+            const older = shownMessages[shownMessages.length - index - 2];
+            const showDay = !older || new Date(older.created_at).toDateString() !== new Date(item.created_at).toDateString();
             const mine = item.sender_id === user?.id;
             const senderName = active.is_group && !mine
               ? (active.participants || []).find((p: any) => p.id === item.sender_id)?.full_name
               : null;
-            const isRead = mine && item.read_by && Object.keys(item.read_by).some((id: string) => id !== userId);
+            const recipients = (active.participant_ids || []).filter((id: string) => id !== userId);
+            const isRead = mine && recipients.length > 0 && recipients.every((id: string) => item.read_by?.[id]);
             const bubble = (
               <View style={[s.bubble, mine ? s.bubbleMine : s.bubbleOther, item.failed && s.bubbleFailed]}>
                 {senderName ? <Small style={{ marginBottom: 2, fontFamily: fonts.bold, fontSize: 12 }} color={senderColor(senderName)}>{senderName}</Small> : null}
@@ -950,7 +1253,7 @@ export default function Chat() {
                   ) : item.type === "image" ? (
                     <Pressable
                       testID={`attachment-${item.id}`}
-                      onPress={() => downloadFile({ id: item.attachment.file_id, name: item.attachment.name, content_type: item.attachment.content_type }).catch(() => Alert.alert("Couldn't open file", "Try again in a moment."))}
+                      onPress={() => setPhoto({ id: item.attachment.file_id, name: item.attachment.name })}
                       style={[s.imageBox, { backgroundColor: mine ? colors.overlay10 : colors.surface }]}
                     >
                       <CameraIcon size={32} color={mine ? colors.primaryFg + "99" : colors.mutedFg + "B3"} />
@@ -990,22 +1293,38 @@ export default function Chat() {
                 </View>
               </View>
             );
-            if (!item.failed) return bubble;
+            if (!item.failed && !showDay) return bubble;
             return (
+              <View style={{ gap: 8 }}>
+                {showDay && <Small style={s.historyButton} color={colors.mutedFg}>{dayLabel(item.created_at)}</Small>}
+                {!item.failed ? bubble : (
               <Pressable
                 testID={`retry-msg-${item.id}`}
                 onPress={() => sendContent(item.content, item.id)}
-                onLongPress={() => setMessages(prev => prev.filter(m => m.id !== item.id))}
+                onLongPress={() => {
+                  unsent.current.delete(item.id);
+                  setMessages(prev => prev.filter(m => m.id !== item.id));
+                }}
               >
                 {bubble}
                 <Small color={colors.destructive} style={{ alignSelf: "flex-end", marginTop: 2, fontSize: 10 }}>
                   Tap to retry · long-press to discard
                 </Small>
               </Pressable>
+                )}
+              </View>
             );
           }}
         />
-        )}
+        {threadError ? (
+          <View style={s.threadError}>
+            <AlertTriangle size={16} color={colors.destructive} />
+            <Small style={{ flex: 1 }} color={colors.destructive}>{threadError}</Small>
+            <Pressable testID="thread-retry" onPress={() => openConv(active)} accessibilityRole="button" hitSlop={8}>
+              <Small weight="700" color={colors.primary}>Retry</Small>
+            </Pressable>
+          </View>
+        ) : null}
 
         {emojiRowOpen && (
           <View style={s.emojiRow}>
@@ -1022,9 +1341,15 @@ export default function Chat() {
               <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: colors.destructive }} />
               <Small color={colors.destructive} style={{ fontFamily: fonts.mono, fontSize: 13 }}>Recording… {fmtDuration(recordingTime)}</Small>
             </View>
-            <Pressable testID="chat-recording-stop" onPress={stopAndSendRecording} hitSlop={10}>
-              <Small color={colors.destructive} style={{ fontFamily: fonts.bold, fontSize: 13 }}>Stop</Small>
-            </Pressable>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 18 }}>
+              <Pressable testID="chat-recording-cancel" onPress={cancelRecording} hitSlop={10}>
+                <Small color={colors.mutedFg} style={{ fontFamily: fonts.bold, fontSize: 13 }}>Cancel</Small>
+              </Pressable>
+              <Pressable testID="chat-recording-stop" onPress={stopAndSendRecording} hitSlop={10} style={s.recordingSend}>
+                <Send size={15} color={colors.primaryFg} />
+                <Small color={colors.primaryFg} style={{ fontFamily: fonts.bold, fontSize: 13 }}>Send</Small>
+              </Pressable>
+            </View>
           </View>
         )}
         {attachMenuOpen && !recording && (
@@ -1055,7 +1380,7 @@ export default function Chat() {
               </Pressable>
               <Pressable
                 testID="chat-thread-menu-search"
-                onPress={() => { setThreadMenuOpen(false); Alert.alert("Coming soon", "Searching within a conversation will be available in a future update."); }}
+                onPress={() => { setThreadMenuOpen(false); setThreadSearch(""); }}
                 style={[s.menuRow, { borderTopWidth: 1, borderTopColor: colors.border }]}
               >
                 <Body weight="600">Search in conversation</Body>
@@ -1070,7 +1395,7 @@ export default function Chat() {
             <Pressable testID="chat-emoji-toggle" onPress={() => { setAttachMenuOpen(false); setEmojiRowOpen((v) => !v); }} hitSlop={8}>
               <Smile size={20} color={colors.mutedFg} />
             </Pressable>
-            <TextInput testID="chat-input" placeholder="Message" placeholderTextColor={colors.mutedFg + "99"} value={text} onChangeText={onType} style={s.textInput} multiline />
+            <TextInput testID="chat-input" placeholder="Message" placeholderTextColor={colors.mutedFg + "99"} value={text} onChangeText={onType} style={s.textInput} maxLength={5000} accessibilityLabel="Message" multiline />
             <Pressable testID="chat-attach-toggle" onPress={() => { setEmojiRowOpen(false); setAttachMenuOpen((v) => !v); }} hitSlop={8}>
               <Paperclip size={20} color={colors.mutedFg} />
             </Pressable>
@@ -1087,24 +1412,17 @@ export default function Chat() {
           ) : (
             <Pressable
               testID="chat-mic"
-              onPressIn={startRecording}
-              onPressOut={stopAndSendRecording}
-              onLongPress={cancelRecording}
+              accessibilityRole="button"
+              accessibilityLabel={recording ? "Stop and send voice message" : "Record a voice message"}
+              onPress={recording ? stopAndSendRecording : startRecording}
               disabled={sending}
               style={[s.sendBtn, recording && { backgroundColor: colors.destructive }, sending && { opacity: 0.5 }]}
             >
-              <Mic size={20} color={colors.primaryFg} />
+              {recording ? <Square size={16} color={colors.primaryFg} fill={colors.primaryFg} /> : <Mic size={20} color={colors.primaryFg} />}
             </Pressable>
           )}
         </View>
       </KeyboardAvoidingView>
-      {isClinical && (
-        <PiBottomNav
-          active="messages"
-          calendarRole={clinicalNavRole}
-          role={clinicalNavRole}
-        />
-      )}
     </SafeAreaView>
   );
 }
@@ -1126,21 +1444,26 @@ const s = StyleSheet.create({
   filterChipOn: { backgroundColor: colors.primary },
   archivedRow: { flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 10, backgroundColor: colors.background, borderBottomWidth: 1, borderBottomColor: colors.border },
   convRow: { flexDirection: "row", alignItems: "center", gap: 11, paddingLeft: 13, paddingRight: 11 },
-  convRowContent: { flex: 1, minWidth: 0, borderBottomWidth: 1, borderBottomColor: colors.border + "B3", paddingVertical: 10 },
-  encryptedPill: { maxWidth: "82%", backgroundColor: colors.card + "E6", borderWidth: 1, borderColor: colors.border, borderRadius: radii.sm, paddingHorizontal: 12, paddingVertical: 6, ...shadows.sm },
+  convRowContent: { flex: 1, minWidth: 0, borderBottomWidth: 1, borderBottomColor: colors.border + "B3", paddingVertical: 13 },
+  inboxSearch: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, marginHorizontal: 14, marginTop: 12, backgroundColor: colors.surface, borderRadius: 16 },
+  inboxSearchInput: { flex: 1, height: 43, color: colors.foreground, fontSize: 15 },
+  emptyInbox: { alignItems: "center", paddingVertical: 56 },
+  historyButton: { alignSelf: "center", paddingVertical: 10, paddingHorizontal: 15, backgroundColor: colors.card, borderRadius: 18 },
   modalOverlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.45)", justifyContent: "flex-end" },
   modalSheet: { backgroundColor: colors.card, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: spacing.md, paddingBottom: spacing.xl },
   flagBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 11, borderRadius: 999, borderWidth: 1, borderColor: colors.primary + "44", backgroundColor: colors.primary + "0D" },
   flagBtnOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   composeSearch: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 14, paddingHorizontal: 12 },
   retryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 12, paddingVertical: 10, borderRadius: 999, borderWidth: 1, borderColor: colors.primary + "44", backgroundColor: colors.primary + "0D" },
-  inputBar: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", gap: 8, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: colors.surface },
+  inputBar: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", gap: 8, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border },
   inputError: { width: "100%" },
+  threadError: { flexDirection: "row", alignItems: "center", gap: 8, padding: spacing.sm, backgroundColor: colors.surface },
   inputPill: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, borderRadius: radii.pill, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 12, minHeight: 44 },
   textInput: { flex: 1, maxHeight: 100, paddingVertical: 10, color: colors.foreground, fontSize: 15 },
   sendBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
   imageBox: { width: 208, height: 160, borderRadius: radii.sm, margin: 2, alignItems: "center", justifyContent: "center", gap: 4, overflow: "hidden" },
   docBox: { flexDirection: "row", alignItems: "center", gap: 12, margin: 2, borderRadius: radii.sm, paddingHorizontal: 10, paddingVertical: 8, minWidth: 160 },
+  recordingSend: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.primary, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999 },
   recordingBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: spacing.md, paddingVertical: 12, backgroundColor: colors.card, borderTopWidth: 1, borderTopColor: colors.border },
   emojiRow: { flexDirection: "row", flexWrap: "wrap", gap: 4, paddingHorizontal: spacing.md, paddingVertical: 8, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
   attachRow: { flexDirection: "row", gap: 24, paddingHorizontal: 20, paddingVertical: 14, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.card },

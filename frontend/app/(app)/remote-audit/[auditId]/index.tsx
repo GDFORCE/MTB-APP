@@ -8,8 +8,9 @@
 // the verdict" invites deciding before reading.
 import React, { useCallback, useMemo, useState } from "react";
 import {
-  ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View,
+  ActivityIndicator, Pressable, ScrollView, StyleSheet, View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import {
   Camera, ClipboardCheck, Clock, FileText, MessageSquare, ShieldCheck, Upload, Video,

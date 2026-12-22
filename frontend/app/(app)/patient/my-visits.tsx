@@ -7,6 +7,7 @@ import { colors, spacing, radii, dawnGradient, fonts } from "@/src/theme/tokens"
 import { Eyebrow, H1, Body, Small, Card } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
+import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";
 
@@ -24,7 +25,8 @@ export default function MyVisits() {
   useEffect(() => {
     (async () => {
       try {
-        const [t, v] = await Promise.all([api.get("/trials"), api.get("/visits/mine")]);
+        // A protocol-brief patient's visits are worked out from their schedule; everyone else's from /visits/mine.
+        const [t, v] = await Promise.all([api.get("/trials"), fetchMyVisits()]);
         const visitRows = Array.isArray(v.data) ? v.data : [];
         const enrolledIds = new Set(visitRows.map((row: any) => row.trial_id).filter(Boolean));
         setTrials((Array.isArray(t.data) ? t.data : []).filter((row: any) => enrolledIds.has(row.id)));
@@ -141,7 +143,7 @@ export default function MyVisits() {
                   <Small color={colors.mutedFg}>{formatVisitTiming(v)}</Small>
                   <View style={{ flexDirection: "row", gap: 12, marginTop: 4 }}>
                     <Small><CalIcon size={11} color={colors.mutedFg} /> {v.scheduled_date ? formatIsoCalendarDate(v.scheduled_date) : "Date pending"}</Small>
-                    {!!v.scheduled_date && <Small><Clock size={11} color={colors.mutedFg} /> {fmtTime(v.scheduled_date)}</Small>}
+                    {!!v.scheduled_date && String(v.scheduled_date).length > 10 && <Small><Clock size={11} color={colors.mutedFg} /> {fmtTime(v.scheduled_date)}</Small>}
                   </View>
                 </View>
                 <ChevronRight size={16} color={colors.mutedFg} />

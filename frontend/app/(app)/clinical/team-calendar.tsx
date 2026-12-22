@@ -1,12 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, ScrollView, Pressable, StyleSheet, StatusBar, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { useRouter, useLocalSearchParams, useFocusEffect } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import {
   ChevronLeft, ChevronRight, RotateCw, Settings, Building2,
   CalendarDays, Clock, Stethoscope, AlertTriangle, Users,
 } from "lucide-react-native";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { colors, spacing, radii, fonts, shadows, dawnGradient } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
@@ -25,12 +26,18 @@ const addMonths = (d: Date, n: number) => { const x = new Date(d); x.setMonth(x.
 const firstOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
 const lastOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth() + 1, 0);
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-const startOfWeek = (d: Date) => addDays(startOfDay(d), -d.getDay());
-// Some backend paths (legacy fallback) emit tz-NAIVE ISO like "2025-05-19T00:00:00".
-// JS parses those as LOCAL time, so UTC getters shift the day back in positive-offset
-// zones (IST midnight → previous day). If the string carries no tz designator (no 'Z'
-// and no ±HH:MM offset), treat it as UTC by appending 'Z' before parsing.
-const parseISO = (iso: string) => new Date(/(?:Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`);
+// weekStartsOn: 0 = Sunday, 1 = Monday (calendar settings).
+const startOfWeek = (d: Date, weekStartsOn = 0) => addDays(startOfDay(d), -((d.getDay() - weekStartsOn + 7) % 7));
+// Backend dates come three ways: a plain day ("2026-12-22", brief schedules), a tz-NAIVE
+// datetime ("2026-05-19T00:00:00", legacy) or a full ISO with an offset. Hermes (the app's
+// engine) returns Invalid Date for a bare "2026-12-22Z", so a date-only value must gain a
+// time before the 'Z'. We normalise every no-tz value to full UTC ISO; a visit with an
+// offset is left as-is. Without this, brief-schedule visits parsed to Invalid Date and never
+// landed on a calendar day (they silently disappeared from Team Calendar).
+const parseISO = (iso: string) => {
+  const full = iso.includes("T") ? iso : `${iso}T00:00:00`;
+  return new Date(/(?:Z|[+-]\d{2}:?\d{2})$/.test(full) ? full : `${full}Z`);
+};
 
 type Visit = {
   id: string; name?: string; visit_number?: number; seq?: number;
@@ -83,6 +90,15 @@ export default function TeamCalendar() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [view, setView] = useState<ViewMode>(initialView);
+  // Calendar settings: the view it opens in (unless a link asked for one) and the first day of the week.
+  const [weekStartsOn, setWeekStartsOn] = useState(0);
+  useEffect(() => {
+    api.get("/preferences").then(({ data }) => {
+      const pref = data?.calendar_default_view;
+      if (!params.initialView && (pref === "day" || pref === "week")) setView(pref);
+      setWeekStartsOn(data?.week_start === "monday" ? 1 : 0);
+    }).catch(() => undefined);
+  }, [params.initialView]);
 
   const today = useMemo(() => startOfDay(new Date()), []);
   const [selected, setSelected] = useState<Date>(today);
@@ -113,6 +129,14 @@ export default function TeamCalendar() {
     }
   }, [anchorKey]);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
+  // Also refresh on return: a visit updated on another screen (the update sheet) must
+  // not stay stale here. Skip the first focus so it does not double-load on mount.
+  const mounted = useRef(false);
+  useFocusEffect(useCallback(() => {
+    if (mounted.current) void load();
+    else mounted.current = true;
+  }, [load]));
 
   // Group visits by day-key (UTC).
   const byDay = useMemo(() => {
@@ -129,7 +153,7 @@ export default function TeamCalendar() {
   const todayKey = ymdLocal(today);
 
   // ── Month grid ──
-  const gridStart = firstOfMonth(month).getDay();
+  const gridStart = (firstOfMonth(month).getDay() - weekStartsOn + 7) % 7;
   const daysInMonth = lastOfMonth(month).getDate();
   const cells: (number | null)[] = Array(gridStart).fill(null);
   for (let d = 1; d <= daysInMonth; d++) cells.push(d);
@@ -138,7 +162,7 @@ export default function TeamCalendar() {
   for (let i = 0; i < cells.length; i += 7) weekRows.push(cells.slice(i, i + 7));
 
   // ── Week strip ──
-  const weekStart = startOfWeek(selected);
+  const weekStart = startOfWeek(selected, weekStartsOn);
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const weekVisitCount = weekDays.reduce((sum, d) => sum + visitsOn(d).length, 0);
   const missedThisWeek = weekDays.reduce(
@@ -173,9 +197,6 @@ export default function TeamCalendar() {
       <View style={s.appbar}>
         <SafeAreaView edges={["top"]}>
           <View style={s.appbarRow}>
-            <Pressable testID="team-cal-back" onPress={() => router.back()} hitSlop={10} style={s.appbarBtn}>
-              <ChevronLeft size={22} color={colors.primaryFg} />
-            </Pressable>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={s.eyebrowLight}>SITE SCHEDULE</Text>
               <Text style={s.appbarTitle}>Team Calendar</Text>
@@ -237,7 +258,7 @@ export default function TeamCalendar() {
               <>
                 <View style={s.monthCard}>
                   <View style={s.weekHeaderRow}>
-                    {WEEKDAYS.map((d, i) => <Text key={i} style={s.weekHeaderCell}>{d}</Text>)}
+                    {[...WEEKDAYS.slice(weekStartsOn), ...WEEKDAYS.slice(0, weekStartsOn)].map((d, i) => <Text key={i} style={s.weekHeaderCell}>{d}</Text>)}
                   </View>
                   {weekRows.map((row, wi) => (
                     <View key={wi} style={s.gridRow}>

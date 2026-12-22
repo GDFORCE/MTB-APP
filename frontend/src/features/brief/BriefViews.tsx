@@ -195,7 +195,7 @@ export function BriefDetails({ view, initial = "overview", onRewrite, rewriting 
         </View>
         <Text style={s.meta}>{`Entered ${i.stage === "initial" ? "at enrolment" : i.stage === "any" ? "whenever it happens"
           : i.stage === "ongoing" ? "as it happens" : `at ${i.stage}`}${i.triggers.length ? ` · drives ${i.triggers.join(", ")}` : ""}`}</Text>
-        {!!i.choices?.length && <View style={s.row}>{i.choices.map((c) => <Chip key={c} label={c} on={false} onPress={() => {}} />)}</View>}
+        {!!i.choices?.length && <View style={s.row}>{i.choices.map((c) => <Chip key={c} label={c} on={false} />)}</View>}
         {!!i.note && <Text style={[s.meta, { color: G.ink }]}>{i.note}</Text>}
       </View>)}
     </View>}
@@ -309,7 +309,7 @@ export function BriefSchedule({ view, legend, onRewrite, rewriting }: {
 const d = StyleSheet.create({
   chipRow: { flexDirection: "row", gap: 8, marginTop: 18 },
   chip: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, minHeight: 44 },
-  chipOk: { backgroundColor: "#F2F7EE" },
+  chipOk: { backgroundColor: "#F1F6FD" },
   chipWarn: { backgroundColor: G.amberBg },
   chipLine: { borderWidth: 1, borderColor: G.line },
   chipText: { color: G.ink, fontFamily: fonts.medium, fontSize: 13, flexShrink: 1 },

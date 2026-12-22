@@ -67,7 +67,7 @@ export function UnsavedTrialPrompt() {
 }
 
 const st = StyleSheet.create({
-  backdrop: { flex: 1, backgroundColor: "rgba(16, 32, 24, 0.45)", alignItems: "center", justifyContent: "center", padding: 24 },
+  backdrop: { flex: 1, backgroundColor: "rgba(15, 27, 45, 0.45)", alignItems: "center", justifyContent: "center", padding: 24 },
   card: { width: "100%", maxWidth: 420, backgroundColor: "#FFFFFF", borderRadius: 20, padding: 22, gap: 10 },
   eyebrow: { color: G.amberInk, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.2, textTransform: "uppercase" },
   title: { color: G.ink, fontFamily: fonts.semibold, fontSize: 20 },

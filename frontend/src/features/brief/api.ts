@@ -55,6 +55,8 @@ export type BriefJob = {
 export type SavedBrief = {
   version: number; status: "ready" | "template_missing"; fileSha256: string; savedAt: string; view: BriefView;
   briefMd: string; template: TemplateMetadata | null;
+  /** false when the trial is only shared with the reader (view only). */
+  canEdit?: boolean;
 };
 export type BriefAnswer = { option?: number; text?: string };
 export type BriefEnrolment = ProgramEnrolment & { brief?: BOutline | null };

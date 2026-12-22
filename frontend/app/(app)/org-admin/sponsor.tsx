@@ -7,7 +7,8 @@
 // endpoints; subjects are already masked to SUBJ-xxx + initials server-side.
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, RefreshControl } from "react-native";
+import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useRouter } from "expo-router";
 import {
   ArrowUpRight, ChevronDown, PenLine, Search,

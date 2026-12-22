@@ -44,7 +44,7 @@ import brief_service as bs
 
 MAX_BYTES = 25 * 1024 * 1024
 EDIT_ROLES = ("sponsor", "cro", "pi")
-READ_ROLES = ("sponsor", "cro", "pi", "crc")
+READ_ROLES = ("sponsor", "cro", "pi", "crc", "smo", "site")
 STAFF_READ = ("sponsor", "cro", "pi", "crc", "smo", "site")
 SHA = re.compile(r"^[0-9a-f]{64}$")
 
@@ -630,18 +630,25 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                                                     {"$setOnInsert": previous}, upsert=True)
         await db.trial_briefs.replace_one({"trial_id": trial_id}, doc, upsert=True)
         await db.trial_drafts.delete_one({"_id": draft_id(user["id"], body.fileSha256)})   # saved: no longer a draft
-        await audit(user, "trial.brief_save", f"Saved protocol brief version {version} ({doc['status']}) for trial {trial_id}")
+        await audit(user, "trial.brief_save", f"Saved protocol brief version {version} ({doc['status']}) for trial {trial_id}",
+                    target_id=trial_id, trial_id=trial_id,
+                    diff=[{"what": "Version", "from": str(previous["version"]) if previous else "", "to": str(version)}])
         if previous:
             await tell("brief_saved", trial_id=trial_id, version=version, user=user)
         return saved_view(doc)
 
     @router.get("/trials/{trial_id}/brief", dependencies=[Depends(roles(*READ_ROLES))])
     async def get_saved(trial_id: str, user=Depends(current_user)):
-        await trial_for(user, trial_id)
+        await trial_for(user, trial_id, work=False)
         doc = await db.trial_briefs.find_one({"trial_id": trial_id}, {"_id": 0})
         if not doc:
             raise HTTPException(404, "This trial has no protocol brief")
-        return saved_view(doc)
+        try:
+            await trial_for(user, trial_id)
+            can_edit = True
+        except HTTPException:      # the trial is only shared with them
+            can_edit = False
+        return {**saved_view(doc), "canEdit": can_edit}
 
     # ------------------------------------------------------------------------------------------------
     # Patients
@@ -708,6 +715,11 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             return await patient_view(patient, day)
         doc, result = await schedule_for(db, patient, day)
         latest = await db.trial_briefs.find_one({"trial_id": patient["trial_id"]}, {"_id": 0, "version": 1, "status": 1})
+        try:
+            await audit(user, "patient.view", "Opened the patient's record", target_id=patient_id, patient_id=patient_id,
+                        trial_id=patient["trial_id"], once="day")
+        except Exception:  # noqa: BLE001 - the record still opens
+            logging.getLogger(__name__).exception("Audit row for an opened patient record failed")
         return staff_payload(patient, doc, result, latest, user)
 
     @router.get("/me/brief", dependencies=[Depends(roles("patient"))])
@@ -743,7 +755,9 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         if getattr(done, "matched_count", 1) != 1:
             raise HTTPException(409, "Someone else saved this patient's record. Reload it before saving.")
         await audit(user, "patient.brief_record", f"Saved the protocol-brief record of patient {patient_id} "
-                                                  f"(revision {revision + 1})", target_id=patient_id, trial_id=patient["trial_id"])
+                                                  f"(revision {revision + 1})", target_id=patient_id, patient_id=patient_id, trial_id=patient["trial_id"],
+                    **bs.record_changes(doc["brief"], old, record,
+                                        {(v.get("visit"), v.get("n") or 1): v.get("date") for v in (before or {}).get("visits") or []}))
         patient = {**patient, "brief": {"record": record}, "brief_revision": revision + 1}
         if notify is not None:
             after = (await schedule_for(db, patient, today))[1]

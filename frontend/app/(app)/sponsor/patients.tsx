@@ -2,13 +2,13 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useRouter } from "expo-router";
 import { Bell, ChevronRight, Users } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";

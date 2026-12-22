@@ -5,6 +5,7 @@
 // replaces and returns the new schedule worked out by the trial's checked template.
 import React, { useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { History } from "lucide-react-native";
 import { fonts } from "@/src/theme/tokens";
 import { FlowScreen, flowStyles as f } from "@/src/features/common/FlowScreen";
 import { FOCUS as G } from "@/src/features/common/focus";
@@ -12,6 +13,7 @@ import { Banner, s as fs, SectionHead } from "@/src/features/common/forms";
 import { deviceToday, type ProgramPatient } from "@/src/features/brief/recordApi";
 import { DateField, ValueField } from "@/src/features/brief/RecordViews";
 import { addInput, addVisit, dmyToIso, removeInput, removeVisit, short, type ProgramRecord } from "@/src/features/brief/record";
+import { eventEntries } from "./visitUpdate";
 import { BriefTimeline, CardGroup, InputCard } from "./BriefTimeline";
 import { eventRows, eventsAtVisit, generalInputs, inputLabel, isEventDay, isoToDmy, participationOver, patientSections, pendingEventDates, plain, shortDate, type BOutline, type BResult, type BRow } from "./timeline";
 
@@ -23,8 +25,8 @@ const plainNote = (n: string) => {
 
 export type BriefPatient = ProgramPatient & { brief?: BOutline | null };
 
-export function BriefPatientView({ data, loadError, canEdit, onBack, persist }: {
-  data: BriefPatient | null; loadError: string; canEdit: boolean; onBack: () => void;
+export function BriefPatientView({ data, loadError, canEdit, onBack, onHistory, persist }: {
+  data: BriefPatient | null; loadError: string; canEdit: boolean; onBack: () => void; onHistory?: () => void;
   persist: (record: ProgramRecord) => Promise<void>;
 }) {
   const [saving, setSaving] = useState(false);
@@ -138,13 +140,8 @@ export function BriefPatientView({ data, loadError, canEdit, onBack, persist }: 
   const saveEvent = async () => {
     if (!eventId || !eventIso) return;
     const ok = await save((r) => {
-      let next = addInput(r, eventId, eventIso, eventIso);
-      for (const i of eventQs) {
-        if (sameDay.includes(i)) next = addInput(next, i.id, eventIso, eventIso);
-        else if (i.type === "date") { const d = dmyToIso(eventAnswers[i.id] ?? ""); if (d) next = addInput(next, i.id, d, d); }
-        else if ((eventAnswers[i.id] ?? "").trim()) next = addInput(next, i.id, i.type === "number" ? Number(eventAnswers[i.id]) : eventAnswers[i.id], eventIso);
-      }
-      return next;
+      return eventEntries(eventId, eventIso, eventQs, (id) => isEventDay(o!, eventId, id), eventAnswers, dmyToIso)
+        .reduce((next, e) => addInput(next, e.id, e.value, e.date), r);
     });
     if (ok) closeEvent();
   };
@@ -227,6 +224,8 @@ export function BriefPatientView({ data, loadError, canEdit, onBack, persist }: 
     {!data && !loadError && <ActivityIndicator color={G.accent} style={{ marginTop: 32 }} />}
     {!!loadError && <View style={fs.banners}><Banner tone="red" title="Couldn't load the schedule." text={loadError} /></View>}
     {data && <>
+      {onHistory && <Pressable accessibilityRole="button" testID="brief-history" onPress={onHistory} style={st.historyBtn}>
+        <History size={15} color={G.accent} /><Text style={st.eventBtnText}>History</Text></Pressable>}
       {data.latest && data.latest.version !== data.version && <View style={fs.banners}>
         <Banner tone="violet" title={`This patient follows version ${data.version}.`}
           text={`Version ${data.latest.version} of the protocol brief is ${data.latest.status}. Patients stay on the version they were enrolled on.`} />
@@ -289,9 +288,10 @@ export function BriefPatientView({ data, loadError, canEdit, onBack, persist }: 
 
 const st = StyleSheet.create({
   eventBtn: { minHeight: 36, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1, borderColor: G.line, backgroundColor: "#FFFFFF", justifyContent: "center" },
+  historyBtn: { alignSelf: "flex-start", minHeight: 36, marginTop: 12, paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: G.line, backgroundColor: "#FFFFFF", flexDirection: "row", alignItems: "center", gap: 6 },
   eventBtnText: { color: G.accent, fontFamily: fonts.semibold, fontSize: 13 },
   visitEventBtn: { marginLeft: 70, marginBottom: 16, borderWidth: 1, borderStyle: "dashed", borderColor: "#F0C3B7", borderRadius: 12, padding: 12, gap: 4, backgroundColor: "#FFFFFF" },
-  backdrop: { flex: 1, backgroundColor: "rgba(16, 32, 24, 0.45)" },
+  backdrop: { flex: 1, backgroundColor: "rgba(15, 27, 45, 0.45)" },
   sheet: { backgroundColor: "#FFFFFF", borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingHorizontal: 20, paddingTop: 8, paddingBottom: 24, maxHeight: "88%", gap: 12 },
   handle: { alignSelf: "center", width: 40, height: 4, borderRadius: 2, backgroundColor: G.line, marginBottom: 4 },
   sheetHead: { flexDirection: "row", alignItems: "flex-start", gap: 12 },

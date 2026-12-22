@@ -12,8 +12,9 @@
 // audit record.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View,
+  ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useLocalSearchParams } from "expo-router";
 import { AlertTriangle, MessageSquare, RotateCcw } from "lucide-react-native";
 

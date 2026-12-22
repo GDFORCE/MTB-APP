@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
-  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useRouter } from "expo-router";
 import { AlertTriangle, Bell, Search, UserRoundCheck } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";

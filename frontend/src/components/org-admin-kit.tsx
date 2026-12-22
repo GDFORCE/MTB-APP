@@ -987,6 +987,30 @@ function AssignSiteSheet({ member, sites, onClose, onAssign }: { member: OrgMemb
 // Renders nothing when the backend grants none of the three permissions.
 const TRIAL_STATUSES = ["active", "completed", "terminated"] as const;
 
+/** Ask another organization to open one trial: the reason is the asker's own words. */
+export function RequestAccessSheet({ trial, onClose, onSend }: {
+  trial: OrgTrial; onClose: () => void; onSend: (reason: string) => Promise<void>;
+}) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const send = async () => {
+    setBusy(true); setError("");
+    try { await onSend(reason.trim()); }
+    catch (e) { setError(errMsg(e, "Couldn't send. Check your internet and try again.")); setBusy(false); }
+  };
+  return (
+    <Sheet open onClose={busy ? () => undefined : onClose} title={`Ask for ${trial.protocol_id || trial.title || "this trial"}`}>
+      <View style={{ gap: 12 }}>
+        <RNText style={{ fontFamily: fonts.medium, fontSize: 14, color: C.foreground }}>Why do you need it?</RNText>
+        <KitInput testID="request-access-reason" value={reason} onChangeText={(value) => { setReason(value); setError(""); }} multiline maxLength={1000} placeholder="They will read this before they decide" />
+        {error ? <RNText style={{ fontFamily: fonts.medium, fontSize: 13, color: C.destructive }}>{error}</RNText> : null}
+        <PrimaryButton label="Send request" disabled={reason.trim().length < 5} loading={busy} onPress={send} gradient={false} />
+      </View>
+    </Sheet>
+  );
+}
+
 export function TrialAdminActions({ trial, orgId, showToast, onChanged }: {
   trial: OrgTrial; orgId: string; showToast: (msg: string) => void; onChanged: () => void;
 }) {

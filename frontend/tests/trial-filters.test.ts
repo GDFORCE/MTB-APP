@@ -1,0 +1,39 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { activeCount, filterTrials, NO_FILTERS, optionsFor, toggle } from "../src/features/clinical/trialFilters.ts";
+
+const trials = [
+  { title: "B study", phase: "Phase 3", sponsor_name: "Innovent", recruitment_status: "recruiting", created_at: "2026-01-01T00:00:00Z" },
+  { title: "A study", phase: "phase  3", sponsor_name: "Sun Pharma", recruitment_status: "completed", created_at: "2026-12-01T00:00:00Z" },
+  { title: "C study", phase: "Bioequivalence (two-period crossover)", sponsor_name: "Sun Pharma", status: "active" },
+  { title: "D study", phase: "", created_at: "2026-06-01T00:00:00Z" },
+];
+const names = (list: { title: string }[]) => list.map((t) => t.title[0]).join("");
+
+test("the choices are whatever the trials have", () => {
+  assert.deepEqual(optionsFor(trials, "phase", NO_FILTERS).map((o) => [o.label, o.count]),
+    [["Phase 3", 2], ["Bioequivalence (two-period crossover)", 1], ["Not stated", 1]]);
+  assert.deepEqual(optionsFor(trials, "sponsor", NO_FILTERS).map((o) => o.label), ["Sun Pharma", "Innovent", "Not stated"]);
+  assert.deepEqual(optionsFor(trials, "status", NO_FILTERS).map((o) => [o.label, o.count]), [["Active", 2], ["Completed", 1], ["Recruiting", 1]]);
+  const added = [...trials, { title: "E", phase: "Phase 1/2a", sponsor_name: "New Sponsor" }];
+  assert.ok(optionsFor(added, "phase", NO_FILTERS).some((o) => o.label === "Phase 1/2a"));
+  assert.deepEqual(optionsFor([], "phase", NO_FILTERS), []);
+});
+
+test("choices in one group add up, groups narrow each other", () => {
+  let f = toggle(NO_FILTERS, "phase", "phase 3");
+  assert.equal(names(filterTrials(trials, f, "", "newest")), "AB");
+  assert.deepEqual(optionsFor(trials, "sponsor", f).map((o) => [o.label, o.count]), [["Sun Pharma", 1], ["Innovent", 1], ["Not stated", 0]]);
+  f = toggle(f, "phase", "not stated");
+  assert.equal(names(filterTrials(trials, f, "", "newest")), "ADB");
+  f = toggle(f, "sponsor", "sun pharma");
+  assert.equal(names(filterTrials(trials, f, "", "newest")), "A");
+  assert.equal(activeCount(f), 3);
+  assert.equal(activeCount(toggle(f, "phase", "phase 3")), 2);
+});
+
+test("search and order", () => {
+  assert.equal(names(filterTrials(trials, NO_FILTERS, " sun ", "name")), "AC");
+  assert.equal(names(filterTrials(trials, NO_FILTERS, "", "newest")), "ADBC");
+  assert.equal(names(trials), "BACD");
+});

@@ -8,24 +8,27 @@ import { useRouter } from "expo-router";
 import { ChevronLeft } from "lucide-react-native";
 import { colors, spacing, radii, fonts, shadows } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
+import { useAuth } from "@/src/auth/AuthContext";
+import { syncMedicineAlarms } from "@/src/notifications";
 
 // ── Preference shape (server keys) ───────────────────────────────────────────
-// These five keys are in server.py's PATCH /preferences allow-list, so they
-// persist. Optimistic UI + revert-on-error keeps the UI responsive.
+// The same keys the rest of the app reads (2026-12-22): the calendars open in calendar_default_view and start the
+// week on week_start; the reminder switches are the ones in Profile -> Notifications (notify_service reads
+// visit_push and visit_remind_days, the phone's medicine alarms read med_push). Optimistic UI + revert-on-error.
 type Prefs = {
   calendar_default_view: "day" | "week" | "month";
   week_start: "sunday" | "monday";
-  reminders_visits: boolean;
-  reminders_meds: boolean;
-  reminder_hours_before: number;
+  visit_push: boolean;
+  med_push: boolean;
+  visit_remind_days: number;
 };
 
 const DEFAULTS: Prefs = {
   calendar_default_view: "month",
   week_start: "sunday",
-  reminders_visits: true,
-  reminders_meds: true,
-  reminder_hours_before: 48,
+  visit_push: true,
+  med_push: true,
+  visit_remind_days: 7,
 };
 
 const VIEW_OPTS: { value: Prefs["calendar_default_view"]; label: string }[] = [
@@ -37,10 +40,10 @@ const WEEK_OPTS: { value: Prefs["week_start"]; label: string }[] = [
   { value: "sunday", label: "Sunday" },
   { value: "monday", label: "Monday" },
 ];
-const HOURS_OPTS: { value: number; label: string }[] = [
-  { value: 24, label: "1 day before" },
-  { value: 48, label: "2 days before" },
-  { value: 72, label: "3 days before" },
+const REMIND_OPTS: { value: number; label: string }[] = [
+  { value: 2, label: "2 days before" },
+  { value: 3, label: "3 days before" },
+  { value: 7, label: "1 week before" },
 ];
 
 // ── Toggle (matches profile.tsx) ─────────────────────────────────────────────
@@ -101,6 +104,7 @@ function SectionCard({ title, children }: { title: string; children: React.React
 
 export default function CalendarSettings() {
   const router = useRouter();
+  const { user } = useAuth();
   const [prefs, setPrefs] = useState<Prefs>(DEFAULTS);
   const [loading, setLoading] = useState(true);
 
@@ -128,9 +132,9 @@ export default function CalendarSettings() {
         setPrefs((p) => ({
           calendar_default_view: data.calendar_default_view ?? p.calendar_default_view,
           week_start: data.week_start ?? p.week_start,
-          reminders_visits: typeof data.reminders_visits === "boolean" ? data.reminders_visits : p.reminders_visits,
-          reminders_meds: typeof data.reminders_meds === "boolean" ? data.reminders_meds : p.reminders_meds,
-          reminder_hours_before: typeof data.reminder_hours_before === "number" ? data.reminder_hours_before : p.reminder_hours_before,
+          visit_push: typeof data.visit_push === "boolean" ? data.visit_push : p.visit_push,
+          med_push: typeof data.med_push === "boolean" ? data.med_push : p.med_push,
+          visit_remind_days: typeof data.visit_remind_days === "number" ? data.visit_remind_days : p.visit_remind_days,
         }));
       } catch {
         // keep defaults on failure
@@ -148,6 +152,7 @@ export default function CalendarSettings() {
     setPrefs((p) => ({ ...p, [key]: value }));
     try {
       await api.patch("/preferences", { [key]: value });
+      if (key === "med_push") void syncMedicineAlarms();
     } catch {
       // Only revert if no newer write superseded this one: the key's current
       // value must still equal what THIS request optimistically set.
@@ -156,7 +161,8 @@ export default function CalendarSettings() {
     }
   }, [prefs, showToast]);
 
-  const remindersOn = prefs.reminders_visits || prefs.reminders_meds;
+  // Medicine alarms and the early visit reminder are the patient's; staff get visit alerts only.
+  const isPatient = user?.role === "patient";
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -211,23 +217,25 @@ export default function CalendarSettings() {
           {/* REMINDERS */}
           <SectionCard title="REMINDERS">
             <View style={s.toggleRow}>
-              <Text style={s.rowLabel}>Visit reminders</Text>
-              <Toggle testID="cs-reminders-visits" on={prefs.reminders_visits} onToggle={(v) => savePref("reminders_visits", v)} />
+              <Text style={s.rowLabel}>{isPatient ? "Visit reminders" : "Visit alerts"}</Text>
+              <Toggle testID="cs-reminders-visits" on={prefs.visit_push} onToggle={(v) => savePref("visit_push", v)} />
             </View>
-            <View style={s.toggleRow}>
-              <Text style={s.rowLabel}>Medication reminders</Text>
-              <Toggle testID="cs-reminders-meds" on={prefs.reminders_meds} onToggle={(v) => savePref("reminders_meds", v)} />
-            </View>
-            {remindersOn && (
+            {isPatient && (
+              <View style={s.toggleRow}>
+                <Text style={s.rowLabel}>Medicine alarms on this phone</Text>
+                <Toggle testID="cs-reminders-meds" on={prefs.med_push} onToggle={(v) => savePref("med_push", v)} />
+              </View>
+            )}
+            {isPatient && prefs.visit_push && (
               <>
                 <View style={s.divider} />
                 <View>
-                  <Text style={s.rowLabel}>Remind me</Text>
+                  <Text style={s.rowLabel}>Early reminder</Text>
                   <RadioGroup
                     testIDPrefix="cs-hours"
-                    options={HOURS_OPTS}
-                    value={prefs.reminder_hours_before}
-                    onChange={(v) => savePref("reminder_hours_before", v)}
+                    options={REMIND_OPTS}
+                    value={prefs.visit_remind_days}
+                    onChange={(v) => savePref("visit_remind_days", v)}
                   />
                 </View>
               </>

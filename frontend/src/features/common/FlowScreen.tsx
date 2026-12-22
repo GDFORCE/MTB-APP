@@ -107,7 +107,7 @@ const s = StyleSheet.create({
   primary: { backgroundColor: G.accent },
   secondary: { borderWidth: 1, borderColor: G.line, backgroundColor: "#FFFFFF" },
   buttonText: { color: "#FFFFFF", fontFamily: fonts.semibold, fontSize: 15 },
-  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(22,53,42,0.45)" },
+  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(15,27,45,0.45)" },
   sheet: { backgroundColor: "#FFFFFF", borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 24, paddingTop: 10, paddingBottom: 24, maxHeight: "90%" },
   grabber: { width: 40, height: 4, borderRadius: 2, backgroundColor: G.line, alignSelf: "center" },
   sheetHead: { flexDirection: "row", alignItems: "center", marginTop: 14, marginBottom: 8 },

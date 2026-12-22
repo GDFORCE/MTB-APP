@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Image, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
-  BarChart2, Bell, Building2, Camera, ChevronRight, FileText, FlaskConical,
+  AlertTriangle, BarChart2, Bell, Building2, Camera, ChevronRight, FileText, FlaskConical,
   HelpCircle, KeyRound, Lock, LogOut, MapPin, ScrollText, ShieldCheck,
   UserPen, Users,
 } from "lucide-react-native";
@@ -29,6 +29,8 @@ export default function ClinicalProfile() {
   const unread = useUnreadCount();
   const [organization, setOrganization] = useState<Organization>({});
   const [loading, setLoading] = useState(true);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const avatar = useAvatarUpload({
     onUploaded: async (uri) => { setAvatarUri(uri); await refresh(); },
@@ -68,25 +70,32 @@ export default function ClinicalProfile() {
   const sections: { title: string; rows: MenuItem[] }[] = [
     { title: "ACCOUNT", rows: [
       { icon: UserPen, label: "Edit Profile", route: "/(app)/clinical/profile/edit" },
-      { icon: Building2, label: "Entity Change", route: "/(app)/clinical/profile/entity-change" },
+      { icon: Building2, label: "Organization Details", route: "/(app)/clinical/profile/entity-change" },
       { icon: Lock, label: "Change Password", route: "/(app)/clinical/profile/change-password" },
       { icon: Bell, label: "Notification Preferences", route: "/(app)/clinical/profile/notifications" },
     ] },
     { title: "TRIAL MANAGEMENT", rows: [
-      { icon: FlaskConical, label: "My Trials", route: "/(app)/clinical/my-trials" },
+      // CRCs have Patients in the bottom bar instead of My Trials, so they keep this row.
+      ...(isCrc ? [{ icon: FlaskConical, label: "My Trials", route: "/(app)/clinical/my-trials" }] : []),
       { icon: Users, label: "Organization Members", route: "/(app)/clinical/team" },
       ...(isSmo && user.org_admin ? [{ icon: MapPin, label: "Managed Hospitals", route: "/(app)/org-admin/smo" }] : []),
-      ...(user.org_admin ? [{ icon: KeyRound, label: "Trial Access Requests", route: "/(app)/org-admin/trial-access-requests" }] : []),
+      ...(user.org_admin || user.role === "pi" ? [{ icon: KeyRound, label: "Trial Access", route: "/(app)/org-admin/trial-access-requests" }] : []),
     ] },
     { title: "REPORTS & SUPPORT", rows: [
       { icon: BarChart2, label: "Reports", route: "/(app)/clinical/profile/reports" },
       { icon: ScrollText, label: "Audit Trail", route: "/(app)/audit-trail" },
-      { icon: FileText, label: "T&C", route: "/(app)/clinical/profile/tnc" },
+      { icon: FileText, label: "Terms & Privacy", route: "/(app)/clinical/profile/tnc" },
       { icon: HelpCircle, label: "Help & Support", route: "/(app)/clinical/profile/help" },
     ] },
   ];
 
-  const logout = async () => { await signOut(); router.replace("/(auth)/welcome" as never); };
+  const logout = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try { await signOut(); setConfirmSignOut(false); router.replace("/(auth)/welcome" as never); }
+    finally { setSigningOut(false); }
+  };
+  const closeSignOut = () => { if (!signingOut) setConfirmSignOut(false); };
   return (
     <View style={s.page}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
@@ -110,17 +119,15 @@ export default function ClinicalProfile() {
 
         <View style={s.details}>
           {loading ? <ActivityIndicator style={{ marginVertical: 28 }} color={colors.primary} /> : [
-            { label: "Phone Number", value: user.phone || "—", verified: true }, { label: "Email ID", value: user.email, verified: true },
+            { label: "Phone Number", value: user.phone || "—", verified: user.phone ? user.phone_verified === true : undefined }, { label: "Email ID", value: user.email, verified: user.email_verified === true },
             { label: "Entity Type", value: entity }, { label: "Org. Name", value: user.organization || "—" },
-            { label: "Org. Address", value: organization.address || "—" }, { label: "Role", value: isPi ? "PI" : designation },
-          ].map((row, index) => <View key={row.label} style={[s.detailRow, index > 0 && s.detailBorder]}><View style={s.detailLabelRow}><Text style={s.detailLabel}>{row.label}</Text>{row.verified && <ShieldCheck size={12} color={colors.warning} />}</View><Text style={s.detailValue}>{row.value}</Text></View>)}
+            { label: "Org. Address", value: organization.address || "—" },
+          ].map((row, index) => <View key={row.label} style={[s.detailRow, index > 0 && s.detailBorder]}><View style={s.detailLabelRow}><Text style={s.detailLabel}>{row.label}</Text>{row.verified && <View accessible accessibilityLabel="Verified"><ShieldCheck size={12} color={colors.success} /></View>}{row.verified === false && <Pressable testID={`not-verified-${row.label === "Email ID" ? "email" : "phone"}`} accessibilityRole="button" accessibilityLabel={`${row.label} not verified. Open Edit Profile to verify.`} hitSlop={12} onPress={() => router.push("/(app)/clinical/profile/edit" as never)} style={({ pressed }) => [s.notVerified, pressed && s.pressed]}><AlertTriangle size={11} color={colors.warning} /><Text style={s.notVerifiedText}>Not verified</Text><ChevronRight size={12} color={colors.warning} /></Pressable>}</View><Text style={s.detailValue}>{row.value}</Text></View>)}
         </View>
-
-        <View style={s.verification}><ShieldCheck size={17} color={colors.warning} /><Text style={s.verificationText}>Phone and email changes require OTP verification.</Text></View>
 
         {sections.map(section => <View key={section.title} style={s.section}><Text style={s.sectionTitle}>{section.title}</Text><View style={s.menu}>{section.rows.map((row, index) => { const Icon = row.icon; return <Pressable key={row.label} onPress={() => router.push(row.route as never)} style={({ pressed }) => [s.menuRow, index > 0 && s.menuBorder, pressed && s.menuPressed]}><View style={s.menuIcon}><Icon size={17} color={colors.mutedFg} /></View><Text style={s.menuLabel}>{row.label}</Text><ChevronRight size={17} color={colors.border} /></Pressable>; })}</View></View>)}
 
-        <Pressable onPress={logout} style={({ pressed }) => [s.logout, pressed && s.menuPressed]}><LogOut size={17} color={colors.destructive} /><Text style={s.logoutText}>Sign Out</Text></Pressable>
+        <Pressable testID="sign-out" accessibilityRole="button" onPress={() => setConfirmSignOut(true)} style={({ pressed }) => [s.logout, pressed && s.menuPressed]}><LogOut size={17} color={colors.destructive} /><Text style={s.logoutText}>Sign Out</Text></Pressable>
       </ScrollView>
       {(isPi || isCrc || isSmo || isSite) && (
         <PiBottomNav
@@ -129,6 +136,21 @@ export default function ClinicalProfile() {
           role={navRole}
         />
       )}
+
+      <Modal visible={confirmSignOut} transparent animationType="fade" onRequestClose={closeSignOut}>
+        <View style={s.dialogOverlay}>
+          <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={closeSignOut} />
+          <View style={s.dialog} accessibilityViewIsModal>
+            <View style={s.dialogIcon}><LogOut size={21} color={colors.destructive} /></View>
+            <Text style={s.dialogTitle}>Sign out?</Text>
+            <Text style={s.dialogText}>Are you sure? You will need to sign in again to use the app.</Text>
+            <View style={s.dialogActions}>
+              <Pressable testID="sign-out-cancel" accessibilityRole="button" onPress={closeSignOut} disabled={signingOut} style={({ pressed }) => [s.dialogButton, s.dialogCancel, pressed && s.pressed]}><Text style={s.dialogCancelText}>Cancel</Text></Pressable>
+              <Pressable testID="sign-out-confirm" accessibilityRole="button" onPress={logout} disabled={signingOut} style={({ pressed }) => [s.dialogButton, s.dialogConfirm, pressed && s.pressed]}>{signingOut ? <ActivityIndicator size="small" color={colors.white} /> : <Text style={s.dialogConfirmText}>Sign Out</Text>}</Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <AvatarPickerSheet
         visible={avatar.sheetOpen}
@@ -153,7 +175,12 @@ const s = StyleSheet.create({
   cameraBadge: { position: "absolute", right: 0, bottom: 4, width: 26, height: 26, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, ...shadows.sm },
   name: { color: colors.foreground, fontFamily: fonts.bold, fontSize: 18 }, designation: { marginTop: 5, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, backgroundColor: colors.info + "18" }, designationText: { color: colors.info, fontFamily: fonts.semibold, fontSize: 10 }, avatarErrText: { marginTop: 8, color: colors.destructive, fontFamily: fonts.regular, fontSize: 10.5, textAlign: "center" },
   details: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, ...shadows.sm }, detailRow: { paddingVertical: 9 }, detailBorder: { borderTopWidth: 1, borderTopColor: colors.border + "99" }, detailLabelRow: { flexDirection: "row", alignItems: "center", gap: 4 }, detailLabel: { color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 11 }, detailValue: { color: colors.foreground, fontFamily: fonts.medium, fontSize: 13, marginTop: 2 },
-  verification: { marginTop: 12, padding: 12, borderRadius: 14, flexDirection: "row", alignItems: "center", gap: 9, borderWidth: 1, borderColor: colors.warning + "4D", backgroundColor: colors.warning + "12" }, verificationText: { flex: 1, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 11 },
+  notVerified: { marginLeft: 4, flexDirection: "row", alignItems: "center", gap: 3 }, notVerifiedText: { color: colors.warning, fontFamily: fonts.semibold, fontSize: 11 },
   section: { marginTop: 18 }, sectionTitle: { color: colors.mutedFg, fontFamily: fonts.bold, fontSize: 9, letterSpacing: 1.2, marginBottom: 7, marginLeft: 4 }, menu: { overflow: "hidden", borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, ...shadows.sm }, menuRow: { minHeight: 51, paddingHorizontal: 13, flexDirection: "row", alignItems: "center", gap: 10 }, menuBorder: { borderTopWidth: 1, borderTopColor: colors.border }, menuPressed: { opacity: 0.65 }, menuIcon: { width: 30, height: 30, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface }, menuLabel: { flex: 1, color: colors.foreground, fontFamily: fonts.medium, fontSize: 13 },
   logout: { marginTop: 20, minHeight: 50, borderRadius: 18, borderWidth: 1, borderColor: colors.destructive + "45", backgroundColor: colors.card, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }, logoutText: { color: colors.destructive, fontFamily: fonts.bold, fontSize: 13 }, pressed: { opacity: 0.7 },
+  dialogOverlay: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, backgroundColor: "rgba(13,27,42,0.55)" }, dialog: { width: "100%", maxWidth: 360, padding: 22, borderRadius: 22, backgroundColor: colors.card },
+  dialogIcon: { width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: colors.destructive + "14", marginBottom: 12 },
+  dialogTitle: { color: colors.foreground, fontFamily: fonts.heading, fontSize: 18 }, dialogText: { marginTop: 6, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 13, lineHeight: 19 },
+  dialogActions: { marginTop: 20, flexDirection: "row", gap: 10 }, dialogButton: { flex: 1, minHeight: 46, borderRadius: 14, alignItems: "center", justifyContent: "center" }, dialogCancel: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card }, dialogConfirm: { backgroundColor: colors.destructive },
+  dialogCancelText: { color: colors.foreground, fontFamily: fonts.semibold, fontSize: 14 }, dialogConfirmText: { color: colors.white, fontFamily: fonts.bold, fontSize: 14 },
 });

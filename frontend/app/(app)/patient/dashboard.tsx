@@ -5,13 +5,14 @@ import {
   Animated,
   Easing,
   Pressable,
-  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -141,6 +142,7 @@ export default function PatientDashboard() {
   useEffect(() => {
     void load();
   }, [load]);
+  useReconnect(load);
 
   const completed = visits.filter(v => v.status === "completed").length;
   const total = visits.length;

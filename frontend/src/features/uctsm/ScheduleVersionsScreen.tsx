@@ -13,7 +13,6 @@ import {
 } from "./api";
 import type { CanonicalScheduleIndex, ReadModeStatus } from "./api";
 import { toEnrolmentReadiness, toScheduleVersionRows } from "./presentation";
-import { ProtocolUploadReview } from "./ProtocolUploadReview";
 
 const first = (value?: string | string[]) => Array.isArray(value) ? value[0] : value;
 const errorText = (error: any) =>
@@ -139,7 +138,8 @@ export default function ScheduleVersionsScreen() {
         </View>
       ) : (
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        {!!trialId && <ProtocolUploadReview trialId={trialId} onSaved={() => { void load(); }} />}
+        {/* The older engine's protocol upload is switched off on this branch (the server answers 503):
+            new schedules come from the protocol brief in Add Trial. */}
           {!!error && (
             <Card style={styles.notice}>
               <AlertTriangle size={20} color={colors.warning} />

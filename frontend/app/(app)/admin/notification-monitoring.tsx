@@ -11,9 +11,10 @@
 // server-side (recipients arrive already masked).
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, Animated, RefreshControl,
+  View, ScrollView, Pressable, StatusBar, Text as RNText, Animated,
   ActivityIndicator, Switch, StyleSheet,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {

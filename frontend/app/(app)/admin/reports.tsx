@@ -10,8 +10,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, TextInput,
-  ActivityIndicator, RefreshControl, Animated, Platform, Linking,
+  ActivityIndicator, Animated, Platform, Linking,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {

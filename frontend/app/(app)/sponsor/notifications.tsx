@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { LinearGradient } from "expo-linear-gradient";
 import { AlertTriangle, Bell, Building2, CheckCheck, FlaskConical, Target } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -18,6 +19,8 @@ type Notification = {
   category?: string;
   read?: boolean;
   created_at?: string;
+  route?: string | null;
+  params?: Record<string, string>;
 };
 
 const filters = ["All", "Trials", "Sites", "Recruitment", "System"];
@@ -133,7 +136,7 @@ export default function SponsorNotifications() {
             const category = categoryOf(item);
             const { Icon, fg, bg } = iconOf(category);
             return (
-              <Pressable key={item.id} onPress={() => !item.read && markRead(item.id)} style={[s.card, !item.read && s.cardUnread]}>
+              <Pressable key={item.id} onPress={() => { if (!item.read) markRead(item.id); if (item.route) router.push({ pathname: item.route as any, params: item.params || {} }); }} style={[s.card, !item.read && s.cardUnread]}>
                 {!item.read && <LinearGradient colors={dawnGradient as any} style={s.unreadRail} />}
                 <View style={[s.icon, { backgroundColor: bg }]}><Icon size={18} color={fg} /></View>
                 <View style={{ flex: 1 }}>

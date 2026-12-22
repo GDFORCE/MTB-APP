@@ -12,8 +12,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View, ScrollView, Pressable, StatusBar, Text as RNText, TextInput, Modal,
-  Animated, Platform, KeyboardAvoidingView, StyleSheet, RefreshControl,
+  Animated, Platform, KeyboardAvoidingView, StyleSheet,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
@@ -25,7 +26,7 @@ import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
 import { Loading, ErrorCard, EmptyCard, Toast, SearchBar, ChipRow, st } from "./users";
 
-type Note = { by?: string; at?: string; text?: string };
+type Note = { by?: string; from_user?: boolean; at?: string; text?: string };
 type Ticket = {
   id: string; ticket_id?: string; subject?: string; description?: string;
   category?: string; status?: string; priority?: string; created_at?: string;
@@ -90,17 +91,20 @@ export default function AdminTickets() {
       setError(errMsg(e, "Couldn't load tickets. Pull to retry."));
     } finally { setLoading(false); }
   }, []);
-  useEffect(() => { load(); }, [load]);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   // Global-search deep link: /admin/tickets?focus=<id> opens that exact record.
-  const { focus } = useLocalSearchParams<{ focus?: string }>();
+  // `reply` names a new reply on it, so the same ticket opens again with the reply.
+  const { focus, reply } = useLocalSearchParams<{ focus?: string; reply?: string }>();
+  // Reload when a notification names another ticket: it may be newer than the list on screen.
+  const [loadedFor, setLoadedFor] = useState("");
+  useEffect(() => { load().finally(() => setLoadedFor(`${focus}:${reply}`)); }, [load, focus, reply]);
   const consumedFocus = useRef<string | null>(null);
   useEffect(() => {
-    if (!focus || typeof focus !== "string" || focus === consumedFocus.current) return;
+    if (!focus || typeof focus !== "string" || loadedFor !== `${focus}:${reply}` || loadedFor === consumedFocus.current) return;
     const hit = tickets.find((t) => t.id === focus);
-    if (hit) { consumedFocus.current = focus; setSelected(hit); }
-  }, [focus, tickets]);
+    if (hit) { consumedFocus.current = loadedFor; setSelected(hit); }
+  }, [focus, reply, loadedFor, tickets]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -281,9 +285,9 @@ function TicketSheet({ ticket, busy, onClose, onChangeStatus, onAddNote }: {
                 <RNText style={ts.activityTime}>{fmtDateTime(ticket.created_at)}</RNText>
               </View>
               {(ticket.notes || []).map((n, i) => (
-                <View key={i} style={[ts.activityRow, { backgroundColor: "rgba(45,108,181,0.08)" }]}>
+                <View key={i} style={[ts.activityRow, !n.from_user && { backgroundColor: "rgba(45,108,181,0.08)" }]}>
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    <RNText style={ts.activityTxt}><RNText style={{ fontFamily: fonts.semibold, color: C.primary }}>{n.by || "Admin"}</RNText>: {n.text}</RNText>
+                    <RNText style={ts.activityTxt}><RNText style={{ fontFamily: fonts.semibold, color: C.primary }}>{n.from_user ? ticket.user?.name || "User" : n.by || "Admin"}</RNText>: {n.text}</RNText>
                     <RNText style={ts.activityTime}>{fmtDateTime(n.at)}</RNText>
                   </View>
                 </View>
@@ -305,7 +309,7 @@ function TicketSheet({ ticket, busy, onClose, onChangeStatus, onAddNote }: {
 
           {ticket.status !== "Closed" && (
             <View style={{ gap: 10 }}>
-              <RNText style={ts.sectionLabel}>Add a response or note</RNText>
+              <RNText style={ts.sectionLabel}>Reply (the sender sees this)</RNText>
               <TextInput
                 value={reply} onChangeText={setReply}
                 placeholder="Reply to the reporter…" placeholderTextColor="rgba(85,98,117,0.5)"

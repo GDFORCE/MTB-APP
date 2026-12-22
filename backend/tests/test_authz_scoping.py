@@ -297,11 +297,15 @@ class TestScheduleReviewScoping:
         run(flow())
 
     def test_same_org_pi_can_approve_unclaimed_trial(self, world):
-        """The legitimate pre-enrollment flow still works: a PI whose org matches
-        the trial's org (sponsor_name) may approve an unclaimed trial -> 200."""
+        """The legitimate pre-enrollment flow still works: the PI who administers the
+        trial's org (sponsor_name) may approve an unclaimed trial -> 200. The name
+        alone is not enough: any other PI there is refused."""
         tid = world['trial_a_unclaimed']['id']
         async def flow():
             async with make_client() as cli:
+                refused = await cli.post(f'/api/schedules/{tid}/approve', headers=world['pi_sp_a'][1])
+                assert refused.status_code == 403, refused.text
+                await server.db.users.update_one({'id': world['pi_sp_a'][0]['id']}, {'$set': {'org_admin': True}})
                 r = await cli.post(f'/api/schedules/{tid}/approve', headers=world['pi_sp_a'][1])
                 assert r.status_code == 200, r.text
                 assert r.json()['schedule_status'] == 'approved'
@@ -369,11 +373,18 @@ class TestPatientEnrollmentScoping:
             await server.db.org_trial_access.insert_one({
                 'id': str(uuid.uuid4()),
                 'org_id': org['id'],
-                'trial_id': world['trial_a']['id'],
+                'trial_id': world['trial_b']['id'],
                 'granted': True,
                 'created_at': server.now(),
             })
             async with make_client() as cli:
+                # A share is view only: it never lets the organization enroll.
+                viewer = await cli.post('/api/patients', headers=manager_h, json={
+                    'full_name': f'Test Viewer Enrollment {RUN_ID}',
+                    'email': f'test-{RUN_ID}-viewer-enrollment@example.com',
+                    'trial_id': world['trial_b']['id'], 'pi_id': world['pi_a'][0]['id'],
+                })
+                assert viewer.status_code == 403, viewer.text
                 missing = await cli.post('/api/patients', headers=manager_h, json={
                     'full_name': f'Test Managed Missing PI {RUN_ID}',
                     'email': f'test-{RUN_ID}-managed-missing-pi@example.com',

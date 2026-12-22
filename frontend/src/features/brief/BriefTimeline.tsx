@@ -13,10 +13,10 @@ import { INPUT_KIND, inputLabel, pagesText, type BDot, type BInput, type BRow, t
 
 export const TONE: Record<BTone, { bg: string; fg: string }> = {
   green: { bg: G.tag, fg: G.tagInk }, amber: { bg: G.amberBg, fg: G.amberInk }, violet: { bg: G.violetBg, fg: G.violetInk },
-  red: { bg: G.redBg, fg: G.redInk }, grey: { bg: "#EEF1EE", fg: "#3F4A44" },
+  red: { bg: G.redBg, fg: G.redInk }, grey: { bg: "#EDF1F6", fg: "#3A4659" },
 };
 const DAY_COLOR: Partial<Record<BDot, string>> = {
-  done: G.accent, overdue: G.redInk, wait: G.amberText, decision: G.violetInk, event: G.redInk, struck: "#8C9A92",
+  done: G.accent, overdue: G.redInk, wait: G.amberText, decision: G.violetInk, event: G.redInk, struck: "#8A96A8",
 };
 
 /** Tags under a row. A tag with a `list` (e.g. "4 assessments") can be tapped to show what it counts. */
@@ -184,7 +184,7 @@ const DOTS = StyleSheet.create({
   wait: { width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderStyle: "dashed", borderColor: "#B07A1E", backgroundColor: "#FFFFFF", marginTop: 5 },
   decision: { width: 11, height: 11, backgroundColor: G.violet, transform: [{ rotate: "45deg" }], marginTop: 6 },
   event: { width: 11, height: 11, backgroundColor: "#B4432A", transform: [{ rotate: "45deg" }], marginTop: 6 },
-  struck: { width: 12, height: 12, borderRadius: 6, backgroundColor: "#C3CCC6", marginTop: 5 },
+  struck: { width: 12, height: 12, borderRadius: 6, backgroundColor: "#C9D2DD", marginTop: 5 },
 });
 
 const s = StyleSheet.create({
@@ -210,7 +210,7 @@ const s = StyleSheet.create({
   struck: { color: G.muted, textDecorationLine: "line-through" },
   meta: { color: G.muted, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17, marginTop: 2 },
   metaRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 },
-  page: { color: "#6F7C75", fontFamily: fonts.regular, fontSize: 11 },
+  page: { color: "#6B778A", fontFamily: fonts.regular, fontSize: 11 },
   why: { fontStyle: "italic" },
   tags: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 },
   tag: { fontFamily: fonts.medium, fontSize: 11, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden" },

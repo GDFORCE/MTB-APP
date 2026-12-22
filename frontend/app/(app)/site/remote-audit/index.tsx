@@ -6,8 +6,9 @@
 // audit-detail screen, which shows the site-side actions.
 import React, { useCallback, useState } from "react";
 import {
-  ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, View,
+  ActivityIndicator, Pressable, ScrollView, StyleSheet, View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useFocusEffect, useRouter } from "expo-router";
 import { ChevronRight } from "lucide-react-native";
 

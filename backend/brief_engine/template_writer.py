@@ -215,6 +215,14 @@ def fix_rounds() -> int:
         return 6
 
 
+def stall_rounds() -> int:
+    """BRIEF_TEMPLATE_STALL: stop after this many fix rounds in a row that improve nothing (default 2, 0 = off)."""
+    try:
+        return max(0, int(os.getenv("BRIEF_TEMPLATE_STALL", "2")))
+    except ValueError:
+        return 2
+
+
 def run_check(code_path: Path, handoff: Path) -> dict:
     """template_runner.py check in its own isolated process: {passed, report, rules}. The protocol pages (for the
     quotes in BRIEF_DISAGREEMENTS) are made from the run's 01_parse.json when they are not there yet."""
@@ -351,6 +359,7 @@ async def write_template(run: Path, llm) -> dict:
     history_rows: list[dict] = []
     rounds: list[dict] = []
     seen: dict = {}
+    stalled = 0                     # fix rounds in a row that did not beat the best copy
     last_result: dict = {}
     last_tests_text = ""
     stop = "passed"
@@ -420,6 +429,8 @@ async def write_template(run: Path, llm) -> dict:
                              "rules": result.get("rules") or {}, "score": sc, "change": edit_note,
                              **({"failed_tests": len(tests["fails"]), "failed_second": len(tests["second_fails"])} if tests else {})})
         worse = best is not None and sc > best["score"]
+        stalled = 0 if best is None or sc < best["score"] else stalled + 1
+        unchanged = not first and code == current.strip()
         if best is None or sc < best["score"]:
             best = {"code": code, "candidate": candidate, "notes": got.notes, "result": result,
                     "round": attempt + 1, "tests": tests, "score": sc}
@@ -438,6 +449,13 @@ async def write_template(run: Path, llm) -> dict:
         seen[sig] = seen.get(sig, 0) + 1
         if seen[sig] >= 3:
             stop = "the same failures came back 3 times: a person must look"
+            break
+        # 2026-12-22: CG03, CRD-09 and ACT16903 each paid for rounds that changed nothing before the rule above stopped them
+        if stall_rounds() and unchanged:
+            stop = "the writer changed nothing and failures remain: a person must look"
+            break
+        if stall_rounds() and stalled >= stall_rounds():
+            stop = f"{stalled} fix rounds in a row improved nothing: a person must look"
             break
         if attempt == fix_rounds():
             stop = f"budget used ({fix_rounds()} fix rounds)"

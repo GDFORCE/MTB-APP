@@ -1,32 +1,38 @@
 import React, { useEffect, useState } from "react";
 import {
   View, Text, ScrollView, Pressable, Switch, TextInput, StyleSheet, Modal,
-  KeyboardAvoidingView, Platform, ActivityIndicator, StatusBar,
+  KeyboardAvoidingView, Platform, ActivityIndicator, StatusBar, AppState, Linking,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import {
-  ChevronLeft, ChevronRight, ChevronDown, Lock, AlertTriangle, Eye, EyeOff,
-  Check, X, MessageCircle, Mail, Phone, Clock, Ticket, HelpCircle, BarChart2, Building2, FlaskConical,
+  ChevronLeft, ChevronRight, Lock, AlertTriangle, Eye, EyeOff,
+  Check, X, MessageCircle, Mail, Phone, Clock, BarChart2, Building2, FlaskConical,
   Download, FileText as FileTextIcon, FileSpreadsheet, ShieldCheck, UserRound,
+  Bell, CalendarDays, Smartphone,
 } from "lucide-react-native";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { useAuth } from "@/src/auth/AuthContext";
+import { changePassword } from "@/src/auth/changePassword";
+import { registerForPush } from "@/src/notifications";
 import { api } from "@/src/api/client";
-import * as FileSystem from "expo-file-system/legacy";
-import * as Sharing from "expo-sharing";
+import { downloadFile } from "@/src/lib/downloadFile";
+import * as PhoneNotifications from "expo-notifications";
+import { ReportPopup, type ReportTrial } from "@/src/features/clinical/components/ReportPopup";
+import { LegalDocuments } from "@/src/features/clinical/components/LegalDocuments";
+import { HelpSupport, type HelpView } from "@/src/features/clinical/components/HelpSupport";
 import { sanitizeName } from "@/src/lib/validators";
 
 // ── Password strength rules (mirrors patient profile) ─────────────────────────
 const passwordRules = [
-  { label: "Minimum 8 characters", test: (p: string) => p.length >= 8 },
-  { label: "Uppercase letter (A-Z)", test: (p: string) => /[A-Z]/.test(p) },
-  { label: "Lowercase letter (a-z)", test: (p: string) => /[a-z]/.test(p) },
-  { label: "Numeric character (0-9)", test: (p: string) => /[0-9]/.test(p) },
-  { label: "Special character (!@#$%…)", test: (p: string) => /[^A-Za-z0-9]/.test(p) },
+  { label: "8 or more characters", test: (p: string) => p.length >= 8 },
+  { label: "A capital letter (A-Z)", test: (p: string) => /[A-Z]/.test(p) },
+  { label: "A small letter (a-z)", test: (p: string) => /[a-z]/.test(p) },
+  { label: "A number (0-9)", test: (p: string) => /[0-9]/.test(p) },
+  { label: "A symbol (! @ # $ %)", test: (p: string) => /[^A-Za-z0-9]/.test(p) },
 ];
 
 const ENTITY_TYPES = ["Sponsor", "CRO", "SMO", "Site / Hospital"];
@@ -70,9 +76,18 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-function Toggle({ on, onToggle, testID }: { on: boolean; onToggle: () => void; testID?: string }) {
+/** Verified mark under a saved phone or email; "Verify now" sends its OTP. */
+function ContactStatus({ verified, onVerify, testID }: { verified: boolean; onVerify: () => void; testID: string }) {
+  if (verified) return (
+    <View style={p.contactStatus}><ShieldCheck size={14} color={colors.success} /><Small color={colors.success} weight="700">Verified</Small></View>
+  );
   return (
-    <Switch testID={testID} value={on} onValueChange={onToggle} trackColor={{ true: colors.primary, false: colors.border }} thumbColor={colors.primaryFg} />
+    <View style={p.contactStatus}>
+      <AlertTriangle size={14} color={colors.warning} /><Small color={colors.warning} weight="700">Not verified</Small>
+      <Pressable testID={testID} accessibilityRole="button" onPress={onVerify} hitSlop={{ top: 13, bottom: 13, left: 8, right: 16 }} style={({ pressed }) => [{ marginLeft: 6 }, pressed && { opacity: 0.6 }]}>
+        <Small color={colors.primary} weight="700" style={{ textDecorationLine: "underline" }}>Verify now</Small>
+      </Pressable>
+    </View>
   );
 }
 
@@ -85,6 +100,8 @@ function EditProfile() {
   const [prof, setProf] = useState({ fullName: "", phone: "", email: "" });
   const [entity, setEntity] = useState({ type: "Site / Hospital", orgName: "—", orgAddress: "—", role: "" });
   const [loaded, setLoaded] = useState({ phone: "", email: "" });
+  const [verified, setVerified] = useState({ phone: false, email: false });
+  const [verifyOnly, setVerifyOnly] = useState(false);   // "Verify now": stay on this page afterwards
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -123,6 +140,7 @@ function EditProfile() {
         if (cancelled) return;
         setProf({ fullName: me.full_name || "", phone: (me.phone || "").replace(/^\+91\s?/, ""), email: me.email || "" });
         setLoaded({ phone: me.phone || "", email: me.email || "" });
+        setVerified({ phone: me.phone_verified === true, email: me.email_verified === true });
         const role = ({
           sponsor: "Sponsor",
           cro: "CRO",
@@ -147,8 +165,16 @@ function EditProfile() {
 
   const beginOtpQueue = (queue: OtpItem[]) => {
     if (!queue.length) { router.back(); return; }
+    setVerifyOnly(false);
     setOtpQueue(queue);
     startContact(queue[0]);
+  };
+  const verifySaved = (field: "email" | "phone") => {
+    const saved = loaded[field].trim();
+    const item = { field, value: field === "phone" && !saved.startsWith("+") ? "+91" + saved.replace(/\D/g, "") : saved };
+    setVerifyOnly(true);
+    setOtpQueue([item]);
+    startContact(item);
   };
   const startContact = async (item: OtpItem) => {
     setOtp({ open: true, field: item.field, value: item.value, code: "", step: "sending", error: "", busy: true });
@@ -179,18 +205,23 @@ function EditProfile() {
       await api.post("/auth/change-contact/verify", { code: otp.code });
       const { field, value } = otp;
       setLoaded(l => ({ ...l, [field]: value }));
+      setVerified(v => ({ ...v, [field]: true }));
       if (field === "email") setProf(pp => ({ ...pp, email: value }));
       else setProf(pp => ({ ...pp, phone: value.replace(/^\+91\s?/, "") }));
       await refresh();
       const rest = otpQueue.slice(1);
       setOtpQueue(rest);
       if (rest.length) startContact(rest[0]);
-      else { setOtp(o => ({ ...o, open: false, busy: false })); router.back(); }
+      else { setOtp(o => ({ ...o, open: false, busy: false })); if (!verifyOnly) router.back(); }
     } catch (e: any) {
       setOtp(o => ({ ...o, busy: false, error: e?.response?.data?.detail || "Incorrect code. Please try again." }));
     }
   };
   const cancelOtp = () => { setOtp(o => ({ ...o, open: false })); setOtpQueue([]); setResendSeconds(0); setResendCount(0); };
+
+  // The status belongs to the saved value, so it is hidden while a different one is being typed.
+  const savedPhoneShown = !!loaded.phone && prof.phone.replace(/\D/g, "") === loaded.phone.replace(/^\+91\s?/, "").replace(/\D/g, "");
+  const savedEmailShown = !!loaded.email && prof.email.trim().toLowerCase() === loaded.email.trim().toLowerCase();
 
   const save = async () => {
     setSaving(true); setSaveError("");
@@ -265,9 +296,11 @@ function EditProfile() {
                   <View style={p.editPrefix}><Text style={p.prefixText}>+91</Text></View>
                   <TextInput testID="edit-phone" value={prof.phone} onChangeText={v => setProf({ ...prof, phone: v })} keyboardType="phone-pad" style={[p.editInput, { flex: 1 }]} />
                 </View>
+                {savedPhoneShown && <ContactStatus testID="verify-phone" verified={verified.phone} onVerify={() => verifySaved("phone")} />}
               </Field>
               <Field label="Email ID">
                 <TextInput testID="edit-email" value={prof.email} onChangeText={v => setProf({ ...prof, email: v })} keyboardType="email-address" autoCapitalize="none" style={p.editInput} />
+                {savedEmailShown && <ContactStatus testID="verify-email" verified={verified.email} onVerify={() => verifySaved("email")} />}
               </Field>
               <View style={p.otpNote}><ShieldCheck size={14} color={colors.warning} /><Small color={colors.mutedFg} style={{ flex: 1, lineHeight: 17 }}>Changing phone or email requires OTP verification before it is saved.</Small></View>
             </View>
@@ -290,7 +323,7 @@ function EditProfile() {
                   <View style={p.lockBadge}><Lock size={12} color={colors.mutedFg} /></View>
                 </View>
               ))}
-              <Springy onPress={() => router.replace("/(app)/clinical/profile/entity-change")} style={p.linkBtn}><Building2 size={15} color={colors.primary} /><Small color={colors.primary} weight="700">Request an entity change</Small></Springy>
+              <Springy onPress={() => router.replace("/(app)/clinical/profile/entity-change")} style={p.linkBtn}><Building2 size={15} color={colors.primary} /><Small color={colors.primary} weight="700">Fix organization details</Small></Springy>
             </View>
           </Rise>
           {saveError ? <Small color={colors.destructive} style={{ marginTop: spacing.md }}>{saveError}</Small> : null}
@@ -356,216 +389,311 @@ function EditProfile() {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-//  ENTITY CHANGE  — demo request flow (no backend endpoint; local confirmation)
+//  ORGANIZATION DETAILS  — asks the MTB team to correct the organization name or
+//  type. Sent as a support ticket; nothing changes until an admin acts on it.
 // ══════════════════════════════════════════════════════════════════════════════
+const ORG_CHANGE_CATEGORY = "Organization Change";
+type OrgField = "name" | "type";
+
 function EntityChange() {
   const router = useRouter();
-  const [current, setCurrent] = useState({ type: "Site / Hospital", orgName: "—" });
-  const [form, setForm] = useState<{ field: string; newValue: string }>({ field: "Entity Type", newValue: "" });
-  const [warn, setWarn] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [current, setCurrent] = useState({ type: "", name: "" });
+  const [field, setField] = useState<OrgField>("name");
+  const [newValue, setNewValue] = useState("");
+  const [note, setNote] = useState("");
+  const [pending, setPending] = useState<any | null>(null);
+  const [sentId, setSentId] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       setLoading(true); setLoadError(false);
       try {
-        const me = (await api.get("/auth/me")).data;
-        if (cancelled) return;
-        setCurrent(c => ({ ...c, orgName: me.organization || "—" }));
-        if (me.organization) {
+        const [meRes, ticketRes] = await Promise.all([api.get("/auth/me"), api.get("/support/tickets").catch(() => ({ data: [] }))]);
+        const name = meRes.data.organization || "";
+        let type = "";
+        if (name) {
           try {
-            const r = await api.get("/organizations", { params: { search: me.organization } });
-            const match = (r.data || []).find((o: any) => o.name === me.organization) || (r.data || [])[0];
-            if (!cancelled && match) setCurrent(c => ({ ...c, type: ORG_TYPE_LABEL[match.type] || c.type }));
+            const r = await api.get("/organizations", { params: { search: name } });
+            // Only an exact match: another organization's type must never be shown as theirs.
+            const match = (r.data || []).find((o: any) => o.name === name);
+            type = match ? ORG_TYPE_LABEL[match.type] || "" : "";
           } catch {}
         }
+        if (cancelled) return;
+        setCurrent({ name, type });
+        setPending((ticketRes.data || []).find((t: any) => t.category === ORG_CHANGE_CATEGORY && !["Resolved", "Closed"].includes(t.status)) || null);
       } catch { if (!cancelled) setLoadError(true); }
       finally { if (!cancelled) setLoading(false); }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [attempt]);
 
-  const isType = form.field === "Entity Type";
-  const currentVal = isType ? current.type : current.orgName;
-  const canSubmit = !!form.newValue.trim();
+  const isType = field === "type";
+  const label = isType ? "Organization type" : "Organization name";
+  const from = isType ? current.type : current.name;
+  const to = newValue.trim();
+  const canSend = !!to && to !== from && !sending;
+
+  const pick = (next: OrgField) => { if (next !== field) { setField(next); setNewValue(""); setSendError(""); } };
+
+  const send = async () => {
+    if (!canSend) return;
+    setSending(true); setSendError("");
+    try {
+      const r = await api.post("/support/tickets", {
+        category: ORG_CHANGE_CATEGORY,
+        subject: `${label}: change to ${to}`,
+        description: [`What to change: ${label}`, `Now: ${from || "Not set"}`, `Change to: ${to}`, note.trim() ? `Note: ${note.trim()}` : ""].filter(Boolean).join("\n"),
+      });
+      setSentId(r.data.ticket_id || r.data.id || "");
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail;
+      setSendError(typeof detail === "string" ? detail : "Couldn’t send your request. Check your internet and try again.");
+    } finally { setSending(false); }
+  };
+
+  if (sentId) return (
+    <View style={p.container}>
+      <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
+      <SubHeader eyebrow="Account" title="Organization Details" />
+      <ScrollView contentContainerStyle={[p.body, { flexGrow: 1, justifyContent: "center", alignItems: "center", paddingBottom: spacing.xl }]}>
+        <View style={p.successCircle}><Check size={32} color={colors.success} /></View>
+        <Text style={o.sentTitle}>Request sent</Text>
+        <Small style={o.sentText}>Our team will check it. Nothing changes until they approve.</Small>
+        <View style={[o.card, { alignSelf: "stretch", marginTop: spacing.lg }]}>
+          <Small>{label}</Small>
+          <Body weight="600" style={{ marginTop: 2 }}>{to}</Body>
+          <View style={o.line} />
+          <Small>Request number</Small>
+          <Text style={o.ticketId}>{sentId}</Text>
+        </View>
+        <Small style={[o.sentText, { marginTop: spacing.md }]}>Follow it in Help & Support › Your requests.</Small>
+      </ScrollView>
+      <View style={p.footer}>
+        <Springy testID="org-change-done" onPress={() => router.back()} style={[p.cta, { backgroundColor: colors.primaryDeep }]}><Text style={p.ctaText}>Done</Text></Springy>
+      </View>
+    </View>
+  );
 
   return (
     <View style={p.container}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-      <SubHeader eyebrow="Account" title="Entity Change" />
+      <SubHeader eyebrow="Account" title="Organization Details" />
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={p.body} keyboardShouldPersistTaps="handled">
+        <ScrollView contentContainerStyle={[p.body, { paddingBottom: spacing.xl }]} keyboardShouldPersistTaps="handled">
           {loading ? (
-            <View style={{ alignItems: "center", paddingVertical: 24, gap: 10 }}>
-              <ActivityIndicator color={colors.primary} />
-              <Small color={colors.mutedFg}>Loading your entity details…</Small>
+            <View style={{ alignItems: "center", paddingVertical: 48, gap: 10 }}><ActivityIndicator color={colors.primary} /><Small>Loading your organization…</Small></View>
+          ) : loadError ? (
+            <View style={[o.card, { alignItems: "center", gap: 12, paddingVertical: 28 }]}>
+              <AlertTriangle size={24} color={colors.warning} />
+              <Body weight="600">Couldn’t load your organization</Body>
+              <Springy testID="org-change-retry" onPress={() => setAttempt(n => n + 1)} style={[p.cta, { backgroundColor: colors.primaryDeep, paddingHorizontal: spacing.xl }]}><Text style={p.ctaText}>Try again</Text></Springy>
             </View>
-          ) : null}
-          {loadError ? (
-            <View style={[p.warn, { marginBottom: spacing.md }]}>
-              <AlertTriangle size={14} color={colors.warning} />
-              <Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Couldn’t load your current entity details.</Small>
-            </View>
-          ) : null}
-          <Small style={{ marginBottom: spacing.md, lineHeight: 20 }}>Request a change to your registered entity details. Our team verifies each request before it takes effect.</Small>
-
-          <Field label="What are you changing?">
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              {["Entity Type", "Organization Name"].map(o => {
-                const on = form.field === o;
-                return (
-                  <Springy key={o} onPress={() => setForm({ field: o, newValue: "" })} style={[p.chip, { flex: 1 }, on ? { backgroundColor: colors.primary } : { borderWidth: 1, borderColor: colors.border }]}>
-                    <Small weight="700" color={on ? colors.primaryFg : colors.mutedFg}>{o}</Small>
-                  </Springy>
-                );
-              })}
-            </View>
-          </Field>
-
-          <Field label="Current Value">
-            <View style={[p.input, { backgroundColor: colors.surface }]}><Text style={{ color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 15 }}>{currentVal}</Text></View>
-          </Field>
-
-          <Field label="Change To">
-            {isType ? (
-              <View style={{ gap: 8 }}>
-                {ENTITY_TYPES.filter(o => o !== current.type).map(o => {
-                  const on = form.newValue === o;
-                  return (
-                    <Springy key={o} onPress={() => setForm(c => ({ ...c, newValue: o }))} style={[p.selectRow, on && { borderColor: colors.primary, backgroundColor: colors.primary + "12" }]}>
-                      <View style={[p.radio, { borderColor: on ? colors.primary : colors.border }]}>{on && <View style={p.radioDot} />}</View>
-                      <Body weight={on ? "600" : "400"}>{o}</Body>
-                    </Springy>
-                  );
-                })}
+          ) : (
+            <>
+              <View style={[o.card, { flexDirection: "row", alignItems: "center", gap: 14 }]}>
+                <View style={o.orgIcon}><Building2 size={24} color={colors.primary} /></View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Small>Your organization</Small>
+                  <Text style={o.orgName}>{current.name || "Not set"}</Text>
+                  <Small>{current.type || "Type not set"}</Small>
+                </View>
               </View>
-            ) : (
-              <TextInput value={form.newValue} onChangeText={v => setForm(c => ({ ...c, newValue: v }))} placeholder="Enter new organization name" placeholderTextColor={colors.mutedFg + "99"} style={p.input} />
-            )}
-          </Field>
+
+              {pending ? (
+                <View testID="org-change-pending" style={o.pending}>
+                  <Clock size={20} color={colors.warning} style={{ marginTop: 1 }} />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Body weight="600">Your request is being checked</Body>
+                    <Small style={{ marginTop: 4, lineHeight: 20 }}>{pending.subject}</Small>
+                    <Small style={{ marginTop: 4 }}>{pending.ticket_id}</Small>
+                  </View>
+                </View>
+              ) : (
+                <>
+                  <Text style={o.question}>What is wrong?</Text>
+                  <View style={o.segment}>
+                    {([["name", "Name"], ["type", "Type"]] as [OrgField, string][]).map(([key, text]) => (
+                      <Pressable key={key} testID={`org-change-${key}`} accessibilityRole="button" accessibilityState={{ selected: field === key }} onPress={() => pick(key)} style={[o.segmentItem, field === key && o.segmentOn]}>
+                        <Text style={[o.segmentText, field === key && { color: colors.primary, fontFamily: fonts.bold }]}>{text}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+
+                  <Text style={o.question}>{isType ? "What is the correct type?" : "What is the correct name?"}</Text>
+                  {isType ? (
+                    <View style={[o.card, { paddingVertical: 0 }]}>
+                      {ENTITY_TYPES.filter(t => t !== current.type).map((t, i) => {
+                        const on = newValue === t;
+                        return (
+                          <Pressable key={t} accessibilityRole="radio" accessibilityState={{ checked: on }} onPress={() => setNewValue(t)} style={[o.option, i > 0 && o.optionLine]}>
+                            <Body weight={on ? "700" : "500"} color={on ? colors.primary : colors.foreground} style={{ flex: 1 }}>{t}</Body>
+                            <View style={[p.radio, { borderColor: on ? colors.primary : colors.input }]}>{on ? <View style={p.radioDot} /> : null}</View>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ) : (
+                    <TextInput testID="org-change-value" value={newValue} onChangeText={setNewValue} maxLength={160} placeholder="Type the full name" placeholderTextColor={colors.mutedFg} style={o.input} />
+                  )}
+
+                  <Text style={o.question}>Add a note <Text style={o.optional}>(optional)</Text></Text>
+                  <TextInput testID="org-change-note" value={note} onChangeText={setNote} maxLength={500} multiline placeholder="Anything our team should know" placeholderTextColor={colors.mutedFg} style={[o.input, { minHeight: 84, textAlignVertical: "top" }]} />
+                  {sendError ? <View style={o.error}><AlertTriangle size={16} color={colors.destructive} /><Small color={colors.destructive} style={{ flex: 1 }}>{sendError}</Small></View> : null}
+                </>
+              )}
+            </>
+          )}
         </ScrollView>
-        <View style={p.footer}>
-          <Springy onPress={() => setWarn(true)} disabled={!canSubmit} style={[p.cta, { backgroundColor: canSubmit ? colors.primaryDeep : colors.surface }]}>
-            <Text style={[p.ctaText, { color: canSubmit ? colors.primaryFg : colors.mutedFg }]}>Submit Request</Text>
-          </Springy>
-        </View>
+        {!loading && !loadError && !pending ? (
+          <View style={p.footer}>
+            <Small style={{ textAlign: "center", marginBottom: 10 }}>Nothing changes until our team approves.</Small>
+            <Springy testID="org-change-send" onPress={send} disabled={!canSend} style={[p.cta, { backgroundColor: canSend || sending ? colors.primaryDeep : colors.border }]}>
+              <Text style={[p.ctaText, !(canSend || sending) && { color: colors.mutedFg }]}>{sending ? "Sending…" : "Send Request"}</Text>
+            </Springy>
+          </View>
+        ) : null}
       </KeyboardAvoidingView>
-
-      {/* Confirmation warning */}
-      <Modal visible={warn} transparent animationType="fade" onRequestClose={() => setWarn(false)}>
-        <View style={p.dialogOverlay}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={() => setWarn(false)} />
-          <View style={p.dialog}>
-            <View style={[p.iconCircle, { backgroundColor: colors.warning + "26", marginBottom: 12 }]}><AlertTriangle size={22} color={colors.warning} /></View>
-            <Text style={{ fontFamily: fonts.heading, fontSize: 18, color: colors.foreground, marginBottom: 6 }}>{isType ? "Change entity type?" : "Submit change request?"}</Text>
-            <Small style={{ marginBottom: 20, lineHeight: 20 }}>
-              {isType
-                ? `Changing your entity type to ${form.newValue || "the selected type"} will re-scope your access and unlink data from your current originator. This cannot be undone.`
-                : `Submit a request to change your organization name to "${form.newValue}"?`}
-            </Small>
-            <View style={{ flexDirection: "row", gap: 12 }}>
-              <Springy onPress={() => setWarn(false)} style={[p.dialogBtn, { borderWidth: 1, borderColor: colors.border }]}><Small weight="700" color={colors.foreground}>Cancel</Small></Springy>
-              <Springy onPress={() => { setWarn(false); setSubmitted(true); }} style={[p.dialogBtn, { backgroundColor: colors.primaryDeep }]}><Small weight="700" color={colors.primaryFg}>Confirm</Small></Springy>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Success */}
-      <Modal visible={submitted} transparent animationType="fade" onRequestClose={() => { setSubmitted(false); router.back(); }}>
-        <View style={p.dialogOverlay}>
-          <View style={p.dialog}>
-            <View style={[p.iconCircle, { backgroundColor: colors.success + "26", marginBottom: 12 }]}><Check size={22} color={colors.success} /></View>
-            <Text style={{ fontFamily: fonts.heading, fontSize: 18, color: colors.foreground, marginBottom: 6 }}>Request submitted</Text>
-            <Small style={{ marginBottom: 20, lineHeight: 20 }}>We’ll verify your request and update your entity details within 24 hours.</Small>
-            <Springy onPress={() => { setSubmitted(false); router.back(); }} style={[p.cta, { backgroundColor: colors.primaryDeep }]}><Text style={p.ctaText}>Done</Text></Springy>
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
 
+const o = StyleSheet.create({
+  card: { backgroundColor: colors.card, borderRadius: 18, borderWidth: 1, borderColor: colors.border, padding: spacing.md },
+  orgIcon: { width: 52, height: 52, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: colors.secondary },
+  orgName: { fontFamily: fonts.bold, fontSize: 18, color: colors.foreground, marginVertical: 2 },
+  question: { fontFamily: fonts.semibold, fontSize: 15, color: colors.foreground, marginTop: 22, marginBottom: 10 },
+  optional: { fontFamily: fonts.regular, color: colors.mutedFg },
+  segment: { flexDirection: "row", backgroundColor: colors.border, borderRadius: 14, padding: 4 },
+  segmentItem: { flex: 1, minHeight: 44, borderRadius: 11, alignItems: "center", justifyContent: "center" },
+  segmentOn: { backgroundColor: colors.card },
+  segmentText: { fontFamily: fonts.semibold, fontSize: 15, color: colors.mutedFg },
+  option: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 54 },
+  optionLine: { borderTopWidth: 1, borderTopColor: colors.border },
+  input: { minHeight: 52, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.input, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 13, fontSize: 15, color: colors.foreground, fontFamily: fonts.regular },
+  pending: { flexDirection: "row", gap: 12, marginTop: spacing.md, padding: spacing.md, borderRadius: 18, borderWidth: 1, borderColor: colors.warning + "40", backgroundColor: colors.warning + "12" },
+  prefRow: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 68, paddingVertical: 12 },
+  prefIcon: { width: 38, height: 38, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.secondary },
+  forgot: { alignSelf: "flex-start", marginTop: 12 },
+  rules: { gap: 9, marginTop: 18 },
+  rule: { flexDirection: "row", alignItems: "center", gap: 10 },
+  match: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 10 },
+  error: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: spacing.md, padding: 12, borderRadius: 14, backgroundColor: colors.destructive + "12" },
+  sentTitle: { fontFamily: fonts.bold, fontSize: 22, color: colors.foreground, marginTop: spacing.md },
+  sentText: { textAlign: "center", lineHeight: 20, marginTop: 6 },
+  ticketId: { fontFamily: fonts.mono, fontSize: 14, color: colors.primaryDeep, marginTop: 4 },
+  line: { height: 1, backgroundColor: colors.border, marginVertical: 12 },
+});
+
 // ══════════════════════════════════════════════════════════════════════════════
 //  CHANGE PASSWORD  — POST /auth/change-password
 // ══════════════════════════════════════════════════════════════════════════════
+type PwField = "current" | "next" | "confirm";
+
 function ChangePassword() {
   const router = useRouter();
-  const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
-  const [showPw, setShowPw] = useState({ current: false, next: false, confirm: false });
-  const [err, setErr] = useState(""); const [saving, setSaving] = useState(false);
+  const { user } = useAuth();
+  const [pw, setPw] = useState<Record<PwField, string>>({ current: "", next: "", confirm: "" });
+  const [show, setShow] = useState<Record<PwField, boolean>>({ current: false, next: false, confirm: false });
+  const [err, setErr] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [done, setDone] = useState(false);
 
-  const passStrength = passwordRules.filter(r => r.test(pw.next)).length;
-  const passLabel = passStrength <= 2 ? "Weak" : passStrength <= 3 ? "Medium" : "Strong";
-  const passColor = passStrength <= 2 ? colors.destructive : passStrength <= 3 ? colors.warning : colors.success;
-  const passMatch = pw.confirm.length > 0 && pw.next === pw.confirm;
-  const canUpdate = pw.current.length > 0 && passStrength === 5 && passMatch && !saving;
+  const strong = passwordRules.every(r => r.test(pw.next));
+  const same = strong && pw.next === pw.current;
+  const match = pw.next === pw.confirm;
+  const canUpdate = !!pw.current && strong && !same && match && !saving;
 
-  const changePassword = async () => {
+  const submit = async () => {
     if (!canUpdate) return;
     setSaving(true); setErr("");
     try {
-      await api.post("/auth/change-password", { current_password: pw.current, new_password: pw.next });
+      await changePassword(pw.current, pw.next);
       setPw({ current: "", next: "", confirm: "" });
-      router.back();
-    } catch (e: any) { setErr(e?.response?.data?.detail || "Could not change password."); } finally { setSaving(false); }
+      setDone(true);
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail;
+      setErr(typeof detail === "string" ? detail : "Couldn’t change your password. Check your internet and try again.");
+    } finally { setSaving(false); }
   };
+
+  if (done) return (
+    <View style={p.container}>
+      <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
+      <SubHeader eyebrow="Account" title="Change Password" />
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.lg }}>
+        <View style={p.successCircle}><Check size={32} color={colors.success} /></View>
+        <Text style={o.sentTitle}>Password changed</Text>
+        <Small style={o.sentText}>You are still signed in here. Your other devices were signed out.</Small>
+      </View>
+      <View style={p.footer}>
+        <Springy testID="password-done" onPress={() => router.back()} style={[p.cta, { backgroundColor: colors.primaryDeep }]}><Text style={p.ctaText}>Done</Text></Springy>
+      </View>
+    </View>
+  );
+
+  const input = (key: PwField, label: string, placeholder: string) => (
+    <>
+      <Text style={o.question}>{label}</Text>
+      <View>
+        <TextInput
+          testID={`password-${key}`} accessibilityLabel={label} value={pw[key]} onChangeText={v => { setPw(c => ({ ...c, [key]: v })); setErr(""); }}
+          secureTextEntry={!show[key]} autoCapitalize="none" autoCorrect={false}
+          autoComplete={key === "current" ? "current-password" : "new-password"}
+          placeholder={placeholder} placeholderTextColor={colors.mutedFg} style={[o.input, { paddingRight: 52 }]}
+        />
+        <Pressable accessibilityRole="button" accessibilityLabel={show[key] ? "Hide password" : "Show password"} onPress={() => setShow(c => ({ ...c, [key]: !c[key] }))} hitSlop={8} style={p.eye}>
+          {show[key] ? <EyeOff size={20} color={colors.mutedFg} /> : <Eye size={20} color={colors.mutedFg} />}
+        </Pressable>
+      </View>
+    </>
+  );
 
   return (
     <View style={p.container}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
       <SubHeader eyebrow="Account" title="Change Password" />
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
-        <ScrollView contentContainerStyle={p.body} keyboardShouldPersistTaps="handled">
-          {([["current", "Current Password *"], ["next", "New Password *"], ["confirm", "Confirm New Password *"]] as const).map(([key, label], i) => (
-            <Rise key={key} delay={40 + i * 70}>
-              <Field label={label}>
-                <View style={{ position: "relative" }}>
-                  <TextInput
-                    value={(pw as any)[key]} onChangeText={v => setPw({ ...pw, [key]: v })}
-                    secureTextEntry={!(showPw as any)[key]} autoCapitalize="none"
-                    placeholder={label.replace(" *", "")} placeholderTextColor={colors.mutedFg + "99"}
-                    style={[p.input, { paddingRight: 44 }]}
-                  />
-                  <Pressable onPress={() => setShowPw({ ...showPw, [key]: !(showPw as any)[key] })} hitSlop={8} style={p.eye}>
-                    {(showPw as any)[key] ? <EyeOff size={18} color={colors.mutedFg} /> : <Eye size={18} color={colors.mutedFg} />}
-                  </Pressable>
-                </View>
-              </Field>
-              {key === "next" && pw.next.length > 0 && (
-                <View style={{ marginBottom: spacing.md }}>
-                  <View style={{ flexDirection: "row", gap: 6, marginBottom: 6 }}>
-                    {[1, 2, 3, 4, 5].map(n => <View key={n} style={{ flex: 1, height: 6, borderRadius: 3, backgroundColor: passStrength >= n ? passColor : colors.border }} />)}
-                  </View>
-                  <Small>Password strength: <Small color={colors.foreground} weight="700">{passLabel}</Small></Small>
-                </View>
-              )}
-              {key === "confirm" && pw.confirm.length > 0 && (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: spacing.sm }}>
-                  {passMatch ? <Check size={14} color={colors.success} /> : <X size={14} color={colors.destructive} />}
-                  <Small color={passMatch ? colors.success : colors.destructive}>{passMatch ? "Passwords match" : "Passwords do not match"}</Small>
-                </View>
-              )}
-            </Rise>
-          ))}
-          <View style={[p.card, { marginBottom: spacing.md }]}>
-            <Eyebrow color={colors.mutedFg} style={{ marginBottom: 8 }}>Requirements</Eyebrow>
+        <ScrollView contentContainerStyle={[p.body, { paddingTop: 0, paddingBottom: spacing.xl }]} keyboardShouldPersistTaps="handled">
+          {input("current", "Current password", "Enter your current password")}
+          <Pressable testID="password-forgot" accessibilityRole="link" hitSlop={8} style={o.forgot}
+            onPress={() => router.push({ pathname: "/(auth)/forgot-password", params: { contact: user?.email || user?.phone || "" } })}>
+            <Small color={colors.primary} weight="700">Forgot current password?</Small>
+          </Pressable>
+
+          {input("next", "New password", "Enter a new password")}
+          {same ? <Small color={colors.destructive} style={{ marginTop: 10 }}>Choose a password different from your current one.</Small> : null}
+
+          {input("confirm", "Type the new password again", "Enter it once more")}
+          {pw.confirm ? (
+            <View style={o.match}>
+              {match ? <Check size={16} color={colors.success} /> : <X size={16} color={colors.destructive} />}
+              <Small color={match ? colors.success : colors.destructive} weight="700">{match ? "Passwords match" : "Passwords do not match"}</Small>
+            </View>
+          ) : null}
+          {err ? <View testID="password-error" style={o.error}><AlertTriangle size={16} color={colors.destructive} /><Small color={colors.destructive} style={{ flex: 1 }}>{err}</Small></View> : null}
+          <View style={o.rules}>
             {passwordRules.map(r => {
               const met = r.test(pw.next);
-              return <View key={r.label} style={{ flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 8 }}>
-                <View style={[p.ruleDot, met ? { backgroundColor: colors.success + "26" } : { backgroundColor: colors.surface }]}>{met ? <Check size={11} color={colors.success} strokeWidth={3} /> : <X size={11} color={colors.mutedFg + "80"} />}</View>
-                <Small color={met ? colors.foreground : colors.mutedFg}>{r.label}</Small>
-              </View>;
+              return (
+                <View key={r.label} accessible accessibilityLabel={`${r.label}: ${met ? "done" : "needed"}`} style={o.rule}>
+                  <View style={[p.ruleDot, met ? { backgroundColor: colors.success } : { borderWidth: 1.5, borderColor: colors.input }]}>{met ? <Check size={12} color={colors.white} strokeWidth={3} /> : null}</View>
+                  <Small color={met ? colors.foreground : colors.mutedFg}>{r.label}</Small>
+                </View>
+              );
             })}
           </View>
-          {err ? <Small color={colors.destructive}>{err}</Small> : null}
         </ScrollView>
         <View style={p.footer}>
-          <Springy onPress={changePassword} disabled={!canUpdate} style={[p.cta, { backgroundColor: canUpdate ? colors.primaryDeep : colors.surface }]}>
-            <Text style={[p.ctaText, { color: canUpdate ? colors.primaryFg : colors.mutedFg }]}>{saving ? "Updating…" : "Update Password"}</Text>
+          <Small style={{ textAlign: "center", marginBottom: 10 }}>Your other devices will be signed out.</Small>
+          <Springy testID="password-save" onPress={submit} disabled={!canUpdate} style={[p.cta, { backgroundColor: canUpdate || saving ? colors.primaryDeep : colors.border }]}>
+            <Text style={[p.ctaText, !(canUpdate || saving) && { color: colors.mutedFg }]}>{saving ? "Changing…" : "Change Password"}</Text>
           </Springy>
         </View>
       </KeyboardAvoidingView>
@@ -576,87 +704,118 @@ function ChangePassword() {
 // ══════════════════════════════════════════════════════════════════════════════
 //  NOTIFICATIONS  — GET/PATCH /preferences (allow-listed keys only)
 // ══════════════════════════════════════════════════════════════════════════════
+type PushState = "ok" | "ask" | "blocked";
+
+/** Whether this phone lets the app show notifications. Web has none, so nothing is asked there. */
+async function phonePushState(): Promise<PushState> {
+  if (Platform.OS === "web") return "ok";
+  const current = await PhoneNotifications.getPermissionsAsync();
+  return current.granted ? "ok" : current.canAskAgain ? "ask" : "blocked";
+}
+
 function Notifications() {
-  const router = useRouter();
-  const [prefs, setPrefs] = useState<Record<string, boolean>>({
-    reminders_visits: true, trial_updates: true, system_notifs: false,
-    notifications_email: true, notifications_sms: false, notifications_push: true,
-  });
-  const [loading, setLoading] = useState(true);
+  const [prefs, setPrefs] = useState<Record<string, boolean> | null>(null);
   const [loadError, setLoadError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState(false);
+  const [phone, setPhone] = useState<PushState>("ok");
 
   useEffect(() => {
     let cancelled = false;
-    (async () => {
-      setLoading(true); setLoadError(false);
-      try {
-        const pr = (await api.get("/preferences")).data || {};
-        if (cancelled) return;
-        setPrefs(prev => {
-          const next = { ...prev };
-          Object.keys(prev).forEach(k => { if (typeof pr[k] === "boolean") next[k] = pr[k]; });
-          return next;
-        });
-      } catch { if (!cancelled) setLoadError(true); }
-      finally { if (!cancelled) setLoading(false); }
-    })();
+    setLoadError(false);
+    api.get("/preferences")
+      .then(r => { if (!cancelled) setPrefs(r.data || {}); })
+      .catch(() => { if (!cancelled) setLoadError(true); });
     return () => { cancelled = true; };
+  }, [attempt]);
+
+  // Checked again when the app comes back to the front: the person may have just allowed it in the phone's settings.
+  useEffect(() => {
+    const check = () => { phonePushState().then(setPhone).catch(() => undefined); };
+    check();
+    const sub = AppState.addEventListener("change", s => { if (s === "active") check(); });
+    return () => sub.remove();
   }, []);
 
-  const togglePref = async (k: string) => {
-    const value = !prefs[k];
-    setPrefs(p2 => ({ ...p2, [k]: value }));
-    try { await api.patch("/preferences", { [k]: value }); }
-    catch { setPrefs(p2 => (p2[k] === value ? { ...p2, [k]: !value } : p2)); }
+  const allowOnPhone = async () => {
+    if (phone === "blocked") { await Linking.openSettings().catch(() => undefined); return; }
+    await registerForPush();
+    setPhone(await phonePushState().catch(() => phone));
   };
 
-  const groups: { title: string; items: { label: string; desc: string; key: string }[] }[] = [
-    { title: "Activity", items: [
-      { label: "Visit reminders", desc: "Upcoming and overdue patient visits", key: "reminders_visits" },
-      { label: "Patient & trial updates", desc: "New messages and status changes", key: "trial_updates" },
-      { label: "Protocol deviations", desc: "System alerts when a deviation is logged", key: "system_notifs" },
-    ] },
-    { title: "Channels", items: [
-      { label: "Email", desc: "Send notifications to your email", key: "notifications_email" },
-      { label: "SMS", desc: "Send text messages to your phone", key: "notifications_sms" },
-      { label: "Push", desc: "In-app push notifications", key: "notifications_push" },
-    ] },
+  const toggle = async (key: string) => {
+    if (!prefs || saving) return;
+    const value = prefs[key] === false;
+    setSaving(key); setSaveError(false); setPrefs({ ...prefs, [key]: value });
+    try { await api.patch("/preferences", { [key]: value }); }
+    catch { setPrefs(prefs); setSaveError(true); }
+    finally { setSaving(null); }
+  };
+
+  const push = prefs?.notifications_push !== false;
+  const email = prefs?.notifications_email !== false;
+  // Visit and message notices only go to the phone; the other two are also emailed (notify_service.STAFF_EMAIL_CODES).
+  const channels = [
+    { key: "notifications_push", icon: Smartphone, label: "Phone notifications", desc: push ? "Shown on your phone" : "Off. Safety alerts won’t show on your phone either.", usable: true },
+    { key: "notifications_email", icon: Mail, label: "Email", desc: "Safety alerts, summaries and protocol results", usable: true },
   ];
+  const kinds = [
+    { key: "visit_push", icon: CalendarDays, label: "Visits", desc: "Tomorrow’s visits, overdue visits, dates to enter", usable: push },
+    { key: "pi_messages", icon: MessageCircle, label: "Messages", desc: "New chat messages", usable: push },
+    { key: "trial_updates", icon: FlaskConical, label: "Trials", desc: "New patients, protocol results, new schedules", usable: push || email },
+    { key: "system_notifs", icon: Bell, label: "Summaries and reminders", desc: "Daily and weekly summary, answers needed, pending invitations", usable: push || email },
+  ];
+  const rows = (items: typeof kinds) => (
+    <View style={[o.card, { paddingVertical: 0 }]}>
+      {items.map((it, i) => (
+        <View key={it.key} style={[o.prefRow, i > 0 && o.optionLine]}>
+          <View style={[o.prefIcon, !it.usable && { backgroundColor: colors.surface }]}><it.icon size={19} color={it.usable ? colors.primary : colors.mutedFg} /></View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Body weight="600" color={it.usable ? colors.foreground : colors.mutedFg}>{it.label}</Body>
+            <Small style={{ marginTop: 2 }}>{it.usable ? it.desc : "Turn on phone notifications to get these"}</Small>
+          </View>
+          <Switch testID={`pref-${it.key}`} accessibilityLabel={it.label} value={it.usable && prefs?.[it.key] !== false} disabled={!it.usable || saving !== null} onValueChange={() => toggle(it.key)} trackColor={{ true: colors.primary, false: colors.input }} thumbColor={colors.white} />
+        </View>
+      ))}
+    </View>
+  );
 
   return (
     <View style={p.container}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
       <SubHeader eyebrow="Account" title="Notifications" />
-      <ScrollView contentContainerStyle={p.body}>
-        {loading ? (
-          <View style={{ alignItems: "center", paddingVertical: 24, gap: 10 }}>
-            <ActivityIndicator color={colors.primary} />
-            <Small color={colors.mutedFg}>Loading your preferences…</Small>
-          </View>
-        ) : null}
+      <ScrollView contentContainerStyle={[p.body, { paddingBottom: spacing.xl }]}>
         {loadError ? (
-          <View style={[p.warn, { marginBottom: spacing.md }]}>
-            <AlertTriangle size={14} color={colors.warning} />
-            <Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Couldn’t load your preferences. Showing defaults.</Small>
+          <View style={[o.card, { alignItems: "center", gap: 12, paddingVertical: 28 }]}>
+            <AlertTriangle size={24} color={colors.warning} />
+            <Body weight="600">Couldn’t load your settings</Body>
+            <Springy testID="prefs-retry" onPress={() => setAttempt(n => n + 1)} style={[p.cta, { backgroundColor: colors.primaryDeep, paddingHorizontal: spacing.xl }]}><Text style={p.ctaText}>Try again</Text></Springy>
           </View>
-        ) : null}
-        {groups.map((g, gi) => (
-          <Rise key={g.title} delay={40 + gi * 80}>
-            <View style={[p.card, { marginBottom: spacing.md }]}>
-              <Eyebrow color={colors.mutedFg} style={{ borderBottomWidth: 1, borderBottomColor: colors.border, paddingBottom: 10, marginBottom: 4 }}>{g.title}</Eyebrow>
-              {g.items.map((it, i) => (
-                <View key={it.key} style={[{ flexDirection: "row", alignItems: "center", gap: spacing.sm, paddingVertical: 12 }, i > 0 && { borderTopWidth: 1, borderTopColor: colors.border + "99" }]}>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Body weight="600">{it.label}</Body>
-                    <Small style={{ marginTop: 2 }}>{it.desc}</Small>
-                  </View>
-                  <Toggle testID={`pref-${it.key}`} on={!!prefs[it.key]} onToggle={() => togglePref(it.key)} />
+        ) : !prefs ? (
+          <View style={{ alignItems: "center", paddingVertical: 48, gap: 10 }}><ActivityIndicator color={colors.primary} /><Small>Loading your settings…</Small></View>
+        ) : (
+          <>
+            {push && phone !== "ok" ? (
+              <View testID="phone-blocked" style={[o.pending, { marginTop: 0, marginBottom: spacing.md }]}>
+                <AlertTriangle size={20} color={colors.warning} style={{ marginTop: 1 }} />
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Body weight="600">Your phone is blocking notifications</Body>
+                  <Small style={{ marginTop: 4, lineHeight: 20 }}>Allow them for this app, or nothing will show.</Small>
+                  <Pressable testID="phone-allow" accessibilityRole="button" onPress={allowOnPhone} hitSlop={10} style={{ marginTop: 10, alignSelf: "flex-start" }}>
+                    <Small color={colors.primary} weight="700">{phone === "blocked" ? "Open phone settings" : "Allow notifications"}</Small>
+                  </Pressable>
                 </View>
-              ))}
-            </View>
-          </Rise>
-        ))}
-        <Springy onPress={() => router.back()} style={[p.cta, { backgroundColor: colors.primaryDeep }]}><Text style={p.ctaText}>Save Preferences</Text></Springy>
+              </View>
+            ) : null}
+            {saveError ? <View testID="prefs-error" style={[o.error, { marginTop: 0, marginBottom: spacing.md }]}><AlertTriangle size={16} color={colors.destructive} /><Small color={colors.destructive} style={{ flex: 1 }}>Couldn’t save that change. Check your internet and try again.</Small></View> : null}
+            <Text style={[o.question, { marginTop: 0 }]}>How we reach you</Text>
+            {rows(channels)}
+            <Text style={o.question}>What we tell you about</Text>
+            {rows(kinds)}
+            <Small style={{ textAlign: "center", marginTop: spacing.md }}>Changes save by themselves.</Small>
+          </>
+        )}
       </ScrollView>
     </View>
   );
@@ -672,24 +831,6 @@ type RoleReport = {
   id: string; type: string; name?: string; format?: string; rows?: number;
   created_at?: string; download_url?: string;
 };
-type ReportTrial = { id: string; label: string };
-
-const REPORT_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-function reportBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let output = "";
-  let i = 0;
-  for (; i + 2 < bytes.length; i += 3) {
-    const v = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-    output += REPORT_B64[(v >> 18) & 63] + REPORT_B64[(v >> 12) & 63] + REPORT_B64[(v >> 6) & 63] + REPORT_B64[v & 63];
-  }
-  if (i < bytes.length) {
-    const v = (bytes[i] << 16) | (i + 1 < bytes.length ? bytes[i + 1] << 8 : 0);
-    output += REPORT_B64[(v >> 18) & 63] + REPORT_B64[(v >> 12) & 63]
-      + (i + 1 < bytes.length ? REPORT_B64[(v >> 6) & 63] : "=") + "=";
-  }
-  return output;
-}
 
 function Reports() {
   const CARDS: { key: RoleReportType; label: string; desc: string; tint: string }[] = [
@@ -706,9 +847,8 @@ function Reports() {
   const [downloading, setDownloading] = useState<string | null>(null);
   const [trials, setTrials] = useState<ReportTrial[]>([]);
   const [configuring, setConfiguring] = useState<RoleReportType | null>(null);
-  const [selectedTrialIds, setSelectedTrialIds] = useState<string[]>([]);
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
+  const [trialsFailed, setTrialsFailed] = useState(false);
+  const [popupError, setPopupError] = useState("");
 
   const loadRecent = async () => {
     setLoadError(false);
@@ -719,28 +859,27 @@ function Reports() {
     finally { setLoading(false); }
   };
   const loadOptions = async () => {
+    setTrialsFailed(false);
     try {
       const res = await api.get<ReportTrial[]>("/reports/options");
       setTrials(Array.isArray(res.data) ? res.data : []);
-    } catch { setTrials([]); }
+    } catch { setTrialsFailed(true); }
   };
   useEffect(() => { void loadRecent(); void loadOptions(); }, []);
 
-  const generate = async (type: RoleReportType) => {
-    setGenerating(type); setNotice(null);
+  const generate = async (type: RoleReportType, choice: { trialIds: string[]; from: string; to: string }) => {
+    setGenerating(type); setNotice(null); setPopupError("");
     try {
-      if ((dateFrom && !/^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) || (dateTo && !/^\d{4}-\d{2}-\d{2}$/.test(dateTo))) {
-        throw new Error("Use YYYY-MM-DD for the reporting dates.");
-      }
-      if (dateFrom && dateTo && dateFrom > dateTo) throw new Error("Start date must be on or before end date.");
       const res = await api.post("/reports/generate", {
-        type, format, trial_ids: selectedTrialIds, date_from: dateFrom || null, date_to: dateTo || null,
+        type, format, trial_ids: choice.trialIds, date_from: choice.from || null, date_to: choice.to || null,
       });
-      setNotice({ kind: "ok", text: `Generated ${res.data?.name || "report"} · ${res.data?.rows ?? 0} rows` });
-      await loadRecent();
       setConfiguring(null);
+      void loadRecent();
+      if (res.data?.rows) await download(res.data);       // opens the file at once; it also stays in the list below
+      else setNotice({ kind: "err", text: "Nothing to show for these trials and dates, so the report is empty." });
     } catch (e: any) {
-      setNotice({ kind: "err", text: e?.response?.data?.detail || "Couldn't generate the report. Please try again." });
+      const detail = e?.response?.data?.detail;
+      setPopupError(typeof detail === "string" ? detail : "Couldn't generate the report. Check your internet and try again.");
     } finally { setGenerating(null); }
   };
 
@@ -751,26 +890,13 @@ function Reports() {
       const mime = rep.format === "xlsx"
         ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         : "application/pdf";
-      if (Platform.OS === "web") {
-        const res = await api.get(`/reports/${rep.id}/download`, { responseType: "blob" });
-        const g: any = globalThis;
-        const blob = res.data instanceof g.Blob ? res.data : new g.Blob([res.data], { type: mime });
-        const url = g.URL.createObjectURL(blob);
-        const a = g.document.createElement("a");
-        a.href = url; a.download = filename; a.click();
-        g.URL.revokeObjectURL(url);
-      } else {
-        const res = await api.get(`/reports/${rep.id}/download`, { responseType: "arraybuffer" });
-        const uri = `${FileSystem.cacheDirectory}${filename}`;
-        await FileSystem.writeAsStringAsync(uri, reportBufferToBase64(res.data as ArrayBuffer), {
-          encoding: FileSystem.EncodingType.Base64,
-        });
-        if (!await Sharing.isAvailableAsync()) throw new Error("Sharing is not available on this device.");
-        await Sharing.shareAsync(uri, { mimeType: mime, dialogTitle: `Open or save ${filename}` });
-      }
-      setNotice({ kind: "ok", text: `Downloaded ${filename}` });
+      await downloadFile(`/reports/${rep.id}/download`, filename, mime);
+      setNotice({ kind: "ok", text: "Your report is ready. A copy is in Recent Reports below." });
     } catch (e: any) {
-      setNotice({ kind: "err", text: e?.response?.data?.detail || e?.message || "Download failed." });
+      // The server's own message is not readable here: a file request answers in bytes.
+      const gone = e?.response?.status === 404 || e?.response?.status === 410;
+      setNotice({ kind: "err", text: gone ? "This file is no longer available. Please make the report again."
+        : "Couldn't open the file. It is in Recent Reports below: tap the download button to try again." });
     } finally { setDownloading(null); }
   };
 
@@ -809,7 +935,7 @@ function Reports() {
           <Rise key={r.key} delay={40 + i * 60}>
             <Pressable
               testID={`report-generate-${r.key}`}
-              onPress={generating ? undefined : () => setConfiguring((current) => current === r.key ? null : r.key)}
+              onPress={generating ? undefined : () => setConfiguring(r.key)}
               style={[p.card, { marginBottom: spacing.sm, flexDirection: "row", alignItems: "center", gap: 12, opacity: generating && generating !== r.key ? 0.55 : 1 }]}
             >
               <View style={[p.iconTile, { backgroundColor: r.tint + "1A" }]}><BarChart2 size={20} color={r.tint} /></View>
@@ -823,59 +949,6 @@ function Reports() {
             </Pressable>
           </Rise>
         ))}
-
-        {configuring ? (
-          <Rise delay={20}>
-            <View style={[p.card, { marginTop: spacing.xs, marginBottom: spacing.sm }]}>
-              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: spacing.md }}>
-                <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Body weight="700">Configure report</Body>
-                  <Small style={{ marginTop: 2 }}>Select multiple trials and an optional date range.</Small>
-                </View>
-                <Pressable onPress={() => setConfiguring(null)} hitSlop={8}><X size={18} color={colors.mutedFg} /></Pressable>
-              </View>
-
-              <Text style={p.fieldLabel}>Trials</Text>
-              <Pressable
-                onPress={() => setSelectedTrialIds((current) => current.length === trials.length ? [] : trials.map((trial) => trial.id))}
-                style={{ alignSelf: "flex-start", marginBottom: 8 }}
-              >
-                <Small weight="700" color={colors.primary}>{selectedTrialIds.length === trials.length && trials.length ? "Clear all" : "Select all"}</Small>
-              </Pressable>
-              {trials.length ? trials.map((trial) => {
-                const selected = selectedTrialIds.includes(trial.id);
-                return (
-                  <Pressable
-                    key={trial.id}
-                    testID={`report-trial-${trial.id}`}
-                    onPress={() => setSelectedTrialIds((current) => selected ? current.filter((id) => id !== trial.id) : [...current, trial.id])}
-                    style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingVertical: 8 }}
-                  >
-                    <View style={{ width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, borderColor: selected ? colors.primary : colors.border, backgroundColor: selected ? colors.primary : colors.card, alignItems: "center", justifyContent: "center" }}>
-                      {selected ? <Check size={13} color={colors.primaryFg} /> : null}
-                    </View>
-                    <Small weight={selected ? "700" : "400"}>{trial.label}</Small>
-                  </Pressable>
-                );
-              }) : <Small color={colors.mutedFg}>No accessible trials found. The report will use all permitted data.</Small>}
-
-              <Text style={[p.fieldLabel, { marginTop: spacing.sm }]}>Date range <Text style={{ color: colors.mutedFg, fontFamily: fonts.regular }}>(optional)</Text></Text>
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                <TextInput testID="report-date-from" value={dateFrom} onChangeText={setDateFrom} placeholder="Start: YYYY-MM-DD" placeholderTextColor={colors.mutedFg} style={[p.input, { flex: 1 }]} />
-                <TextInput testID="report-date-to" value={dateTo} onChangeText={setDateTo} placeholder="End: YYYY-MM-DD" placeholderTextColor={colors.mutedFg} style={[p.input, { flex: 1 }]} />
-              </View>
-              <Small color={colors.mutedFg} style={{ marginTop: 6 }}>Leave dates blank to include all available data.</Small>
-
-              <Springy
-                testID="report-generate-configured"
-                onPress={generating ? undefined : () => generate(configuring)}
-                style={[p.cta, { marginTop: spacing.md, backgroundColor: colors.primaryDeep, opacity: generating ? 0.65 : 1 }]}
-              >
-                {generating === configuring ? <ActivityIndicator color={colors.primaryFg} /> : <Text style={p.ctaText}>Generate {format === "pdf" ? "PDF" : "Excel"} report</Text>}
-              </Springy>
-            </View>
-          </Rise>
-        ) : null}
 
         {notice ? (
           <View style={[p.warn, { marginTop: spacing.xs, borderColor: (notice.kind === "ok" ? colors.success : colors.destructive) + "44", backgroundColor: (notice.kind === "ok" ? colors.success : colors.destructive) + "0F" }]} accessibilityLiveRegion="polite">
@@ -922,285 +995,47 @@ function Reports() {
           ))
         )}
       </ScrollView>
+      {configuring ? (
+        <ReportPopup
+          key={configuring} datesLabel={configuring === "visit-compliance" ? "Visit dates" : "Enrolment dates"}
+          trialsFailed={trialsFailed} onRetryTrials={() => void loadOptions()} title={CARDS.find((card) => card.key === configuring)!.label} format={format} trials={trials}
+          today={new Date().toLocaleDateString("sv-SE")} busy={!!generating} error={popupError}
+          onClose={() => { setConfiguring(null); setPopupError(""); }} onGenerate={(choice) => void generate(configuring, choice)}
+        />
+      ) : null}
     </View>
   );
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-//  T&C  — GET /legal/terms
+//  TERMS & PRIVACY  — GET /legal/{terms|privacy}
 // ══════════════════════════════════════════════════════════════════════════════
-type LegalDoc = { version: string; effective_date: string; blocks: { heading: string; body: string }[] };
 function Tnc() {
-  const [doc, setDoc] = useState<LegalDoc | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true); setError(false);
-      try {
-        const data = (await api.get("/legal/terms")).data as LegalDoc;
-        if (!cancelled) setDoc(data);
-      } catch { if (!cancelled) setError(true); }
-      finally { if (!cancelled) setLoading(false); }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  const fallback: [string, string][] = [
-    ["1. Use of Application", "This platform helps research teams manage clinical-trial visit schedules, patient records, and communication."],
-    ["2. Data Privacy & Compliance", "All personal and clinical data is handled per applicable data-protection laws and used solely for clinical-trial management."],
-    ["3. Data Security", "We use encryption at rest and in transit. You are responsible for keeping your credentials confidential."],
-    ["4. Audit & Compliance", "All actions are logged for audit and may be shared with authorized regulators upon request."],
-  ];
-  const version = doc?.version || "2.1";
-  const effective = doc?.effective_date || "01 Jan 2025";
-  const blocks: [string, string][] = doc ? doc.blocks.map(b => [b.heading, b.body]) : fallback;
-
   return (
     <View style={p.container}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-      <SubHeader eyebrow="Legal" title="Terms & Conditions" />
-      <ScrollView contentContainerStyle={p.body}>
-        {loading && !doc ? (
-          <View style={{ alignItems: "center", paddingVertical: 24, gap: 10 }}>
-            <ActivityIndicator color={colors.primary} />
-            <Small color={colors.mutedFg}>Loading latest document…</Small>
-          </View>
-        ) : null}
-        {error && !doc ? (
-          <View style={[p.warn, { marginBottom: spacing.md }]}>
-            <AlertTriangle size={14} color={colors.warning} />
-            <Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Couldn’t load the latest version. Showing a saved copy.</Small>
-          </View>
-        ) : null}
-        <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: spacing.md }}>
-          <Eyebrow color={colors.mutedFg}>Version {version}</Eyebrow>
-          <Small style={{ fontFamily: fonts.mono }}>Effective {effective}</Small>
-        </View>
-        {blocks.map(([hd, bd], i) => (
-          <Rise key={hd} delay={40 + i * 60}>
-            <View style={[p.card, { marginBottom: spacing.sm }]}>
-              <Text style={{ fontFamily: fonts.heading, fontSize: 15, color: colors.foreground, marginBottom: 4 }}>{hd}</Text>
-              <Small style={{ lineHeight: 20 }}>{bd}</Small>
-            </View>
-          </Rise>
-        ))}
-      </ScrollView>
+      <SubHeader eyebrow="Legal" title="Terms & Privacy" />
+      <LegalDocuments />
     </View>
   );
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-//  HELP & SUPPORT  — GET /faq, GET/POST /support/tickets, GET /app/config
+//  HELP & SUPPORT  — see HelpSupport.tsx
 // ══════════════════════════════════════════════════════════════════════════════
-const FAQ_FALLBACK = [
-  { q: "How do I reset my password?", a: "Go to Account → Change Password, enter your current password, then set a new one that meets all the strength requirements." },
-  { q: "How are patient visits scheduled?", a: "Visits are auto-calculated from the patient's baseline date using the trial's visit template, then reviewed by your team." },
-  { q: "How do I report a protocol deviation?", a: "Open the relevant patient or visit record and use 'Report Deviation'. It's logged for audit and routed to the PI and sponsor." },
-];
-
 function Help() {
-  const [view, setView] = useState<"menu" | "faq" | "contact" | "tickets">("menu");
-  const [faqOpen, setFaqOpen] = useState<number | null>(null);
-  const [faqs, setFaqs] = useState(FAQ_FALLBACK);
-  const [contact, setContact] = useState({ category: "Login Issue", subject: "", description: "" });
-  const [ticketSubmitted, setTicketSubmitted] = useState(false);
-  const [lastTicketId, setLastTicketId] = useState("");
-  const [tickets, setTickets] = useState<any[]>([]);
-  const [support, setSupport] = useState({ email: "support@mytrialboard.app", phone: "1800-123-4567", hours: "Mon – Fri, 9:00 AM – 6:00 PM" });
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState(false);
-  const [ticketError, setTicketError] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true); setLoadError(false);
-      let failed = false;
-      try { const fq = (await api.get("/faq")).data; if (!cancelled && Array.isArray(fq) && fq.length) setFaqs(fq); } catch { failed = true; }
-      try { const tk = (await api.get("/support/tickets")).data; if (!cancelled) setTickets(tk); } catch { failed = true; }
-      try {
-        const cfg = (await api.get("/app/config")).data || {};
-        if (!cancelled) setSupport(s => ({ email: cfg.support_email || s.email, phone: cfg.support_phone || s.phone, hours: cfg.support_hours || s.hours }));
-      } catch {}
-      if (!cancelled) { setLoadError(failed); setLoading(false); }
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  const submitTicket = async () => {
-    setSubmitting(true); setTicketError("");
-    try {
-      const r = await api.post("/support/tickets", contact);
-      setLastTicketId(r.data.ticket_id || r.data.id);
-      setTicketSubmitted(true);
-      setContact({ category: "Login Issue", subject: "", description: "" });
-      try { setTickets((await api.get("/support/tickets")).data); } catch {}
-    } catch (e: any) {
-      setTicketError(e?.response?.data?.detail || "Couldn't submit your ticket. Please try again.");
-    } finally { setSubmitting(false); }
-  };
-
-  const statusTone = (s: string) => s === "Resolved" ? colors.success : s === "In Progress" ? colors.warning : colors.info;
-
-  // ── FAQ ──
-  if (view === "faq") {
-    return (
-      <View style={p.container}>
-        <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-        <SubHeader eyebrow="Help & support" title="FAQ" onBack={() => setView("menu")} />
-        <ScrollView contentContainerStyle={p.body}>
-          {loading ? (
-            <View style={{ alignItems: "center", paddingVertical: 24, gap: 10 }}>
-              <ActivityIndicator color={colors.primary} />
-              <Small color={colors.mutedFg}>Loading help articles…</Small>
-            </View>
-          ) : null}
-          {loadError ? (
-            <View style={[p.warn, { marginBottom: spacing.md }]}>
-              <AlertTriangle size={14} color={colors.warning} />
-              <Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Couldn’t load the latest content. Showing saved help.</Small>
-            </View>
-          ) : null}
-          {faqs.map((f, i) => {
-            const open = faqOpen === i;
-            return (
-              <Rise key={i} delay={40 + i * 60}>
-                <View style={[p.card, { marginBottom: spacing.sm, borderColor: open ? colors.primary + "66" : colors.border }]}>
-                  <Pressable onPress={() => setFaqOpen(open ? null : i)} style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-                    <Body weight="600" color={open ? colors.primary : colors.foreground} style={{ flex: 1 }}>{f.q}</Body>
-                    <ChevronDown size={18} color={open ? colors.primary : colors.mutedFg} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
-                  </Pressable>
-                  {open && <Small style={{ marginTop: 10, lineHeight: 20 }}>{f.a}</Small>}
-                </View>
-              </Rise>
-            );
-          })}
-        </ScrollView>
-      </View>
-    );
-  }
-
-  // ── Contact support ──
-  if (view === "contact") {
-    if (ticketSubmitted) {
-      return (
-        <View style={p.container}>
-          <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-          <SubHeader eyebrow="Help & support" title="Contact Support" onBack={() => { setTicketSubmitted(false); setView("menu"); }} />
-          <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.xl, gap: spacing.md }}>
-            <View style={p.successCircle}><Check size={32} color={colors.success} /></View>
-            <Text style={{ fontFamily: fonts.heading, fontSize: 20, color: colors.foreground }}>Ticket Submitted!</Text>
-            <Small style={{ textAlign: "center" }}>We’ll respond within 24 hours.</Small>
-            <View style={p.ticketIdBox}><Eyebrow color={colors.mutedFg}>Ticket ID</Eyebrow><Text style={{ fontFamily: fonts.mono, color: colors.primaryDeep, marginTop: 2 }}>{lastTicketId}</Text></View>
-            <Pressable onPress={() => setView("tickets")}><Small color={colors.info} weight="700">View my tickets →</Small></Pressable>
-          </View>
-        </View>
-      );
-    }
-    return (
-      <View style={p.container}>
-        <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-        <SubHeader eyebrow="Help & support" title="Contact Support" onBack={() => setView("menu")} />
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ flex: 1 }}>
-          <ScrollView contentContainerStyle={p.body} keyboardShouldPersistTaps="handled">
-            <View style={p.card}>
-              <Field label="Issue Category">
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                  {["Login Issue", "Notification Problem", "App Bug", "Visit Query", "Other"].map(c => {
-                    const on = contact.category === c;
-                    return <Springy key={c} onPress={() => setContact({ ...contact, category: c })} style={[p.chip, on ? { backgroundColor: colors.primary } : { borderWidth: 1, borderColor: colors.border }]}><Small weight="700" color={on ? colors.primaryFg : colors.mutedFg}>{c}</Small></Springy>;
-                  })}
-                </View>
-              </Field>
-              <Field label="Subject"><TextInput value={contact.subject} onChangeText={v => setContact({ ...contact, subject: v })} placeholder="Brief subject" placeholderTextColor={colors.mutedFg + "99"} style={p.input} /></Field>
-              <Field label="Description"><TextInput value={contact.description} onChangeText={v => setContact({ ...contact, description: v })} placeholder="Describe your issue…" placeholderTextColor={colors.mutedFg + "99"} multiline style={[p.input, { height: 110, textAlignVertical: "top" }]} /></Field>
-            </View>
-            {ticketError ? <Small color={colors.destructive} style={{ marginTop: spacing.md }}>{ticketError}</Small> : null}
-          </ScrollView>
-          <View style={p.footer}>
-            <Springy onPress={submitTicket} disabled={submitting} style={[p.cta, { backgroundColor: colors.primaryDeep }]}><Text style={p.ctaText}>{submitting ? "Submitting…" : "Submit Ticket"}</Text></Springy>
-          </View>
-        </KeyboardAvoidingView>
-      </View>
-    );
-  }
-
-  // ── Tickets ──
-  if (view === "tickets") {
-    return (
-      <View style={p.container}>
-        <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-        <SubHeader eyebrow="Help & support" title="My Tickets" onBack={() => setView("menu")} />
-        <ScrollView contentContainerStyle={p.body}>
-          {loading ? (
-            <View style={{ alignItems: "center", paddingVertical: 24, gap: 10 }}>
-              <ActivityIndicator color={colors.primary} />
-              <Small color={colors.mutedFg}>Loading your tickets…</Small>
-            </View>
-          ) : null}
-          {loadError ? (
-            <View style={[p.warn, { marginBottom: spacing.md }]}>
-              <AlertTriangle size={14} color={colors.warning} />
-              <Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Couldn’t load your tickets. Pull back later to retry.</Small>
-            </View>
-          ) : null}
-          {tickets.length === 0 ? (
-            <View style={[p.card, { alignItems: "center", paddingVertical: 32, gap: 8 }]}><Ticket size={32} color={colors.mutedFg + "66"} /><Small>You haven’t raised any tickets yet.</Small></View>
-          ) : tickets.map((t, i) => (
-            <Rise key={t.id || i} delay={40 + i * 60}>
-              <View style={[p.card, { marginBottom: spacing.sm }]}>
-                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                  <Text style={{ fontFamily: fonts.mono, fontSize: 12, color: colors.primaryDeep, fontWeight: "700" }}>{t.ticket_id || t.id}</Text>
-                  <View style={[p.statusTag, { backgroundColor: statusTone(t.status) + "22" }]}><Small weight="700" color={statusTone(t.status)} style={{ fontSize: 10 }}>{t.status}</Small></View>
-                </View>
-                <Body weight="600">{t.subject}</Body>
-                <Small style={{ marginTop: 2 }}>{t.category}{t.created_at ? ` · ${new Date(t.created_at).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })}` : ""}</Small>
-              </View>
-            </Rise>
-          ))}
-        </ScrollView>
-        <View style={p.footer}>
-          <Springy onPress={() => { setTicketSubmitted(false); setView("contact"); }} style={[p.cta, { backgroundColor: colors.primaryDeep, flexDirection: "row", gap: 8 }]}><MessageCircle size={16} color={colors.primaryFg} /><Text style={p.ctaText}>Raise New Ticket</Text></Springy>
-        </View>
-      </View>
-    );
-  }
-
-  // ── Menu ──
-  const items = [
-    { icon: HelpCircle, tint: colors.info, label: "Frequently Asked Questions", sub: "Browse common questions", go: () => setView("faq") },
-    { icon: MessageCircle, tint: colors.success, label: "Contact Support", sub: "Get help from our team", go: () => { setTicketSubmitted(false); setView("contact"); } },
-    { icon: Ticket, tint: colors.violet, label: "My Tickets", sub: "Track your raised tickets", go: () => setView("tickets") },
-  ];
+  // A support notice opens its request (`ticket`); `at` differs for each notice.
+  const { ticket, at } = useLocalSearchParams<{ ticket?: string; at?: string }>();
+  const [view, setView] = useState<HelpView>(ticket ? { name: "ticket", id: ticket, at } : { name: "home" });
+  useEffect(() => { if (ticket) setView({ name: "ticket", id: ticket, at }); }, [ticket, at]);
   return (
     <View style={p.container}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-      <SubHeader eyebrow="Reports & support" title="Help & Support" />
-      <ScrollView contentContainerStyle={p.body}>
-        {items.map((it, i) => (
-          <Rise key={it.label} delay={40 + i * 60}>
-            <Springy onPress={it.go} style={[p.card, { marginBottom: spacing.sm, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }]}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                <View style={[p.iconTile, { backgroundColor: it.tint + "1A" }]}><it.icon size={20} color={it.tint} /></View>
-                <View><Body weight="600">{it.label}</Body><Small>{it.sub}</Small></View>
-              </View>
-              <ChevronRight size={18} color={colors.mutedFg} />
-            </Springy>
-          </Rise>
-        ))}
-        <View style={[p.card, { marginTop: spacing.sm }]}>
-          <Eyebrow color={colors.primary} style={{ marginBottom: 12 }}>Contact Us</Eyebrow>
-          <View style={{ gap: 10 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><View style={[p.iconSm, { backgroundColor: colors.info + "1A" }]}><Mail size={15} color={colors.info} /></View><Small>{support.email}</Small></View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><View style={[p.iconSm, { backgroundColor: colors.success + "1A" }]}><Phone size={15} color={colors.success} /></View><Small>{support.phone}</Small></View>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><View style={[p.iconSm, { backgroundColor: colors.warning + "1A" }]}><Clock size={15} color={colors.warning} /></View><Small>{support.hours}</Small></View>
-          </View>
-        </View>
-      </ScrollView>
+      <SubHeader
+        eyebrow={view.name === "home" ? "Support" : "Help & Support"} title={view.name === "write" ? "Write to support" : view.name === "ticket" ? "Your request" : "Help & Support"}
+        onBack={view.name === "home" ? undefined : () => setView({ name: "home" })}
+      />
+      <HelpSupport view={view} setView={setView} />
     </View>
   );
 }
@@ -1259,6 +1094,7 @@ const p = StyleSheet.create({
   editSectionHead: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 16 },
   editSectionIcon: { width: 34, height: 34, borderRadius: 11, alignItems: "center", justifyContent: "center" },
   editInput: { minHeight: 47, backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 11, fontSize: 14, color: colors.foreground, fontFamily: fonts.regular },
+  contactStatus: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 8 },
   phoneRow: { flexDirection: "row", gap: 8 },
   editPrefix: { minWidth: 58, minHeight: 47, alignItems: "center", justifyContent: "center", borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   prefixText: { color: colors.foreground, fontFamily: fonts.semibold, fontSize: 14 },
@@ -1281,7 +1117,6 @@ const p = StyleSheet.create({
   eye: { position: "absolute", right: 12, top: 0, bottom: 0, justifyContent: "center" },
   ruleDot: { width: 18, height: 18, borderRadius: 9, alignItems: "center", justifyContent: "center" },
   successCircle: { width: 64, height: 64, borderRadius: 32, backgroundColor: colors.success + "26", alignItems: "center", justifyContent: "center" },
-  ticketIdBox: { backgroundColor: colors.card, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 20, paddingVertical: 12, alignItems: "center" },
   statusTag: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
   footer: { paddingHorizontal: spacing.md, paddingTop: spacing.md, paddingBottom: Platform.OS === "android" ? spacing.xl : spacing.md, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.background },
   cta: { paddingVertical: 15, borderRadius: radii.pill, alignItems: "center", justifyContent: "center" },

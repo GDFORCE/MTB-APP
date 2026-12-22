@@ -1,69 +1,79 @@
-import React, { useEffect, useState } from "react";
-import { View, ScrollView, Pressable, StyleSheet } from "react-native";
-import { useRouter } from "expo-router";
-import { Bell, MessageCircle, FileText, ArrowRightLeft, KeyRound } from "lucide-react-native";
-import { colors, spacing, radii } from "@/src/theme/tokens";
-import { Body, Small, Card } from "@/src/components/ui";
+// The bell's list: cards by day; a tap opens the whole message over the blurred list and marks it read.
+import React, { useCallback, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useFocusEffect, useRouter } from "expo-router";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { colors, fonts, spacing } from "@/src/theme/tokens";
+import { Body, Small } from "@/src/components/ui";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
-import { NotificationDetailSheet, AppNotification } from "@/src/components/NotificationDetailSheet";
+import { NoticeIcon, NoticePopup } from "@/src/components/NoticePopup";
+import { grouped, shortWhen, targetOf, type Notice } from "@/src/notifications/notice";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
 
 export default function Notifications() {
   const router = useRouter();
   const { user } = useAuth();
-  const [items, setItems] = useState<any[]>([]);
-  const [selected, setSelected] = useState<AppNotification | null>(null);
-  useEffect(() => { (async () => { const r = await api.get("/notifications"); setItems(r.data); })(); }, []);
+  const [items, setItems] = useState<Notice[] | null>(null);
+  const [failed, setFailed] = useState(false), [refreshing, setRefreshing] = useState(false), [clearing, setClearing] = useState(false), [notCleared, setNotCleared] = useState(false);
+  const [open, setOpen] = useState<Notice | null>(null);
 
-  const markRead = async (id: string) => {
-    await api.post(`/notifications/${id}/read`);
-    setItems(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
-  };
+  const load = useCallback(async () => {
+    try { const r = await api.get("/notifications"); setItems(r.data); setFailed(false); }
+    catch { setFailed(true); }
+  }, []);
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useReconnect(load);
 
-  // "View Visit Details" routes by notification type (and role for visit screens).
-  const viewDetails = (n: AppNotification) => {
-    setSelected(null);
-    if (n.kind === "trial_access_request") router.push("/(app)/org-admin/trial-access-requests");
-    else if (n.kind === "ownership_transfer") router.push("/(app)/ownership-transfer");
-    else if (n.kind === "message") router.push("/(app)/chat");
-    else if (user?.role === "patient") router.push("/(app)/patient/my-visits");
-    else router.push("/(app)/clinical/schedule-review");
+  const read = (which: (n: Notice) => boolean) => setItems((now) => (now ?? []).map((n) => which(n) ? { ...n, read: true } : n));
+  const show = (n: Notice) => {
+    setOpen(n);
+    if (n.read) return;
+    read((x) => x.id === n.id);
+    api.post(`/notifications/${n.id}/read`).then(load).catch(() => undefined);      // not saved: it is unread again at the next load
   };
+  const readAll = async () => {
+    setClearing(true); setNotCleared(false);
+    try { await api.post("/notifications/read-all"); read(() => true); void load(); } catch { setNotCleared(true); } finally { setClearing(false); }
+  };
+  const close = useCallback(() => setOpen(null), []);
+  const target = open ? targetOf(open, user?.role) : null;
 
   return (
     <ScreenContainer>
-      <ScreenHeader eyebrow="Stay updated" title="Notifications" />
-      <ScrollView contentContainerStyle={{ padding: spacing.md, paddingBottom: spacing.xxl }}>
-        {items.length === 0 ? <Card><Small>No notifications yet</Small></Card> : items.map(n => {
-          const Icon = n.kind === "trial_access_request" ? KeyRound : n.kind === "ownership_transfer" ? ArrowRightLeft : n.kind === "message" ? MessageCircle : n.kind === "result" ? FileText : Bell;
-          const tone = n.kind === "trial_access_request" ? colors.warning : n.kind === "ownership_transfer" ? colors.primary : n.kind === "message" ? colors.violet : n.kind === "result" ? colors.info : colors.accent;
-          return (
-            <Pressable key={n.id} testID={`notif-${n.id}`} onPress={() => setSelected(n)}>
-              <Card style={{ marginBottom: spacing.sm }}>
-                <View style={{ flexDirection: "row", gap: 12 }}>
-                  <View style={[s.icon, { backgroundColor: tone + "1A" }]}><Icon size={18} color={tone} /></View>
-                  <View style={{ flex: 1 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <Body weight="700" style={{ flex: 1 }}>{n.title}</Body>
-                      {!n.read && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.accent }} />}
+      <ScreenHeader eyebrow="Stay updated" title="Notifications" right={items?.some((n) => !n.read) ? (
+        <Pressable testID="notif-read-all" accessibilityRole="button" accessibilityLabel="Mark all as read" hitSlop={10} disabled={clearing} onPress={() => void readAll()} style={s.all}>
+          {clearing ? <ActivityIndicator size="small" color={colors.white} /> : <Small weight="700" color={colors.white}>Read all</Small>}</Pressable>) : undefined} />
+      <ScrollView testID="notif-list" style={s.page} contentContainerStyle={s.body}
+        refreshControl={<RefreshControl refreshing={refreshing} tintColor={colors.primary} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}>
+        {notCleared ? <Small color={colors.destructive} style={{ paddingHorizontal: 6, paddingTop: 14 }}>Couldn’t mark them as read. Check your internet and try again.</Small> : null}
+        {!items ? failed
+          ? <View testID="notif-error" style={s.middle}><Small style={{ textAlign: "center" }}>Couldn’t load your notifications. Check your internet and try again.</Small>
+            <Pressable testID="notif-retry" accessibilityRole="button" onPress={() => { setFailed(false); void load(); }} style={s.retry}><Body weight="700" color={colors.white}>Try again</Body></Pressable></View>
+          : <ActivityIndicator color={colors.primary} style={{ marginTop: 40 }} />
+          : !items.length ? <View style={s.middle}><Small>No notifications yet</Small></View>
+            : grouped(items).map(({ group, items: rows }) => (
+              <View key={group}><Small weight="700" style={s.day}>{group}</Small>
+                {rows.map((n) => (
+                  <Pressable key={n.id} testID={`notif-${n.id}`} accessibilityRole="button" accessibilityLabel={`${n.read ? "" : "Unread. "}${n.title}. ${n.body || ""}`} onPress={() => show(n)} style={({ pressed }) => [s.card, pressed && { opacity: 0.7 }]}>
+                    <NoticeIcon notice={n} />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <View style={s.top}><Body weight="700" numberOfLines={1} style={{ flex: 1, fontSize: 15 }}>{n.title}</Body><Small style={{ fontSize: 12 }}>{shortWhen(n.created_at)}</Small>{n.read ? null : <View style={s.dot} />}</View>
+                      {n.body ? <Text numberOfLines={2} style={s.text}>{n.body}</Text> : null}
                     </View>
-                    <Small style={{ marginTop: 2 }}>{n.body}</Small>
-                    <Small color={colors.mutedFg} style={{ marginTop: 4 }}>{new Date(n.created_at).toLocaleString()}</Small>
-                  </View>
-                </View>
-              </Card>
-            </Pressable>
-          );
-        })}
+                  </Pressable>))}
+              </View>))}
       </ScrollView>
-      <NotificationDetailSheet
-        notification={selected}
-        onClose={() => setSelected(null)}
-        onMarkRead={(id) => { markRead(id); setSelected(null); }}
-        onViewDetails={viewDetails}
-      />
+      {open ? <NoticePopup notice={open} target={target} onClose={close} onOpen={() => { close(); if (target) router.push({ pathname: target.pathname as any, params: target.params }); }} /> : null}
     </ScreenContainer>
   );
 }
-const s = StyleSheet.create({ icon: { width: 40, height: 40, borderRadius: radii.lg, alignItems: "center", justifyContent: "center" } });
+const s = StyleSheet.create({
+  page: { flex: 1, backgroundColor: "#E9EEF5" }, body: { width: "100%", maxWidth: 720, alignSelf: "center", paddingHorizontal: 12, paddingBottom: spacing.xxl },
+  all: { minHeight: 36, minWidth: 60, alignItems: "flex-end", justifyContent: "center" }, day: { paddingHorizontal: 6, paddingTop: 16, paddingBottom: 8 },
+  card: { flexDirection: "row", alignItems: "center", gap: 12, padding: 13, marginBottom: 8, borderRadius: 22, backgroundColor: colors.card },
+  top: { flexDirection: "row", alignItems: "center", gap: 8 }, dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
+  text: { marginTop: 2, fontFamily: fonts.regular, fontSize: 14, lineHeight: 20, color: colors.mutedFg },
+  middle: { alignItems: "center", gap: 14, marginTop: 48, paddingHorizontal: 24 }, retry: { minHeight: 46, paddingHorizontal: 24, borderRadius: 999, alignItems: "center", justifyContent: "center", backgroundColor: colors.primaryDeep },
+});

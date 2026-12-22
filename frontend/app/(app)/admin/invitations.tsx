@@ -12,8 +12,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, TextInput,
-  ActivityIndicator, RefreshControl, Modal, Animated, Platform, KeyboardAvoidingView,
+  ActivityIndicator, Modal, Animated, Platform, KeyboardAvoidingView,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {

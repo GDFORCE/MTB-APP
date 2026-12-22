@@ -21,9 +21,11 @@ from pydantic import BaseModel, EmailStr, Field
 from starlette.concurrency import run_in_threadpool
 
 import otp_service
+import trial_access
 from server import (
     INVITE_TTL_DAYS,
     Role,
+    _can_work_on_trial,
     _invitation_status,
     _invite_link,
     new_invite_code,
@@ -39,6 +41,8 @@ router = APIRouter(prefix='/api/org')
 # access-requests live on the trial resource per the audit doc (§CONSOLIDATED):
 # POST /api/trials/{id}/access-requests (+grant)
 trial_access_router = APIRouter(prefix='/api/trials')
+# a trial shared inside the organization, and the trial-access rows of Needs attention
+trial_share_router = APIRouter(prefix='/api')
 
 
 # ── Guards ───────────────────────────────────────────────────────────────────
@@ -638,7 +642,8 @@ async def org_edit_trial(trial_id: str, body: OrgTrialPatch, ctx=Depends(org_adm
                       f"Edited trial {trial.get('protocol_id') or trial_id}: "
                       f"{', '.join(changed)}",
                       target_id=trial_id, org_id=org['id'], trial_id=trial_id,
-                      changes={k: upd[k] for k in changed})
+                      changes={k: upd[k] for k in changed},
+                      before={k: trial.get(k) for k in changed})
     fresh = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     return serialize(fresh)
 
@@ -674,30 +679,21 @@ async def org_archive_trial(trial_id: str, body: OrgTrialArchiveIn,
 # ═════════════════════════════════════════════════════════════════════════════
 class AccessRequestIn(BaseModel):
     org_id: str
-    reason: Optional[str] = ''
+    reason: Optional[str] = Field('', max_length=1000)
+
+
+class AskForTrialIn(BaseModel):
+    organization_id: str
+    protocol_id: str = Field(min_length=1, max_length=120)
+    reason: str = Field(min_length=5, max_length=1000)
+
+
+class ShareWithOrgIn(BaseModel):
+    org_id: str
 
 
 class AccessRequestDecisionIn(BaseModel):
     reason: Optional[str] = Field('', max_length=1000)
-
-
-async def _trial_owner_org(trial: dict) -> Optional[dict]:
-    if trial.get('owning_organization_id'):
-        org = await db.organizations.find_one(
-            {'id': trial['owning_organization_id']}, {'_id': 0})
-        if org:
-            return org
-    sponsor_name = (trial.get('sponsor_name') or '').strip()
-    if sponsor_name:
-        org = await db.organizations.find_one(
-            {'name': sponsor_name}, {'_id': 0})
-        if org:
-            return org
-    creator = await db.users.find_one(
-        {'id': trial.get('created_by')}, {'_id': 0, 'organization': 1})
-    creator_org = (creator or {}).get('organization', '').strip()
-    return await db.organizations.find_one(
-        {'name': creator_org}, {'_id': 0}) if creator_org else None
 
 
 async def _can_decide_trial_access(user: dict, trial: dict) -> bool:
@@ -705,25 +701,38 @@ async def _can_decide_trial_access(user: dict, trial: dict) -> bool:
         return True
     if not user.get('org_admin'):
         return False
-    owner_org = await _trial_owner_org(trial)
+    owner_org = (await trial_access.owner_orgs(db, [trial]))[trial['id']]
     return bool(owner_org and _same_org(user, owner_org))
+
+
+async def _trial_or_404(trial_id: str) -> dict:
+    trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
+    if not trial:
+        raise HTTPException(404, 'Trial not found')
+    return trial
+
+
+async def _admin_ids(name: str) -> List[str]:
+    return [row['id'] for row in await trial_access.org_admins(db, name)]
+
+
+async def _allow(trial: dict, org_id: str, user: dict, at) -> None:
+    owner = (await trial_access.owner_orgs(db, [trial]))[trial['id']] or {}
+    await db.org_trial_access.update_one(
+        {'org_id': org_id, 'trial_id': trial['id']},
+        {'$set': {'granted': True, 'granted_by': user['id'], 'granted_at': at,
+                  'owner_org_name': owner.get('name') or user.get('organization') or ''},
+         '$setOnInsert': {'id': str(uuid.uuid4())}},
+        upsert=True)
 
 
 @router.get('/{org_id}/trial-access-requests')
 async def org_trial_access_requests(
         status: Optional[str] = None, ctx=Depends(org_admin_ctx)):
-    org = ctx['org']
-    if status and status not in ('pending', 'granted', 'rejected'):
+    """Requests this organization decides, and the trials it shared itself."""
+    if status and status not in ('pending', 'granted', 'rejected', 'revoked'):
         raise HTTPException(400, 'Invalid access-request status')
-    member_ids = await _org_member_ids(org)
-    owned_trials = await db.trials.find({
-        '$or': [
-            {'owning_organization_id': org['id']},
-            {'sponsor_name': org['name']},
-            {'created_by': {'$in': member_ids}},
-        ],
-    }, {'_id': 0, 'id': 1, 'title': 1, 'protocol_id': 1}).to_list(1000)
-    trial_map = {trial['id']: trial for trial in owned_trials}
+    trial_map = {trial['id']: trial for trial in await trial_access.owned_trials(db, ctx['org'])}
     q: Dict = {'trial_id': {'$in': list(trial_map)}}
     if status:
         q['status'] = status
@@ -731,15 +740,118 @@ async def org_trial_access_requests(
         q, {'_id': 0}).sort('created_at', -1).to_list(1000)
     return [serialize({
         **row,
-        'trial_title': trial_map.get(row['trial_id'], {}).get('title', ''),
-        'protocol_id': trial_map.get(row['trial_id'], {}).get('protocol_id', ''),
+        'trial_title': trial_map[row['trial_id']].get('title', ''),
+        'protocol_id': trial_map[row['trial_id']].get('protocol_id', ''),
     }) for row in rows]
+
+
+@router.get('/{org_id}/trial-access-requests/sent')
+async def org_sent_access_requests(ctx=Depends(org_admin_ctx)):
+    """What this organization asked for (or was given), newest first, one row per trial."""
+    rows = await db.trial_access_requests.find(
+        {'org_id': ctx['org']['id']}, {'_id': 0}).sort('created_at', -1).to_list(1000)
+    trials = {trial['id']: trial for trial in await db.trials.find(
+        {'id': {'$in': [row['trial_id'] for row in rows]}}, {'_id': 0}).to_list(1000)}
+    owners = await trial_access.owner_orgs(db, list(trials.values()))
+    out, seen = [], set()
+    for row in rows:
+        trial = trials.get(row['trial_id'])
+        if not trial or trial['id'] in seen:
+            continue
+        seen.add(trial['id'])
+        out.append(serialize({**row, 'protocol_id': trial.get('protocol_id', ''),
+                              # the title only once they may open the trial
+                              'trial_title': trial.get('title', '') if row.get('status') == 'granted' else '',
+                              'owner_org_name': (owners[trial['id']] or {}).get('name', '')}))
+    return out
+
+
+async def _request_access(trial: dict, org: dict, user: dict, reason: str) -> dict:
+    trial_id = trial['id']
+    if await db.trial_access_requests.find_one(
+            {'trial_id': trial_id, 'org_id': org['id'], 'status': 'pending'}):
+        raise HTTPException(400, 'An access request is already pending')
+    if await db.org_trial_access.find_one({'trial_id': trial_id, 'org_id': org['id'], 'granted': True}):
+        raise HTTPException(409, 'Your organization can already open this trial')
+    doc = {
+        'id': str(uuid.uuid4()), 'trial_id': trial_id, 'org_id': org['id'],
+        'org_name': org['name'], 'requested_by': user['id'],
+        'requester_name': user.get('full_name', ''), 'reason': (reason or '').strip(),
+        'status': 'pending', 'created_at': now(),
+    }
+    await db.trial_access_requests.insert_one(dict(doc))
+    owner_org = (await trial_access.owner_orgs(db, [trial]))[trial_id]
+    if owner_org:
+        await trial_access.tell_request(db, trial, doc, await _admin_ids(owner_org['name']))
+    await write_audit(user, 'org.trial_access_request',
+                      f"Requested access to trial {trial.get('protocol_id', trial_id)} "
+                      f"for {org['name']}", target_id=doc['id'],
+                      trial_id=trial_id, org_id=org['id'])
+    return serialize(doc)
+
+
+@router.post('/{org_id}/trial-access-requests')
+async def org_ask_for_trial(body: AskForTrialIn, ctx=Depends(org_admin_ctx)):
+    """Ask another organization for one trial by its protocol number: its trials are never listed."""
+    org, user = ctx['org'], ctx['user']
+    owner = await _get_org_or_404(body.organization_id)
+    if owner['id'] == org['id']:
+        raise HTTPException(400, 'This is your own organization')
+    wanted = body.protocol_id.strip().casefold()
+    trial = next((t for t in await trial_access.owned_trials(db, owner)
+                  if (t.get('protocol_id') or '').strip().casefold() == wanted and not t.get('archived')), None)
+    if not wanted or not trial:
+        raise HTTPException(404, f"{owner['name']} has no trial with this protocol number. Check the number.")
+    return await _request_access(trial, org, user, body.reason)
+
+
+@router.get('/{org_id}/share-options')
+async def org_share_options(ctx=Depends(org_admin_ctx)):
+    """The trials this organization may share, and the organizations it may share them with."""
+    trials = await trial_access.owned_trials(db, ctx['org'])
+    organizations = await db.organizations.find(
+        {'id': {'$ne': ctx['org']['id']}, 'status': {'$nin': ['merged', 'inactive', 'Inactive', 'suspended', 'Suspended']}},
+        {'_id': 0, 'id': 1, 'name': 1, 'type': 1, 'city': 1}).sort('name', 1).to_list(2000)
+    return {'trials': [{key: trial.get(key) for key in ('id', 'protocol_id', 'title')}
+                       for trial in trials if not trial.get('archived')],
+            'organizations': organizations}
+
+
+@router.post('/{org_id}/trials/{trial_id}/organizations')
+async def org_share_trial(trial_id: str, body: ShareWithOrgIn, ctx=Depends(org_admin_ctx)):
+    """Let another organization open a trial without waiting for it to ask."""
+    org, user = ctx['org'], ctx['user']
+    trial = await _trial_or_404(trial_id)
+    if not await _can_decide_trial_access(user, trial):
+        raise HTTPException(403, 'Only the organization that owns this trial can share it')
+    target = await _get_org_or_404(body.org_id)
+    if target['id'] == org['id']:
+        raise HTTPException(400, 'This is your own organization')
+    if await db.org_trial_access.find_one({'trial_id': trial_id, 'org_id': target['id'], 'granted': True}):
+        raise HTTPException(409, f"{target['name']} can already open this trial")
+    n = now()
+    granted = {'status': 'granted', 'granted_by': user['id'],
+               'granted_by_name': user.get('full_name', ''), 'granted_at': n}
+    # They may already have asked: sharing answers that request.
+    asked = await db.trial_access_requests.find_one_and_update(
+        {'trial_id': trial_id, 'org_id': target['id'], 'status': 'pending'}, {'$set': granted})
+    request_id = asked['id'] if asked else str(uuid.uuid4())
+    if not asked:
+        await db.trial_access_requests.insert_one({
+            'id': request_id, 'trial_id': trial_id, 'org_id': target['id'], 'org_name': target['name'],
+            'reason': '', 'shared_directly': True, 'created_at': n, **granted})
+    await _allow(trial, target['id'], user, n)
+    await trial_access.tell_shared(db, trial, org['name'], await _admin_ids(target['name']), request_id)
+    await write_audit(user, 'org.trial_access_share',
+                      f"Shared trial {trial_access.label(trial)} with {target['name']}",
+                      target_id=request_id, trial_id=trial_id, org_id=target['id'])
+    return {'ok': True, 'id': request_id, 'status': 'granted'}
 
 
 @trial_access_router.post('/{trial_id}/access-requests')
 async def trial_request_access(trial_id: str, body: AccessRequestIn,
                                user=Depends(current_user)):
-    """An org admin asks for FULL access to a trial their staff only has
+    """An org admin asks to open a trial their staff only has
     restricted (schedule-only) visibility of."""
     org = await _get_org_or_404(body.org_id)
     if user['role'] != 'admin':
@@ -747,76 +859,49 @@ async def trial_request_access(trial_id: str, body: AccessRequestIn,
             raise HTTPException(403, 'Org-admin access required')
         if not _same_org(user, org):
             raise HTTPException(403, 'You may only request access for your own organization')
-    trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
-    if not trial:
-        raise HTTPException(404, 'Trial not found')
-    pending = await db.trial_access_requests.find_one(
-        {'trial_id': trial_id, 'org_id': org['id'], 'status': 'pending'})
-    if pending:
-        raise HTTPException(400, 'An access request is already pending')
-    doc = {
-        'id': str(uuid.uuid4()), 'trial_id': trial_id, 'org_id': org['id'],
-        'org_name': org['name'], 'requested_by': user['id'],
-        'requester_name': user.get('full_name', ''), 'reason': body.reason or '',
-        'status': 'pending', 'created_at': now(),
-    }
-    await db.trial_access_requests.insert_one(doc)
-    owner_org = await _trial_owner_org(trial)
-    if owner_org:
-        owner_admins = await db.users.find({
-            'organization': owner_org['name'], 'org_admin': True,
-            'status': {'$nin': ['Suspended', 'Deactivated', 'Removed']},
-        }, {'_id': 0, 'id': 1}).to_list(100)
-        if owner_admins:
-            await db.notifications.insert_many([{
-                'id': str(uuid.uuid4()), 'user_id': owner['id'],
-                'title': f"Trial access request · {trial.get('protocol_id', trial_id)}",
-                'body': f"{org['name']} requested full access to this trial.",
-                'kind': 'trial_access_request', 'trial_id': trial_id,
-                'request_id': doc['id'], 'read': False, 'created_at': now(),
-            } for owner in owner_admins])
-    await write_audit(user, 'org.trial_access_request',
-                      f"Requested full access to trial {trial.get('protocol_id', trial_id)} "
-                      f"for {org['name']}", target_id=doc['id'],
-                      trial_id=trial_id, org_id=org['id'])
-    return serialize({**doc})
+    return await _request_access(await _trial_or_404(trial_id), org, user, body.reason or '')
+
+
+async def _decidable(trial_id: str, request_id: str, user: dict, status: str) -> tuple:
+    """The request and its trial, once the caller may decide it and it is still in ``status``."""
+    req = await db.trial_access_requests.find_one({'id': request_id}, {'_id': 0})
+    if not req or req.get('trial_id') != trial_id:
+        raise HTTPException(404, 'Access request not found')
+    if req.get('status') != status:
+        raise HTTPException(400, f"This request is already {req.get('status')}")
+    trial = await _trial_or_404(trial_id)
+    if not await _can_decide_trial_access(user, trial):
+        raise HTTPException(403, 'Only the trial-owning organization admin '
+                                 'or a platform admin can decide access')
+    return req, trial
+
+
+async def _decide(req: dict, was: str, values: dict) -> None:
+    changed = await db.trial_access_requests.update_one(
+        {'id': req['id'], 'status': was}, {'$set': values})
+    if not changed.modified_count:
+        raise HTTPException(409, 'This request was already actioned')
+
+
+async def _to_tell(req: dict) -> List[str]:
+    """The person who asked and the asking organization's administrators."""
+    ids = await _admin_ids(req.get('org_name') or '')
+    return list(dict.fromkeys([req['requested_by'], *ids] if req.get('requested_by') else ids))
 
 
 @trial_access_router.post('/{trial_id}/access-requests/{request_id}/grant')
 async def trial_grant_access(trial_id: str, request_id: str, user=Depends(current_user)):
     """Granted by a platform admin OR an org-admin of the trial-owning org."""
-    req = await db.trial_access_requests.find_one({'id': request_id}, {'_id': 0})
-    if not req or req.get('trial_id') != trial_id:
-        raise HTTPException(404, 'Access request not found')
-    if req.get('status') != 'pending':
-        raise HTTPException(400, f"This request is already {req.get('status')}")
-    trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
-    if not trial:
-        raise HTTPException(404, 'Trial not found')
-    if not await _can_decide_trial_access(user, trial):
-        raise HTTPException(403, 'Only the trial-owning organization admin '
-                                 'or a platform admin can grant access')
+    req, trial = await _decidable(trial_id, request_id, user, 'pending')
     n = now()
-    await db.org_trial_access.update_one(
-        {'org_id': req['org_id'], 'trial_id': trial_id},
-        {'$set': {'granted': True, 'granted_by': user['id'], 'granted_at': n},
-         '$setOnInsert': {'id': str(uuid.uuid4())}},
-        upsert=True)
-    changed = await db.trial_access_requests.update_one(
-        {'id': request_id, 'status': 'pending'}, {'$set': {
-            'status': 'granted', 'granted_by': user['id'],
-            'granted_by_name': user.get('full_name', ''), 'granted_at': n}})
-    if not changed.modified_count:
-        raise HTTPException(409, 'This request was already actioned')
-    if req.get('requested_by'):
-        await db.notifications.insert_one({
-            'id': str(uuid.uuid4()), 'user_id': req['requested_by'],
-            'title': f"Trial access granted · {trial.get('protocol_id', trial_id)}",
-            'body': f"{req.get('org_name')} now has full access to this trial.",
-            'kind': 'trial_access_decision', 'trial_id': trial_id,
-            'request_id': request_id, 'read': False, 'created_at': n})
+    await _decide(req, 'pending', {'status': 'granted', 'granted_by': user['id'],
+                                   'granted_by_name': user.get('full_name', ''), 'granted_at': n})
+    await _allow(trial, req['org_id'], user, n)
+    owner = (await trial_access.owner_orgs(db, [trial]))[trial_id] or {}
+    await trial_access.tell_shared(db, trial, owner.get('name') or user.get('organization') or 'The trial owner',
+                                   await _to_tell(req), request_id)
     await write_audit(user, 'org.trial_access_grant',
-                      f"Granted {req.get('org_name')} full access to trial "
+                      f"Allowed {req.get('org_name')} to open trial "
                       f"{trial.get('protocol_id', trial_id)}",
                       target_id=request_id, trial_id=trial_id, org_id=req['org_id'])
     return {'ok': True, 'id': request_id, 'status': 'granted'}
@@ -826,44 +911,157 @@ async def trial_grant_access(trial_id: str, request_id: str, user=Depends(curren
 async def trial_reject_access(
         trial_id: str, request_id: str, body: AccessRequestDecisionIn,
         user=Depends(current_user)):
-    req = await db.trial_access_requests.find_one(
-        {'id': request_id}, {'_id': 0})
-    if not req or req.get('trial_id') != trial_id:
-        raise HTTPException(404, 'Access request not found')
-    if req.get('status') != 'pending':
-        raise HTTPException(400, f"This request is already {req.get('status')}")
-    trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
-    if not trial:
-        raise HTTPException(404, 'Trial not found')
-    if not await _can_decide_trial_access(user, trial):
-        raise HTTPException(403, 'Only the trial-owning organization admin '
-                                 'or a platform admin can reject access')
-    n = now()
-    changed = await db.trial_access_requests.update_one(
-        {'id': request_id, 'status': 'pending'}, {'$set': {
-            'status': 'rejected', 'rejected_by': user['id'],
-            'rejected_by_name': user.get('full_name', ''),
-            'rejected_at': n, 'decision_reason': (body.reason or '').strip(),
-        }})
-    if not changed.modified_count:
-        raise HTTPException(409, 'This request was already actioned')
-    if req.get('requested_by'):
-        await db.notifications.insert_one({
-            'id': str(uuid.uuid4()), 'user_id': req['requested_by'],
-            'title': f"Trial access declined · {trial.get('protocol_id', trial_id)}",
-            'body': (
-                f"Full access for {req.get('org_name')} was declined."
-                + (f" {(body.reason or '').strip()}" if (body.reason or '').strip() else '')
-            ),
-            'kind': 'trial_access_decision', 'trial_id': trial_id,
-            'request_id': request_id, 'read': False, 'created_at': n})
+    req, trial = await _decidable(trial_id, request_id, user, 'pending')
+    reason = (body.reason or '').strip()
+    await _decide(req, 'pending', {
+        'status': 'rejected', 'rejected_by': user['id'], 'rejected_by_name': user.get('full_name', ''),
+        'rejected_at': now(), 'decision_reason': reason})
+    await trial_access.tell_ended(
+        db, trial, 'Trial access declined',
+        f"Your request to open {trial_access.label(trial)} was declined." + (f' {reason}' if reason else ''),
+        await _to_tell(req), request_id)
     await write_audit(
         user, 'org.trial_access_reject',
-        f"Rejected {req.get('org_name')} full access to trial "
-        f"{trial.get('protocol_id', trial_id)}"
-        + (f" — {(body.reason or '').strip()}" if (body.reason or '').strip() else ''),
+        f"Declined {req.get('org_name')} access to trial "
+        f"{trial.get('protocol_id', trial_id)}" + (f' — {reason}' if reason else ''),
         target_id=request_id, trial_id=trial_id, org_id=req['org_id'])
     return {'ok': True, 'id': request_id, 'status': 'rejected'}
+
+
+@trial_access_router.post('/{trial_id}/access-requests/{request_id}/revoke')
+async def trial_revoke_access(trial_id: str, request_id: str, user=Depends(current_user)):
+    """Take back access that was allowed or shared."""
+    req, trial = await _decidable(trial_id, request_id, user, 'granted')
+    values = {'status': 'revoked', 'revoked_by': user['id'],
+              'revoked_by_name': user.get('full_name', ''), 'revoked_at': now()}
+    # Access first: a failure after this line must never leave the trial open.
+    await db.org_trial_access.update_one(
+        {'org_id': req['org_id'], 'trial_id': trial_id}, {'$set': {'granted': False, 'revoked_at': values['revoked_at']}})
+    await _decide(req, 'granted', values)
+    await db.trial_access_requests.update_many(
+        {'org_id': req['org_id'], 'trial_id': trial_id, 'status': 'granted'}, {'$set': values})
+    await trial_access.tell_ended(db, trial, 'Trial access removed',
+                                  f'{trial_access.label(trial)} is no longer shared with your organization.',
+                                  await _to_tell(req), request_id)
+    await write_audit(user, 'org.trial_access_revoke',
+                      f"Removed {req.get('org_name')} access to trial {trial.get('protocol_id', trial_id)}",
+                      target_id=request_id, trial_id=trial_id, org_id=req['org_id'])
+    return {'ok': True, 'id': request_id, 'status': 'revoked'}
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# SHARING INSIDE THE ORGANIZATION — picked PIs and CRCs, view only
+# ═════════════════════════════════════════════════════════════════════════════
+class ShareTrialIn(BaseModel):
+    user_ids: List[str] = Field(min_length=1, max_length=200)
+
+
+def _person(row: dict) -> dict:
+    return {'id': row['id'], 'full_name': row.get('full_name', ''), 'role': row.get('role', ''),
+            'designation': row.get('designation') or (row.get('profile') or {}).get('designation') or ''}
+
+
+async def _colleagues(user: dict) -> List[dict]:
+    org = trial_access.org_name(user)
+    return await db.users.find(
+        {'organization': org, 'role': {'$in': ['pi', 'crc']}, 'id': {'$ne': user['id']},
+         'status': {'$nin': list(trial_access.INACTIVE)}}, {'_id': 0}).sort('full_name', 1).to_list(2000) if org else []
+
+
+async def _shareable_trials(user: dict, trial_id: Optional[str] = None) -> List[dict]:
+    """Trials this person may share inside their organization: the ones they added; an administrator, all of its."""
+    org = trial_access.org_name(user)
+    if not org or user['role'] in ('patient', 'admin'):
+        return []
+    ties: List[dict] = [{'created_by': user['id']}]
+    if user.get('org_admin'):
+        ties += [{'sponsor_name': org}, {'created_by': {'$in': await db.users.distinct('id', {'organization': org})}}]
+    return await db.trials.find({'$or': ties, 'archived': {'$ne': True}, **({'id': trial_id} if trial_id else {})},
+                                {'_id': 0}).sort('created_at', -1).to_list(1000)
+
+
+async def _shareable_or_403(user: dict, trial_id: str) -> dict:
+    found = await _shareable_trials(user, trial_id)
+    if not found:
+        raise HTTPException(403, 'Only the person who added this trial or an organization admin can share it')
+    return found[0]
+
+
+@trial_share_router.get('/trial-shares')
+async def list_trial_shares(user=Depends(current_user)):
+    """The caller's shareable trials, who each is shared with, and who could still be added."""
+    trials, people = await _shareable_trials(user), await _colleagues(user)
+    ids = [trial['id'] for trial in trials]
+    by_id = {row['id']: row for row in people}
+    shared: Dict[str, List[str]] = {}
+    for row in await db.trial_shares.find(
+            {'trial_id': {'$in': ids}, 'user_id': {'$in': list(by_id)}}, {'_id': 0}).sort('created_at', 1).to_list(10000):
+        shared.setdefault(row['trial_id'], []).append(row['user_id'])
+    # People who work on the trial already have it, so they are not offered.
+    works: Dict[str, set] = {trial['id']: {trial.get('created_by')} for trial in trials}
+    for row in await db.patients.find({'trial_id': {'$in': ids}}, {'_id': 0, 'trial_id': 1, 'pi_id': 1, 'crc_id': 1}).to_list(50000):
+        works[row['trial_id']] |= {row.get('pi_id'), row.get('crc_id')}
+    for row in await db.invitations.find({'trial_id': {'$in': ids}, 'status': 'accepted'},
+                                         {'_id': 0, 'trial_id': 1, 'email': 1, 'phone': 1}).to_list(10000):
+        works[row['trial_id']] |= {p['id'] for p in people if (row.get('email') and row['email'] == (p.get('email') or '').lower())
+                                   or (row.get('phone') and row['phone'] == p.get('phone'))}
+    return serialize({
+        'people': [_person(row) for row in people],
+        'trials': [{'id': trial['id'], 'protocol_id': trial.get('protocol_id', ''), 'title': trial.get('title', ''),
+                    'shared': [_person(by_id[uid]) for uid in shared.get(trial['id'], [])],
+                    'people_ids': [row['id'] for row in people if row['id'] not in shared.get(trial['id'], [])
+                                   and row['id'] not in works[trial['id']] and not row.get('org_admin')]}
+                   for trial in trials]})
+
+
+@trial_access_router.post('/{trial_id}/shares')
+async def share_trial(trial_id: str, body: ShareTrialIn, user=Depends(current_user)):
+    trial = await _shareable_or_403(user, trial_id)
+    colleagues = {row['id']: row for row in await _colleagues(user)}
+    wanted = list(dict.fromkeys(body.user_ids))
+    if any(uid not in colleagues for uid in wanted):
+        raise HTTPException(400, 'You can only share with active PIs and CRCs of your organization')
+    added = []
+    for uid in wanted:
+        if await _can_work_on_trial(colleagues[uid], trial):
+            continue
+        # The key names the organization too: a share left from an earlier organization must not hide this one.
+        result = await db.trial_shares.update_one(
+            {'trial_id': trial_id, 'user_id': uid, 'organization': trial_access.org_name(user)},
+            {'$setOnInsert': {'id': str(uuid.uuid4()), 'shared_by': user['id'],
+                              'shared_by_name': user.get('full_name', ''), 'created_at': now()}}, upsert=True)
+        if result.upserted_id is not None:
+            added.append(uid)
+    await trial_access.tell_shared(db, trial, user.get('full_name') or 'A colleague', added)
+    if added:
+        await write_audit(user, 'trial.share',
+                          f"Shared trial {trial_access.label(trial)} with "
+                          + ', '.join(colleagues[uid].get('full_name') or uid for uid in added),
+                          target_id=trial_id, trial_id=trial_id, shared_with=added,
+                          title='Trial shared with ' + (colleagues[added[0]].get('full_name') or 'a colleague'
+                                                        if len(added) == 1 else f'{len(added)} people'))
+    return {'ok': True, 'added': added}
+
+
+@trial_access_router.delete('/{trial_id}/shares/{user_id}')
+async def stop_sharing_trial(trial_id: str, user_id: str, user=Depends(current_user)):
+    trial = await _shareable_or_403(user, trial_id)
+    removed = await db.trial_shares.delete_many(
+        {'trial_id': trial_id, 'user_id': user_id, 'organization': trial_access.org_name(user)})
+    if not removed.deleted_count:
+        raise HTTPException(404, 'This trial is not shared with this person')
+    person = await db.users.find_one({'id': user_id}, {'_id': 0, 'full_name': 1}) or {}
+    await trial_access.tell_ended(db, trial, 'Trial access removed',
+                                  f'{trial_access.label(trial)} is no longer shared with you.', [user_id], personal=True)
+    await write_audit(user, 'trial.unshare',
+                      f"Stopped sharing trial {trial_access.label(trial)} with {person.get('full_name') or user_id}",
+                      target_id=trial_id, trial_id=trial_id)
+    return {'ok': True}
+
+
+@trial_share_router.get('/trial-access/attention')
+async def trial_access_attention(user=Depends(current_user)):
+    return await trial_access.attention(db, user)
 
 
 # ═════════════════════════════════════════════════════════════════════════════

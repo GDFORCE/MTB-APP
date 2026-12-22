@@ -186,6 +186,13 @@ def join_skeleton(core: SkeletonCore, det: SkeletonDetails) -> tuple[Skeleton, l
     for e in sk.events:
         e.cases = cases.get(e.id, [])
     sk.inputs = list(det.inputs)
+    # Split details (2026-12-22): an input that is simply a decision's answer (or picks an event's case) comes with no
+    # choices, and code copies them, so the two calls can never word the same answer differently.
+    values = {**{d.id: [a.value for a in d.answers] for d in sk.decisions},
+              **{e.id: [c.case for c in e.cases] for e in sk.events}}
+    for i in sk.inputs:
+        if i.type == "choice" and not i.choices and len(i.decides) == 1:
+            i.choices = list(values.get(i.decides[0], []))
     unknown = sorted((set(answers) - {d.id for d in core.decisions}) | (set(cases) - {e.id for e in core.events}))
     return sk, unknown
 

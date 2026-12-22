@@ -13,8 +13,9 @@
 // see what the checks actually said — never just a status word.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View,
+  ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useLocalSearchParams } from "expo-router";
 import { AlertTriangle, Check, Sparkles, X } from "lucide-react-native";
 

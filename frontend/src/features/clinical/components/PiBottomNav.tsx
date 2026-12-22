@@ -1,6 +1,7 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
+import { useMessageUnread } from "@/src/hooks/use-message-unread";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CalendarDays, FileText, Home, MessageCircle, User, Users } from "lucide-react-native";
 
@@ -25,6 +26,7 @@ export function PiBottomNav({
   role?: ClinicalNavRole;
 }) {
   const router = useRouter();
+  const messageUnread = useMessageUnread();
   const insets = useSafeAreaInsets();
   const bottomInset = Math.max(insets.bottom, 10);
   const dashboardRoute = role === "crc"
@@ -47,6 +49,7 @@ export function PiBottomNav({
       {tabs.map((tab) => {
         const selected = tab.key === active;
         const Icon = tab.icon;
+        const badge = tab.key === "messages" && messageUnread ? messageUnread : 0;
         return (
           <Pressable
             key={tab.key}
@@ -58,6 +61,11 @@ export function PiBottomNav({
           >
             <View style={[styles.iconWrap, selected && styles.iconWrapSelected]}>
               <Icon size={19} strokeWidth={selected ? 2.4 : 1.8} color={selected ? palette.primary : palette.muted} />
+              {badge > 0 && (
+                <View style={styles.badge} pointerEvents="none">
+                  <Text style={styles.badgeText}>{badge > 9 ? "9+" : badge}</Text>
+                </View>
+              )}
             </View>
             <Text style={[styles.label, selected && styles.labelSelected]}>{tab.label}</Text>
           </Pressable>
@@ -84,6 +92,8 @@ const styles = StyleSheet.create({
   item: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2 },
   iconWrap: { width: 34, height: 27, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   iconWrapSelected: { backgroundColor: palette.secondary },
+  badge: { position: "absolute", top: -4, right: -3, minWidth: 17, height: 17, paddingHorizontal: 4, borderRadius: 9, backgroundColor: "#C23030", alignItems: "center", justifyContent: "center", borderWidth: 1.5, borderColor: palette.card },
+  badgeText: { color: "#FFFFFF", fontSize: 9, fontWeight: "800" },
   label: { fontSize: 10, fontWeight: "500", color: palette.muted },
   labelSelected: { color: palette.primary, fontWeight: "700" },
 });

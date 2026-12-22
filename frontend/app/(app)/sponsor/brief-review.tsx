@@ -50,7 +50,7 @@ export default function BriefReviewScreen() {
     {!!error && <View style={s.banners}><Banner tone="red" title="Problem." text={error} /></View>}
     {!!progress && <View style={s.banners}><Banner tone="violet" title={progress} text="This can take several minutes." /></View>}
     {saved && <>
-      <BriefSchedule view={{ ...saved.view, template: saved.template }} legend onRewrite={editable ? rewrite : undefined} rewriting={busy} />
+      <BriefSchedule view={{ ...saved.view, template: saved.template }} legend onRewrite={editable && saved.canEdit !== false ? rewrite : undefined} rewriting={busy} />
       <Pressable accessibilityRole="button" testID="brief-show-document" onPress={() => setShowDoc((v) => !v)} hitSlop={8}
         style={{ marginTop: 18 }}>
         <Text style={[s.bannerAction, { color: G.accent }]}>{showDoc ? "Hide the full brief document" : "Show the full brief document (brief.md)"}</Text>

@@ -1,1 +1,1 @@
-export { default } from "@/src/features/uctsm/ActionBoardScreen";
+export { default } from "@/src/features/brief/AttentionScreen";

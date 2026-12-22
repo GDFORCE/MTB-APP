@@ -8,6 +8,7 @@ import { useIconFonts } from "@/src/hooks/use-icon-fonts";
 import { useAppFonts } from "@/src/hooks/use-app-fonts";
 import { AuthProvider, useAuth } from "@/src/auth/AuthContext";
 import { StatusScreen } from "@/src/components/StatusScreen";
+import { NotificationsBridge } from "@/src/notifications/NotificationsBridge";
 import { colors } from "@/src/theme/tokens";
 import "@/src/i18n";
 
@@ -29,7 +30,8 @@ function RouterGuard() {
     if (!user && !inAuth && !isPublic) router.replace("/(auth)/welcome");
     else if (user) {
       // route to the role dashboard if currently on auth screens (covers empty segments too)
-      if (inAuth) {
+      // A signed-in person who forgot their current password resets it from Change Password.
+      if (inAuth && (segments as string[])[1] !== "forgot-password") {
         const role = user.role;
         if ((role as string) === "admin") router.replace("/(app)/admin");
         else if (role === "patient") router.replace("/(app)/patient/dashboard");
@@ -44,8 +46,9 @@ function RouterGuard() {
   return null;
 }
 
-/** Full-screen offline takeover while the device reports no connectivity. */
+/** Full-screen offline takeover before sign-in. Signed in, the screens show their last answers instead (src/api/cache.ts). */
 function OfflineOverlay() {
+  const { user, loading } = useAuth();
   const [offline, setOffline] = useState(false);
   useEffect(() => {
     const unsub = NetInfo.addEventListener((state) => {
@@ -53,7 +56,7 @@ function OfflineOverlay() {
     });
     return unsub;
   }, []);
-  if (!offline) return null;
+  if (!offline || user || loading) return null;
   return (
     <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background, zIndex: 100 }]}>
       <StatusScreen
@@ -79,6 +82,7 @@ export default function RootLayout() {
     <AuthProvider>
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
       <RouterGuard />
+      <NotificationsBridge />
       <View style={styles.app}>
         <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }} />
         <OfflineOverlay />

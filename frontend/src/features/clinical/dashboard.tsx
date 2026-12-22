@@ -11,12 +11,18 @@ import {
 
 export type ClinicalDashboardTask = {
   id: string;
-  type: "admin_task" | "overdue_visit" | "window_closes_today" | "visit_today" | "schedule_review" | "unread_messages";
+  type: "admin_task" | "overdue_visit" | "window_closes_today" | "visit_today" | "schedule_review" | "unread_messages"
+    | "brief_decision" | "trial_access_request" | "trial_access_allowed";
   title: string;
   subtitle: string;
   due: string | null;
   due_label?: string;
-  deadline_state?: "overdue" | "window_closes_today" | "scheduled_today";
+  deadline_state?: "overdue" | "window_closes_today" | "scheduled_today" | "waiting";
+  /** A protocol-brief patient's item: worked out from their schedule; acted on in the brief patient screen. */
+  source?: "brief";
+  /** Brief visit key ("V3#2") for visit items; ``input`` for a question the schedule waits for (brief_decision). */
+  visit_key?: string;
+  input?: string;
   days_overdue?: number;
   patient_id?: string;
   trial_id?: string;
@@ -31,6 +37,7 @@ export type ClinicalDashboardTask = {
 
 export type ClinicalDashboardVisit = {
   id: string;
+  source?: "brief";
   patient_id: string;
   trial_id?: string;
   name?: string;
@@ -149,20 +156,29 @@ export function DashboardReveal({
   );
 }
 
+// Last number each counter showed, so a screen opened again starts from it and
+// only animates when the number has changed (not from 0 on every visit).
+const lastShownCount = new Map<string, number>();
+
 export function AnimatedCount({
   value,
   style,
+  memoryKey,
 }: {
   value: number;
   style?: StyleProp<TextStyle>;
+  memoryKey?: string;
 }) {
   const reduced = useReducedMotion();
-  const animated = useRef(new Animated.Value(reduced ? value : 0)).current;
-  const [display, setDisplay] = useState(reduced ? value : 0);
+  const start = reduced ? value : (memoryKey ? lastShownCount.get(memoryKey) ?? 0 : 0);
+  const animated = useRef(new Animated.Value(start)).current;
+  const [display, setDisplay] = useState(start);
 
   useEffect(() => {
     const id = animated.addListener(({ value: current }) => {
-      setDisplay(Math.round(current));
+      const shown = Math.round(current);
+      if (memoryKey) lastShownCount.set(memoryKey, shown);
+      setDisplay(shown);
     });
     return () => animated.removeListener(id);
   }, [animated]);
@@ -171,6 +187,7 @@ export function AnimatedCount({
     if (reduced) {
       animated.setValue(value);
       setDisplay(value);
+      if (memoryKey) lastShownCount.set(memoryKey, value);
       return;
     }
     Animated.timing(animated, {
@@ -179,7 +196,7 @@ export function AnimatedCount({
       easing: Easing.out(Easing.cubic),
       useNativeDriver: false,
     }).start();
-  }, [animated, reduced, value]);
+  }, [animated, reduced, value, memoryKey]);
 
   return <Text style={style}>{display}</Text>;
 }

@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, CheckCircle2, Eye, EyeOff, HelpCircle, Mail, Phone, RotateCw } from "lucide-react-native";
 import { colors, fonts, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Button, Card } from "@/src/components/ui";
 import { api } from "@/src/api/client";
+import { useAuth } from "@/src/auth/AuthContext";
 import { splitE164 } from "@/src/data/countries";
 import { normalizePhone } from "@/src/features/auth/registration-validation";
 
@@ -19,7 +20,10 @@ const RESEND_COOLDOWN_SEC = { phone: 60, email: 120 } as const;
 export default function ForgotPassword() {
   const router = useRouter();
   const [step, setStep] = useState<Step>("contact");
-  const [email, setEmail] = useState("");
+  // Opened from Change Password while signed in: the contact is filled in, and the old session ends after the reset.
+  const { user, signOut } = useAuth();
+  const { contact } = useLocalSearchParams<{ contact?: string }>();
+  const [email, setEmail] = useState(typeof contact === "string" ? contact : "");
   const [otp, setOtp] = useState("");
   const [newPw, setNewPw] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
@@ -109,6 +113,7 @@ export default function ForgotPassword() {
         otp,
         new_password: newPw,
       });
+      if (user) await signOut().catch(() => undefined);
       setStep("success");
     } catch (e: any) {
       const message = e?.response?.data?.detail || "Password reset failed.";

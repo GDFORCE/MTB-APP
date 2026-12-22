@@ -77,7 +77,7 @@ def _extract_spec(run: Path, llm_cls):
         new = asyncio.run(apply_answers(run, llm_cls(run), spec, answered))
         if {k: v for k, v in new.items() if not k.startswith("_")} != {k: v for k, v in spec.items() if not k.startswith("_")} \
                 and not (run / "spec" / "42_rebuilt").exists():
-            for name in ("10_skeleton.json", "10_skeleton_core.json", "11_skeleton_details.json", "20_tables.json", "30_rules.json", "40_brief_merged.json", "45_brief_fixed.json",
+            for name in ("10_skeleton.json", "10_skeleton_core.json", "11_skeleton_details.json", "11_skeleton_logic.json", "11_skeleton_inputs.json", "20_tables.json", "30_rules.json", "40_brief_merged.json", "45_brief_fixed.json",
                          "45_fix_log.json", "55_brief_final.json", "55_apply_log.json", "60_narrative.md"):
                 (run / name).unlink(missing_ok=True)       # rebuilt from the answered spec, by code (no model cost)
             (run / "spec" / "42_rebuilt").write_text("rebuilt after reviewer answers", encoding="utf-8")

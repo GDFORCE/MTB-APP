@@ -10,8 +10,9 @@
 // sweep would still say "on time" the day after a CAPA lapsed.
 import React, { useCallback, useEffect, useState } from "react";
 import {
-  ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, TextInput, View,
+  ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useLocalSearchParams } from "expo-router";
 import { AlertTriangle, CheckCircle2, Clock, RotateCcw } from "lucide-react-native";
 

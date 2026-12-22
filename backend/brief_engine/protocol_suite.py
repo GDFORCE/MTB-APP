@@ -22,7 +22,8 @@ KEPT = ("reached_round_done", "protocol_check")
 BATCH_SIZE = 18
 # One visit assertion can check many rule states at once. Group them together by visit.
 RULE_BATCH_SIZE = 96
-PARALLEL_BATCHES = 4
+PARALLEL_BATCHES = 4           # always at least this many test requests at once ...
+MAX_PARALLEL_BATCHES = 8       # ... and up to this many when their tokens fit the account's limit (parallel_batches)
 
 
 def test_model() -> str:
@@ -412,6 +413,18 @@ def batches(cases: dict) -> list[list]:
             for i in range(0, len(entries), size)]
 
 
+def parallel_batches(prefix: str) -> int:
+    """4 to 8 test requests at once (2026-12-22). Each carries the whole protocol, so the number is what fits in 80% of
+    the account's tokens per minute: BRIEF_TPM, default 1,000,000 (OpenAI's Build tier; Launch has 4,000,000)."""
+    from template_writer import tokens
+    try:
+        per_minute = int(os.getenv("BRIEF_TPM", "1000000"))
+    except ValueError:
+        per_minute = 1_000_000
+    fits = int(per_minute * 0.8 / max(1, tokens(prefix)))
+    return max(PARALLEL_BATCHES, min(MAX_PARALLEL_BATCHES, fits))
+
+
 async def write(run: Path, llm, brief: dict, brief_md: str, P: dict,
                 *, supplement: dict | None = None, previous: dict | None = None) -> dict:
     from template_writer import cited_pages
@@ -458,7 +471,7 @@ async def write(run: Path, llm, brief: dict, brief_md: str, P: dict,
     requests = situation_batches(todo_cases, brief) if grouped else batches(todo_cases)
     partial = out / "protocol_test_batches"
     partial.mkdir(parents=True, exist_ok=True)
-    limit = asyncio.Semaphore(PARALLEL_BATCHES)
+    limit = asyncio.Semaphore(parallel_batches(prefix))
 
     writer = test_model()
 

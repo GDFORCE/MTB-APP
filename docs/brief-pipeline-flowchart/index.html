@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Brief pipeline flowchart</title>
+<meta name="claude:search" content="A one-page flowchart of the protocol brief pipeline, from uploading a protocol PDF to a checked schedule template. Six stages run top to bottom: parse, read, merge, review, brief and template, with AI calls, code steps and people's steps told apart. Looks like a process diagram or swimlane chart.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Spectral:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d0e18);--ink:light-dark(#14110f,#e9e9f2);--mute:light-dark(#5d5f6b,#a3a6b8);--acc:light-dark(#1d2bd8,#8d97ff);--tint:light-dark(#eef0ff,#191c3a);--band:light-dark(#f5f6f8,#141625);--box:light-dark(#fff,#0d0e18)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+main{max-width:1040px;margin:0 auto;padding:24px 16px 32px}
+h1{font:500 clamp(30px,5vw,44px)/1.05 Spectral,Georgia,serif;margin:0 0 6px}
+figure{margin:0}
+svg{width:100%;height:auto;display:block}
+figcaption{color:var(--mute);font-size:14px;margin-top:10px;display:flex;flex-wrap:wrap;gap:6px 22px}
+.k{display:inline-flex;align-items:center;gap:8px}
+.k i{width:22px;height:14px;border-radius:4px;border:1.5px solid var(--ink);background:var(--box)}
+.k i.a{border-color:var(--acc);background:var(--tint)}
+.k i.p{border-style:dashed}
+svg text{fill:currentColor;font-family:Inter,system-ui,sans-serif}
+.t{font-size:13px;font-weight:600}
+.s{font-size:11.5px;fill:var(--mute)}
+.lane{font-size:17px;font-weight:700}
+.lsub{font-size:11.5px;fill:var(--mute)}
+.band{fill:var(--band)}
+.code rect,.code polygon{fill:var(--box);stroke:currentColor;stroke-width:1.4}
+.ai rect,.ai polygon{fill:var(--tint);stroke:var(--acc);stroke-width:1.6}
+.person rect{fill:var(--box);stroke:currentColor;stroke-width:1.4;stroke-dasharray:5 4}
+.ln{fill:none;stroke:currentColor;stroke-width:1.4}
+.lab{font-size:11.5px;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>Protocol brief pipeline</h1>
+<figure>
+<svg viewBox="0 0 1000 1240" role="img" aria-label="Flowchart: a protocol PDF is parsed, read, merged into a brief, reviewed, written as brief.md and turned into a tested schedule template, top to bottom in six stages.">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+</defs>
+
+<!-- bands -->
+<rect class="band" x="0" y="10" width="1000" height="110" rx="10"/>
+<rect class="band" x="0" y="130" width="1000" height="190" rx="10"/>
+<rect class="band" x="0" y="330" width="1000" height="350" rx="10"/>
+<rect class="band" x="0" y="690" width="1000" height="110" rx="10"/>
+<rect class="band" x="0" y="810" width="1000" height="110" rx="10"/>
+<rect class="band" x="0" y="930" width="1000" height="300" rx="10"/>
+
+<!-- lane labels -->
+<text class="lane" x="20" y="58">Parse</text><text class="lsub" x="20" y="76">Reading every page</text>
+<text class="lane" x="20" y="178">Read</text><text class="lsub" x="20" y="196">Visits, tables,</text><text class="lsub" x="20" y="211">every rule</text>
+<text class="lane" x="20" y="378">Merge</text><text class="lsub" x="20" y="396">Build and check</text><text class="lsub" x="20" y="411">the brief</text>
+<text class="lane" x="20" y="738">Review</text><text class="lsub" x="20" y="756">Open questions</text>
+<text class="lane" x="20" y="858">Brief</text><text class="lsub" x="20" y="876">Write it with</text><text class="lsub" x="20" y="891">the answers</text>
+<text class="lane" x="20" y="978">Template</text><text class="lsub" x="20" y="996">Write and test</text><text class="lsub" x="20" y="1011">schedule.py</text>
+
+<!-- ===== Parse ===== -->
+<g class="person"><rect x="190" y="35" width="230" height="60" rx="8"/></g>
+<text class="t" x="305" y="61" text-anchor="middle">Upload protocol PDF</text><text class="s" x="305" y="79" text-anchor="middle">Add Trial screen</text>
+<g class="code"><rect x="470" y="35" width="230" height="60" rx="8"/></g>
+<text class="t" x="585" y="61" text-anchor="middle">Read every page</text><text class="s" x="585" y="79" text-anchor="middle">PDF text + LlamaParse layout</text>
+<g class="code"><rect x="750" y="35" width="230" height="60" rx="8"/></g>
+<text class="t" x="865" y="61" text-anchor="middle">Page-marked document</text><text class="s" x="865" y="79" text-anchor="middle">01_parse · protocol_pages.json</text>
+<path class="ln" d="M420 65H468" marker-end="url(#ar)"/>
+<path class="ln" d="M700 65H748" marker-end="url(#ar)"/>
+<path class="ln" d="M865 95V140H305V158" marker-end="url(#ar)"/>
+
+<!-- ===== Read ===== -->
+<g class="ai"><rect x="190" y="160" width="230" height="56" rx="8"/></g>
+<text class="t" x="305" y="184" text-anchor="middle">Skeleton core</text><text class="s" x="305" y="202" text-anchor="middle">ids: visits, decisions, events</text>
+<g class="ai"><rect x="470" y="150" width="230" height="46" rx="8"/><rect x="470" y="205" width="230" height="46" rx="8"/><rect x="470" y="260" width="230" height="46" rx="8"/></g>
+<text class="t" x="585" y="170" text-anchor="middle">Skeleton details</text><text class="s" x="585" y="186" text-anchor="middle">answers, event cases, inputs</text>
+<text class="t" x="585" y="225" text-anchor="middle">Schedule tables</text><text class="s" x="585" y="241" text-anchor="middle">each table read and checked</text>
+<text class="t" x="585" y="280" text-anchor="middle">Page sweep</text><text class="s" x="585" y="296" text-anchor="middle">every rule, 4 pages at a time</text>
+<g class="code"><rect x="750" y="160" width="230" height="56" rx="8"/></g>
+<text class="t" x="865" y="184" text-anchor="middle">Join the reads</text><text class="s" x="865" y="202" text-anchor="middle">10_skeleton.json + problems</text>
+<path class="ln" d="M420 188H445V173H468" marker-end="url(#ar)"/>
+<path class="ln" d="M445 188V228H468" marker-end="url(#ar)"/>
+<path class="ln" d="M445 228V283H468" marker-end="url(#ar)"/>
+<path class="ln" d="M700 173H725V188H748" marker-end="url(#ar)"/>
+<path class="ln" d="M700 228H725V188"/>
+<path class="ln" d="M700 283H725V228"/>
+<text class="lab" x="445" y="144" text-anchor="middle">side by side</text>
+<path class="ln" d="M865 216V340H270V398" marker-end="url(#ar)"/>
+
+<!-- ===== Merge ===== -->
+<g class="ai"><rect x="190" y="400" width="160" height="52" rx="8"/></g>
+<text class="t" x="270" y="422" text-anchor="middle">Warm-up call</text><text class="s" x="270" y="439" text-anchor="middle">caches the shared part</text>
+<g class="ai"><rect x="390" y="350" width="170" height="32" rx="7"/><rect x="390" y="390" width="170" height="32" rx="7"/><rect x="390" y="430" width="170" height="32" rx="7"/><rect x="390" y="470" width="170" height="32" rx="7"/></g>
+<text class="t" x="475" y="371" text-anchor="middle">Timing</text>
+<text class="t" x="475" y="411" text-anchor="middle">Decisions + events</text>
+<text class="t" x="475" y="451" text-anchor="middle">Paths</text>
+<text class="t" x="475" y="491" text-anchor="middle">Activities</text>
+<text class="lab" x="475" y="520" text-anchor="middle">parallel parts</text>
+<g class="code"><rect x="610" y="400" width="170" height="52" rx="8"/></g>
+<text class="t" x="695" y="422" text-anchor="middle">Join the parts</text><text class="s" x="695" y="439" text-anchor="middle">owner first, ids kept</text>
+<g class="ai"><rect x="810" y="400" width="170" height="52" rx="8"/></g>
+<text class="t" x="895" y="422" text-anchor="middle">Review call</text><text class="s" x="895" y="439" text-anchor="middle">edits, conflicts, accounted</text>
+<path class="ln" d="M350 426H370V366H388" marker-end="url(#ar)"/>
+<path class="ln" d="M370 406H388" marker-end="url(#ar)"/>
+<path class="ln" d="M370 426V446H388" marker-end="url(#ar)"/>
+<path class="ln" d="M370 446V486H388" marker-end="url(#ar)"/>
+<path class="ln" d="M370 366V406"/>
+<path class="ln" d="M560 366H585V426H608" marker-end="url(#ar)"/>
+<path class="ln" d="M560 406H585"/><path class="ln" d="M560 446H585"/><path class="ln" d="M560 486H585V446"/>
+<path class="ln" d="M780 426H808" marker-end="url(#ar)"/>
+<path class="ln" d="M895 452V566H602" marker-end="url(#ar)"/>
+<g class="ai"><rect x="400" y="540" width="200" height="52" rx="8"/></g>
+<text class="t" x="500" y="562" text-anchor="middle">Meaning + question check</text><text class="s" x="500" y="579" text-anchor="middle">closes questions the protocol settles</text>
+<path class="ln" d="M400 566H305V707" marker-end="url(#ar)"/>
+
+<!-- ===== Review ===== -->
+<g class="code"><polygon points="305,709 400,745 305,781 210,745"/></g>
+<text class="t" x="305" y="742" text-anchor="middle">Open questions</text><text class="t" x="305" y="757" text-anchor="middle">left?</text>
+<g class="person"><rect x="470" y="720" width="230" height="50" rx="8"/></g>
+<text class="t" x="585" y="741" text-anchor="middle">Reviewer answers them</text><text class="s" x="585" y="758" text-anchor="middle">kept as a draft until saved</text>
+<path class="ln" d="M400 745H468" marker-end="url(#ar)"/>
+<text class="lab" x="434" y="737" text-anchor="middle">yes</text>
+<path class="ln" d="M305 781V833" marker-end="url(#ar)"/>
+<text class="lab" x="316" y="808">no</text>
+<path class="ln" d="M585 770V805H380V833" marker-end="url(#ar)"/>
+
+<!-- ===== Brief ===== -->
+<g class="code"><rect x="190" y="835" width="230" height="56" rx="8"/></g>
+<text class="t" x="305" y="859" text-anchor="middle">Apply the answers</text><text class="s" x="305" y="877" text-anchor="middle">each option's saved patch</text>
+<g class="code"><rect x="470" y="835" width="230" height="56" rx="8"/></g>
+<text class="t" x="585" y="859" text-anchor="middle">Write brief.md + brief.json</text><text class="s" x="585" y="877" text-anchor="middle">S-rules and P-paths</text>
+<g class="code"><rect x="750" y="835" width="230" height="56" rx="8"/></g>
+<text class="t" x="865" y="859" text-anchor="middle">Coder handoff</text><text class="s" x="865" y="877" text-anchor="middle">coder_brief.json + pages</text>
+<path class="ln" d="M420 863H468" marker-end="url(#ar)"/>
+<path class="ln" d="M700 863H748" marker-end="url(#ar)"/>
+<path class="ln" d="M865 891V940H305V953" marker-end="url(#ar)"/>
+
+<!-- ===== Template ===== -->
+<g class="ai"><rect x="190" y="955" width="230" height="60" rx="8"/></g>
+<text class="t" x="305" y="979" text-anchor="middle">Protocol tests</text><text class="s" x="305" y="997" text-anchor="middle">by situation · cheap + strong top-up</text>
+<g class="ai"><rect x="470" y="955" width="230" height="60" rx="8"/></g>
+<text class="t" x="585" y="979" text-anchor="middle">Write schedule.py</text><text class="s" x="585" y="997" text-anchor="middle">strong model + case checklist</text>
+<g class="code"><rect x="750" y="955" width="230" height="60" rx="8"/></g>
+<text class="t" x="865" y="979" text-anchor="middle">One test per protocol</text><text class="s" x="865" y="997" text-anchor="middle">works? (rules, cases, simulation)</text><text class="s" x="865" y="1010" text-anchor="middle">right? (protocol tests)</text>
+<path class="ln" d="M420 985H468" marker-end="url(#ar)"/>
+<text class="lab" x="444" y="977" text-anchor="middle">locked</text>
+<path class="ln" d="M700 985H748" marker-end="url(#ar)"/>
+<path class="ln" d="M865 1015V1044" marker-end="url(#ar)"/>
+
+<g class="code"><polygon points="865,1046 925,1080 865,1114 805,1080"/></g>
+<text class="t" x="865" y="1084" text-anchor="middle">All pass?</text>
+<g class="ai"><rect x="470" y="1057" width="230" height="46" rx="8"/></g>
+<text class="t" x="585" y="1077" text-anchor="middle">Fix round: edits only</text><text class="s" x="585" y="1093" text-anchor="middle">up to 6 · stops on same failures 3×</text>
+<path class="ln" d="M805 1080H702" marker-end="url(#ar)"/>
+<text class="lab" x="754" y="1072" text-anchor="middle">no</text>
+<path class="ln" d="M585 1057V1017" marker-end="url(#ar)"/>
+<text class="lab" x="596" y="1041">retest</text>
+<path class="ln" d="M865 1114V1148" marker-end="url(#ar)"/>
+<text class="lab" x="876" y="1136">yes</text>
+
+<g class="code"><rect x="750" y="1150" width="230" height="56" rx="8"/></g>
+<text class="t" x="865" y="1174" text-anchor="middle">Template ready</text><text class="s" x="865" y="1192" text-anchor="middle">status.json · walkthrough.md</text>
+<g class="person"><rect x="470" y="1150" width="230" height="56" rx="8"/></g>
+<text class="t" x="585" y="1174" text-anchor="middle">Enrol patients</text><text class="s" x="585" y="1192" text-anchor="middle">Add Patient · patient schedule</text>
+<path class="ln" d="M750 1178H702" marker-end="url(#ar)"/>
+</svg>
+<figcaption>
+<span class="k"><i class="a"></i>AI call</span>
+<span class="k"><i></i>Code only</span>
+<span class="k"><i class="p"></i>A person</span>
+<span>Current defaults: split skeleton, parallel merge, one test per protocol.</span>
+</figcaption>
+</figure>
+</main>
+</body>
+</html>

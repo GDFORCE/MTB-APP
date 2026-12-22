@@ -8,6 +8,7 @@ The pipeline itself (backend/brief_engine/) always runs as its own process throu
 """
 from __future__ import annotations
 
+from itertools import zip_longest
 import hashlib
 import json
 import os
@@ -73,6 +74,53 @@ def specs(brief: dict) -> dict:
 
 def clean_record(brief: dict, raw: Any) -> dict:
     return brief_records.clean_record(specs(brief), raw)
+
+
+def record_changes(brief: dict, old: dict, new: dict, planned: dict | None = None) -> dict:
+    """What one save changed, for the audit row: ``title``, ``private_title`` (names an answer or an event: care team
+    only) and ``diff`` [{what, from, to, private?}]. ``planned`` {(visit, n): date} is the schedule before the save."""
+    sp, diff, titles, visits = specs(brief), [], [], 0
+    before, after = old.get("visits") or {}, new.get("visits") or {}
+    words = {"done": "Done", "missed": "Missed", None: "Planned"}
+    for vid in [v for v in sp["visits"] if v in before or v in after]:
+        was, now = ({int(o.get("n") or 1): o for o in side.get(vid) or []} for side in (before, after))
+        for n in sorted(set(was) | set(now)):
+            a, b = was.get(n) or {}, now.get(n) or {}
+            if a == b:
+                continue
+            visits += 1
+            name = sp["visits"][vid]["name"] + (f" (#{n})" if n > 1 else "")
+            if a.get("status") != b.get("status"):
+                diff.append({"what": f"{name}: status", "from": words[a.get("status")], "to": words[b.get("status")]})
+            if a.get("date") != b.get("date"):
+                day = a.get("date") or (planned or {}).get((vid, n)) or ""
+                if day != b.get("date"):
+                    diff.append({"what": f"{name}: date", "from": day, "to": b.get("date") or (planned or {}).get((vid, n)) or ""})
+            if a.get("time") != b.get("time"):
+                diff.append({"what": f"{name}: time", "from": a.get("time") or "", "to": b.get("time") or ""})
+            titles.append(f"{name} marked as {b['status']}" if b and a.get("status") != b.get("status")
+                          else f"{name} date changed" if b else f"{name} record removed")
+    private, answers = [], 0
+    before, after = old.get("inputs") or {}, new.get("inputs") or {}
+    show = lambda e: "" if e is None else str(e.get("value")).capitalize() if e.get("value") in ("yes", "no") else str(e.get("value"))
+    for iid in [i for i in sp["inputs"] if (before.get(i) or []) != (after.get(i) or [])]:
+        event = bool(sp["inputs"][iid].get("event"))
+        name = str(sp["inputs"][iid]["name"])
+        name = name.rsplit(" (", 1)[0] if event else name
+        gone = [e for e in before.get(iid) or [] if e not in (after.get(iid) or [])]
+        come = [e for e in after.get(iid) or [] if e not in (before.get(iid) or [])]
+        answers += 1
+        for a, b in zip_longest(gone, come):
+            # An answer added later replaces the one before it on the schedule.
+            a = a or (None if event or not before.get(iid) else before[iid][-1])
+            diff.append({"what": name, "from": show(a), "to": show(b), "private": True})
+        private.append((f"{name} recorded" if come else f"{name} removed") if event else f"{name} answered" if come else f"{name} cleared")
+    if visits and not answers:
+        return {"title": titles[0] if visits == 1 else f"{visits} visits updated", "diff": diff}
+    title = "Patient record updated"
+    if visits == 1:
+        title = f"{titles[0]}, and more"
+    return {"title": title, "diff": diff} | ({"private_title": private[0]} if answers == 1 and not visits else {})
 
 
 def outline(brief: dict) -> dict:

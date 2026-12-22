@@ -12,7 +12,9 @@ import {
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   Building2,
+  FlaskConical,
   Mail,
+  MessageCircle,
   Pencil,
   Phone,
   ShieldCheck,
@@ -21,10 +23,10 @@ import {
   X,
 } from "lucide-react-native";
 import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
-import { Body, Button, Card, Eyebrow, Small } from "@/src/components/ui";
+import { Body, Button, Card, Small } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
-import { sanitizeDesignation, sanitizeDigits, sanitizeName } from "@/src/lib/validators";
+import { sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
 
 type Member = {
   id: string;
@@ -38,6 +40,7 @@ type Member = {
   avatar_initials?: string;
   is_online?: boolean;
   status?: string;
+  trials?: { id: string; label: string }[];
   capabilities?: {
     can_edit?: boolean;
     can_remove?: boolean;
@@ -51,6 +54,17 @@ type TeamPayload = Member[] | {
     can_remove_members?: boolean;
   };
 };
+
+const ROLE: Record<string, string> = {
+  pi: "Principal Investigator", crc: "Study Coordinator", sponsor: "Sponsor", cro: "CRO", smo: "SMO", site: "Site team",
+};
+
+/** Digits, with a leading + kept: cutting a saved +91 number to 10 digits would change it. */
+const phoneText = (value: string) => (value.trim().startsWith("+") ? "+" : "") + value.replace(/\D/g, "").slice(0, 15);
+
+const formOf = (member: Member) => ({
+  full_name: member.full_name || "", designation: member.designation || "", phone: member.phone || "", role: member.role || "",
+});
 
 function getInitials(member: Member) {
   return member.avatar_initials || (member.full_name || "?")
@@ -98,12 +112,7 @@ export default function TeamMemberDetail() {
         setMember(selected);
         setTeamCaps(Array.isArray(payload) ? {} : payload.capabilities || {});
         if (selected) {
-          setForm({
-            full_name: selected.full_name || "",
-            designation: selected.designation || "",
-            phone: selected.phone || "",
-            role: selected.role || "",
-          });
+          setForm(formOf(selected));
         }
       } catch {
         if (alive) setError("Couldn't load this organization member.");
@@ -150,7 +159,7 @@ export default function TeamMemberDetail() {
     if (!member || !canRemove) return;
     Alert.alert(
       "Remove organization member?",
-      `${member.full_name || member.email || "This member"} will lose access to the organization and its trials.`,
+      `${member.full_name || member.email || "This member"} will be signed out and can no longer use the app.`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -178,7 +187,8 @@ export default function TeamMemberDetail() {
       return (
         <Pressable
           testID="member-cancel-edit"
-          onPress={() => setMode("view")}
+          accessibilityLabel="Cancel editing"
+          onPress={() => { setForm(formOf(member)); setError(""); setMode("view"); }}
           style={s.headerButton}
         >
           <X size={18} color={colors.primaryFg} />
@@ -188,6 +198,7 @@ export default function TeamMemberDetail() {
     return (
       <Pressable
         testID="member-edit"
+        accessibilityLabel="Edit member"
         onPress={() => setMode("edit")}
         style={s.headerButton}
       >
@@ -199,7 +210,7 @@ export default function TeamMemberDetail() {
   return (
     <ScreenContainer>
       <ScreenHeader
-        eyebrow={mode === "edit" ? "Editing access profile" : "Organization member"}
+        eyebrow="Organization members"
         title={mode === "edit" ? "Edit Member" : "Member Details"}
         right={headerAction}
       />
@@ -225,15 +236,20 @@ export default function TeamMemberDetail() {
             <Body weight="700" style={s.name}>
               {member.full_name || member.email || "Unnamed member"}
             </Body>
-            <View style={s.rolePill}>
-              <ShieldCheck size={12} color={colors.primary} />
-              <Small color={colors.primary} style={s.rolePillText}>
-                {(member.role || "team").toUpperCase()}
-              </Small>
-            </View>
-            <Small style={s.status}>
-              {member.is_online ? "Online now" : member.status || "Organization member"}
-            </Small>
+            <Small style={s.status}>{ROLE[member.role || ""] || "Member"}</Small>
+            {member.is_online ? <Small weight="700" color={colors.success} style={s.status}>Online now</Small> : null}
+            {mode === "view" ? (
+              <View style={s.quick}>
+                <Pressable testID="member-message" accessibilityRole="button" onPress={() => router.push({ pathname: "/(app)/chat", params: { participantId: member.id } })} style={[s.quickButton, s.quickMain]}>
+                  <MessageCircle size={18} color={colors.primaryFg} /><Body weight="600" color={colors.primaryFg}>Message</Body>
+                </Pressable>
+                {member.phone ? (
+                  <Pressable testID="member-call" accessibilityRole="button" onPress={() => void Linking.openURL(`tel:${member.phone}`)} style={s.quickButton}>
+                    <Phone size={18} color={colors.primary} /><Body weight="600" color={colors.primary}>Call</Body>
+                  </Pressable>
+                ) : null}
+              </View>
+            ) : null}
           </View>
 
           {error ? (
@@ -242,7 +258,7 @@ export default function TeamMemberDetail() {
             </Card>
           ) : null}
 
-          <Eyebrow style={s.sectionLabel}>Profile details</Eyebrow>
+          <Body weight="600" style={s.sectionLabel}>Details</Body>
           <Card style={s.detailsCard}>
             {mode === "edit" ? (
               <>
@@ -263,14 +279,14 @@ export default function TeamMemberDetail() {
                   label="Phone"
                   value={form.phone}
                   keyboardType="phone-pad"
-                  onChangeText={(value) => setForm((current) => ({ ...current, phone: sanitizeDigits(value, 10) }))}
+                  onChangeText={(value) => setForm((current) => ({ ...current, phone: phoneText(value) }))}
                 />
-                <DetailRow icon={Mail} label="Email (account identifier)" value={member.email} />
+                <DetailRow icon={Mail} label="Email (cannot be changed here)" value={member.email} />
                 <DetailRow icon={Building2} label="Organization" value={member.organization} last />
               </>
             ) : (
               <>
-                <DetailRow icon={ShieldCheck} label="Designation" value={member.designation || member.role} />
+                {member.designation ? <DetailRow icon={ShieldCheck} label="Designation" value={member.designation} /> : null}
                 <DetailRow icon={Mail} label="Email" value={member.email} />
                 <DetailRow icon={Phone} label="Phone" value={member.phone} />
                 <DetailRow icon={Building2} label="Organization" value={member.organization} last />
@@ -279,34 +295,26 @@ export default function TeamMemberDetail() {
           </Card>
 
           {mode === "view" ? (
-            <View style={s.actions}>
-              <Button
-                testID="member-message"
-                onPress={() => router.push({
-                  pathname: "/(app)/chat",
-                  params: { participantId: member.id },
-                })}
-              >
-                Message organization member
-              </Button>
-              {member.phone ? (
-                <Button
-                  testID="member-call"
-                  variant="secondary"
-                  onPress={() => void Linking.openURL(`tel:${member.phone}`)}
-                >
-                  Call
-                </Button>
-              ) : null}
-            </View>
+            <>
+              <Body weight="600" style={s.trialsLabel}>Trials</Body>
+              <Card style={s.detailsCard}>
+                {member.trials?.length ? member.trials.map((trial, index, all) => (
+                  <View key={trial.id} style={[s.detailRow, index === all.length - 1 && s.lastRow]}>
+                    <View style={s.detailIcon}><FlaskConical size={16} color={colors.primary} /></View>
+                    <Body style={s.detailBody}>{trial.label}</Body>
+                  </View>
+                )) : <Small style={s.noTrials}>Not on any trial yet</Small>}
+              </Card>
+            </>
           ) : (
             <Button
               testID="member-save"
               onPress={() => void save()}
               loading={saving}
+              disabled={!form.full_name.trim()}
               style={s.saveButton}
             >
-              Save member details
+              Save
             </Button>
           )}
 
@@ -381,21 +389,15 @@ const s = StyleSheet.create({
   },
   avatarText: { fontSize: 23 },
   name: { marginTop: 12, fontSize: 19, textAlign: "center" },
-  rolePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    marginTop: 7,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radii.pill,
-    backgroundColor: `${colors.primary}12`,
-  },
-  rolePillText: { fontSize: 10, fontFamily: fonts.semibold },
+  quick: { flexDirection: "row", gap: 10, marginTop: spacing.md, alignSelf: "stretch" },
+  quickButton: { flex: 1, minHeight: 48, borderRadius: 14, flexDirection: "row", gap: 8, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: colors.input, backgroundColor: colors.card },
+  quickMain: { backgroundColor: colors.primaryDeep, borderColor: colors.primaryDeep },
   status: { marginTop: 6 },
   errorCard: { marginBottom: spacing.md },
   sectionLabel: { marginTop: 4, marginBottom: spacing.sm },
-  detailsCard: { paddingVertical: 4 },
+  trialsLabel: { marginTop: spacing.lg, marginBottom: spacing.sm },
+  noTrials: { paddingVertical: 14 },
+  detailsCard: { paddingVertical: 4, borderRadius: 18 },
   detailRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -434,7 +436,6 @@ const s = StyleSheet.create({
     fontFamily: fonts.regular,
     fontSize: 14,
   },
-  actions: { gap: 9, marginTop: spacing.md },
   saveButton: { marginTop: spacing.md },
   remove: {
     flexDirection: "row",

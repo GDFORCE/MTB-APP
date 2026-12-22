@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { onDoseLogged } from "@/src/notifications";
 import { View, ScrollView, StyleSheet, Pressable, ActivityIndicator } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -203,6 +204,7 @@ export default function MyTrial() {
     ]);
     try {
       await api.post(`/medications/${medId}/doses`, { date: todayStr, time, status: backend });
+      onDoseLogged(medId, todayStr, time, backend);   // "Later" rings again in 30 min; other answers stop today's alarm
       setDoseError(null); // clear on next successful action
       setDoseFeedback(isCorrection ? "Dose record corrected." : "Dose saved.");
       setEditingDose(null);

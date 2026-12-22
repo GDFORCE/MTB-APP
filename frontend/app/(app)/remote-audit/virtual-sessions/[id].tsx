@@ -18,7 +18,8 @@
 // bridges. Everything up to and including the join token works today, so the
 // gate that matters (consent before media) is real now rather than deferred.
 import React, { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, View } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useLocalSearchParams } from "expo-router";
 import { AlertTriangle, Circle, Lock, Video } from "lucide-react-native";
 

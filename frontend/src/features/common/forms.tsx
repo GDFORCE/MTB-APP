@@ -4,7 +4,15 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { fonts } from "@/src/theme/tokens";
 import { FOCUS as G } from "./focus";
 
-export function Chip({ label, on, onPress, testID }: { label: string; on?: boolean; onPress: () => void; testID?: string }) {
+/** A choice chip; without ``onPress`` it is a plain label (shown, not tappable). */
+export function Chip({ label, on, onPress, testID }: { label: string; on?: boolean; onPress?: () => void; testID?: string }) {
+  if (!onPress) {
+    return (
+      <View testID={testID} style={[s.chip, on && s.chipOn]}>
+        <Text style={[s.chipText, on && s.chipTextOn]}>{label}</Text>
+      </View>
+    );
+  }
   return (
     <Pressable onPress={onPress} testID={testID} style={[s.chip, on && s.chipOn]} accessibilityRole="button"
                accessibilityState={{ selected: !!on }}>
@@ -17,7 +25,7 @@ export function Chip({ label, on, onPress, testID }: { label: string; on?: boole
 export function Banner({ tone, title, text, action, onAction }: {
   tone: "red" | "amber" | "violet" | "green"; title: string; text?: string; action?: string; onAction?: () => void;
 }) {
-  const c = { red: [G.redBg, "#F0C3B7", "#6E2414"], amber: ["#FDF7EA", "#E9CF97", "#5A3C00"], violet: [G.violetBg, "#CFC6EE", "#3B2F70"], green: [G.tag, "#C7D9BC", "#2A4721"] }[tone];
+  const c = { red: [G.redBg, "#F0C3B7", "#6E2414"], amber: ["#FDF7EA", "#E9CF97", "#5A3C00"], violet: [G.violetBg, "#CFC6EE", "#3B2F70"], green: [G.tag, "#BDD2F0", "#123F80"] }[tone];
   return <View accessibilityRole="summary" style={[s.banner, { backgroundColor: c[0], borderColor: c[1] }]}>
     <Text style={[s.bannerText, { color: c[2] }]}><Text style={{ fontFamily: fonts.semibold }}>{title}</Text>{text ? ` ${text}` : ""}</Text>
     {!!action && <Pressable accessibilityRole="button" onPress={onAction} hitSlop={8}><Text style={[s.bannerAction, { color: c[2] }]}>{action}</Text></Pressable>}

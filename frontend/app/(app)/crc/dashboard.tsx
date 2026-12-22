@@ -10,6 +10,7 @@ import {
   Clock, Home, Users, MessageCircle, Calendar as CalIcon, User,
   Check, ClipboardCheck, RefreshCcw, X,
 } from "lucide-react-native";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
@@ -54,6 +55,10 @@ const fmtDate = (iso: string | null) =>
 const daysLate = (iso: string | null) =>
   iso ? Math.max(1, Math.round((Date.now() - Date.parse(iso)) / 86400000)) : 1;
 
+
+// Last dashboard answer per signed-in user, kept while the app is open.
+let crcDashboardCache: { key: string; data: ClinicalDashboard } | null = null;
+
 export default function CrcDashboard() {
   const router = useRouter();
   const { user } = useAuth();
@@ -74,28 +79,37 @@ export default function CrcDashboard() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
+  const cacheKey = user?.id ?? "";
+
+  const applyDashboard = useCallback((data: ClinicalDashboard) => {
+    const loadedTasks = Array.isArray(data.tasks) ? data.tasks : [];
+    setDashboard(data);
+    setTrials(Array.isArray(data.trials) ? data.trials : []);
+    setPatients(Array.isArray(data.patients) ? data.patients : []);
+    setTasks(loadedTasks);
+    setTaskTotal(loadedTasks.length);
+    setCompletedTaskCount(0);
+    setTodayVisits(Array.isArray(data.today_visits) ? data.today_visits : []);
+  }, []);
+
   const loadDashboard = useCallback(async () => {
-    setLoading(true);
+    // Coming back shows the last answer at once and refreshes quietly.
+    const cached = crcDashboardCache?.key === cacheKey ? crcDashboardCache.data : null;
+    if (cached) { applyDashboard(cached); setLoading(false); } else setLoading(true);
     setLoadError("");
     try {
       const response = await api.get<ClinicalDashboard>("/crc/dashboard");
-      const data = response.data;
-      const loadedTasks = Array.isArray(data.tasks) ? data.tasks : [];
-      setDashboard(data);
-      setTrials(Array.isArray(data.trials) ? data.trials : []);
-      setPatients(Array.isArray(data.patients) ? data.patients : []);
-      setTasks(loadedTasks);
-      setTaskTotal(loadedTasks.length);
-      setCompletedTaskCount(0);
-      setTodayVisits(Array.isArray(data.today_visits) ? data.today_visits : []);
+      crcDashboardCache = { key: cacheKey, data: response.data };
+      applyDashboard(response.data);
     } catch (error: any) {
       setLoadError(error?.response?.data?.detail || "Couldn't load your dashboard.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [cacheKey, applyDashboard]);
 
   useEffect(() => { loadDashboard(); }, [loadDashboard]);
+  useReconnect(loadDashboard);
 
   const trialById = useMemo(() => Object.fromEntries(trials.map((t: any) => [t.id, t])), [trials]);
   const patientById = useMemo(() => Object.fromEntries(patients.map((p: any) => [p.id, p])), [patients]);
@@ -138,10 +152,18 @@ export default function CrcDashboard() {
           : "/(app)/clinical/my-trials");
       return;
     }
-    router.push({ pathname: "/(app)/clinical/visit-detail", params: { id: task.patient_id || "" } });
+    router.push({
+      pathname: task.source === "brief" ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail",
+      params: { id: task.patient_id || "" },
+    });
   };
 
   const actOnTask = async (task: Task) => {
+    // A protocol-brief visit or question is recorded on the patient's brief screen, not as a visit row.
+    if (task.source === "brief") {
+      openTask(task);
+      return;
+    }
     const isVisitAlert = task.type === "visit_today"
       || task.type === "window_closes_today"
       || task.type === "overdue_visit";
@@ -422,12 +444,12 @@ export default function CrcDashboard() {
                           {assignedPi ? <Text style={{ fontSize: 11, color: C.info, marginTop: 4, fontWeight: "600" }}>Principal Investigator: {assignedPi}</Text> : null}
                           <View style={{ flexDirection: "row", alignItems: "center", marginTop: 6, gap: 6, flexWrap: "wrap" }}>
                             <View style={{ flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: C.surface, paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 }}>
-                              <Clock size={11} color={C.muted} /><Text style={{ fontSize: 11, fontFamily: "monospace" as any, fontWeight: "600", color: C.fg }}>{fmtTime(v.scheduled_date || null)}</Text>
+                              <Clock size={11} color={C.muted} /><Text style={{ fontSize: 11, fontFamily: "monospace" as any, fontWeight: "600", color: C.fg }}>{v.source === "brief" ? "Time to be confirmed" : fmtTime(v.scheduled_date || null)}</Text>
                             </View>
                             <Text style={{ fontSize: 11, color: C.muted }}>{visitName}</Text>
                           </View>
                         </View>
-                        <Pressable testID={`update-${v.id}`} onPress={() => router.push({ pathname: "/(app)/clinical/visit-detail", params: { id: v.patient_id || "" } })}>
+                        <Pressable testID={`update-${v.id}`} onPress={() => router.push({ pathname: v.source === "brief" ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: v.patient_id || "" } })}>
                           <LinearGradient colors={DAWN as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.updateBtn}>
                             <Text style={{ color: C.primaryFg, fontSize: 12, fontWeight: "700" }}>Update</Text>
                           </LinearGradient>
@@ -461,7 +483,7 @@ export default function CrcDashboard() {
                         <Text style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>{v.title.replace(/^Overdue: /, "")}{v.trial_id && trialById[v.trial_id] ? ` · ${trialById[v.trial_id].protocol_id}` : ""}</Text>
                         <Text style={{ fontSize: 12, color: C.destructive, marginTop: 4, fontWeight: "600" }}>{daysLate(v.due)} {daysLate(v.due) === 1 ? "day" : "days"} overdue · Was due {fmtDate(v.due)}</Text>
                       </View>
-                      <Pressable testID={`review-${v.id}`} onPress={() => router.push({ pathname: "/(app)/clinical/visit-detail", params: { id: v.patient_id || "" } })} style={{ backgroundColor: C.destructive, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 }}>
+                      <Pressable testID={`review-${v.id}`} onPress={() => router.push({ pathname: v.source === "brief" ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: v.patient_id || "" } })} style={{ backgroundColor: C.destructive, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 }}>
                         <Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 12 }}>Review</Text>
                       </Pressable>
                     </View>
@@ -681,7 +703,7 @@ function StatTile({ icon: Icon, iconColor, iconBg, glow, value, label, onPress }
       </View>
       {value == null
         ? <Text style={{ fontSize: 30, fontWeight: "700", color: C.fg, marginTop: 8, lineHeight: 32 }}>–</Text>
-        : <AnimatedCount value={value} style={{ fontSize: 30, fontWeight: "700", color: C.fg, marginTop: 8, lineHeight: 32, fontVariant: ["tabular-nums"] }} />}
+        : <AnimatedCount value={value} memoryKey={`crc:${label}`} style={{ fontSize: 30, fontWeight: "700", color: C.fg, marginTop: 8, lineHeight: 32, fontVariant: ["tabular-nums"] }} />}
       <Text style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>{label}</Text>
     </Pressable>
   );

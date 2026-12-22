@@ -14,8 +14,9 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   View, ScrollView, Pressable, StatusBar, Text as RNText, Modal, Animated,
-  RefreshControl, KeyboardAvoidingView, Platform, StyleSheet, ActivityIndicator, TextInput,
+ KeyboardAvoidingView, Platform, StyleSheet, ActivityIndicator, TextInput,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
@@ -24,6 +25,7 @@ import {
   LogOut, Building2, Calendar, BadgeCheck, Clock,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { changePassword } from "@/src/auth/changePassword";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useAdminDrawer } from "./_layout";
@@ -223,7 +225,7 @@ function PasswordCard({ showToast }: { showToast: (m: string) => void }) {
     if (!canUpdate) return;
     setSaving(true);
     try {
-      await api.post("/auth/change-password", { current_password: current, new_password: next });
+      await changePassword(current, next);
       showToast("Password updated");
       setCurrent(""); setNext(""); setConfirm("");
     } catch (e) {

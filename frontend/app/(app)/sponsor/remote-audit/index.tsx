@@ -12,8 +12,9 @@
 // and this screen does not try to second-guess: it shows what the API returned.
 import React, { useCallback, useState } from "react";
 import {
-  ActivityIndicator, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View,
+  ActivityIndicator, Pressable, ScrollView, StatusBar, StyleSheet, Text, View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useFocusEffect, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Bell, FolderOpen, ShieldCheck } from "lucide-react-native";

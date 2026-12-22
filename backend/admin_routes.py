@@ -35,6 +35,7 @@ from pydantic import BaseModel, EmailStr, Field
 from pymongo import ReturnDocument
 from starlette.concurrency import run_in_threadpool
 
+import notify_service
 import otp_service
 import storage as file_storage
 from server import (
@@ -736,7 +737,28 @@ async def admin_cancel_invitation(invitation_id: str, admin=Depends(current_user
 # SUPPORT TICKETS (admin triage — the user-side endpoints stay untouched)
 # ═════════════════════════════════════════════════════════════════════════════
 class TicketNoteIn(BaseModel):
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=5000)
+
+
+async def _notify_ticket_owner(ticket: dict, *, title: str, body: str, push_body: str, push: bool = True) -> None:
+    """Tell the sender about their ticket, opening it on tap. The push never repeats what was written: it shows on a
+    locked phone."""
+    owner = await db.users.find_one({'id': ticket.get('user_id')}, {'_id': 0, 'role': 1})
+    if not owner:
+        return
+    # ``at`` differs each time, so a second notice about the same ticket still opens and refreshes it.
+    params = {'ticket': ticket['id'], 'at': str(int(now().timestamp()))}
+    if owner.get('role') == 'patient':
+        route, params = '/(app)/patient/profile', {'section': 'tickets', **params}
+    elif owner.get('role') == 'admin':
+        route, params = '/(app)/admin/tickets', {'focus': ticket['id']}
+    else:
+        route = '/(app)/clinical/profile/help'
+    try:
+        await notify_service.deliver(db, ticket['user_id'], code='T1', title=title, body=body, push_title=title,
+                                     push_body=push_body, push=push, kind='support', route=route, params=params)
+    except Exception:  # noqa: BLE001 - the reply is saved and shown on the ticket
+        logging.exception('Support ticket notice failed')
 
 
 class TicketPatch(BaseModel):
@@ -782,14 +804,12 @@ async def admin_get_ticket(ticket_id: str):
 @router.post('/tickets/{ticket_id}/notes')
 async def admin_add_ticket_note(ticket_id: str, body: TicketNoteIn, admin=Depends(current_user)):
     t = await _find_or_404(db.support_tickets, ticket_id, 'Ticket')
-    note = {'by': admin['full_name'], 'by_id': admin['id'], 'at': now(), 'text': body.text}
-    await db.support_tickets.update_one({'id': ticket_id}, {'$push': {'notes': note}})
-    # The ticket owner sees the response in their notifications.
-    if t.get('user_id'):
-        await db.notifications.insert_one({
-            'id': str(uuid.uuid4()), 'user_id': t['user_id'],
-            'title': f"Support update · {t.get('ticket_id', ticket_id)}",
-            'body': body.text, 'kind': 'support', 'read': False, 'created_at': now()})
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, 'Write a reply first.')
+    note = {'by': admin['full_name'], 'by_id': admin['id'], 'at': now(), 'text': text}
+    await db.support_tickets.update_one({'id': ticket_id}, {'$push': {'notes': note}, '$set': {'updated_at': note['at']}})
+    await _notify_ticket_owner(t, title='MTB support replied', body=text, push_body='Open the app to read the reply.')
     await write_audit(admin, 'admin.ticket_note',
                       f"Added note to {t.get('ticket_id', ticket_id)}", target_id=ticket_id)
     return {'ok': True, 'id': ticket_id, 'note': {**note, 'at': iso(note['at'])}}
@@ -803,12 +823,13 @@ async def admin_patch_ticket(ticket_id: str, body: TicketPatch, admin=Depends(cu
         return await _enrich_ticket(t)
     updates['updated_at'] = now()
     await db.support_tickets.update_one({'id': ticket_id}, {'$set': updates})
-    if 'status' in updates and t.get('user_id'):
-        await db.notifications.insert_one({
-            'id': str(uuid.uuid4()), 'user_id': t['user_id'],
-            'title': f"Ticket {updates['status'].lower()} · {t.get('ticket_id', ticket_id)}",
-            'body': f"Your support ticket is now {updates['status']}.",
-            'kind': 'support', 'read': False, 'created_at': now()})
+    if updates.get('status') and updates['status'] != t.get('status'):
+        solved = updates['status'] in ('Resolved', 'Closed')
+        number = t.get('ticket_id', ticket_id)
+        body_text = f"Request {number} is {'solved' if solved else 'open again' if updates['status'] == 'Open' else 'in progress'}."
+        # The phone is only disturbed when it is solved.
+        await _notify_ticket_owner(t, title='Support request solved' if solved else 'Support request updated',
+                                   body=body_text, push_body='Open the app to see it.', push=solved)
     await write_audit(admin, 'admin.ticket_update',
                       f"Updated {t.get('ticket_id', ticket_id)} "
                       f"({', '.join(f'{k}={v}' for k, v in updates.items() if k != 'updated_at')})",

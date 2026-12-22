@@ -123,6 +123,27 @@ def test_team_capabilities_patch_remove_and_scope():
             assert updated.status_code == 200, updated.text
             assert updated.json()["designation"] == "Senior CRC"
             assert updated.json()["full_name"] == "Updated Coordinator"
+            assert updated.json()["phone"] == "+919000000000"
+
+            async def set_phone(value):
+                return await cli.patch(f"/api/team/{crc['id']}", headers=headers(admin), json={"phone": value})
+
+            # Bare digits get the country code sign-in looks for; a cut or taken number is refused.
+            assert (await set_phone("9000000008")).json()["phone"] == "+919000000008"
+            assert (await set_phone("90000")).status_code == 400
+            assert (await set_phone("")).status_code == 400
+            assert (await set_phone("9190000000")).status_code == 400   # what older apps send after one key press
+            await server.db.users.update_one({"id": foreign["id"]}, {"$set": {"phone": "+919000000007"}})
+            assert (await set_phone("9000000007")).status_code == 409
+            assert (await set_phone("+919000000008")).status_code == 200
+
+            # The list never carries sign-in or recovery fields, and the full directory is for admins only.
+            await server.db.users.update_one({"id": crc["id"]}, {"$set": {
+                "reset_otp_hash": "x", "reset_recovery_id": "y", "profile.dob": "1990-01-01"}})
+            row = next(r for r in (await cli.get("/api/team", headers=headers(admin))).json() if r["id"] == crc["id"])
+            assert not {"reset_otp_hash", "reset_recovery_id", "profile"} & set(row)
+            assert row["designation"] == "Senior CRC"
+            assert (await cli.get("/api/users", headers=headers(pi))).status_code == 403
 
             last_pi = await cli.delete(
                 f"/api/team/{pi['id']}", headers=headers(admin))
@@ -139,10 +160,10 @@ def test_team_capabilities_patch_remove_and_scope():
         assert await server.db.audit_logs.count_documents({
             "target_id": crc["id"],
             "action": {"$in": ["team.member_update", "team.member_remove"]},
-        }) == 2
+        }) == 4
         assert await server.db.notifications.count_documents({
             "user_id": crc["id"], "type": "team",
-        }) == 2
+        }) == 4
 
     try:
         run(flow())

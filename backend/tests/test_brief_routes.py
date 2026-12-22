@@ -144,7 +144,7 @@ def make(monkeypatch, tmp_path, engine):
     db.trials.docs.append({"id": "T1", "protocol_id": "BR-01", "title": "Tiny study"})
     audits = []
 
-    async def trial_for(user, trial_id):
+    async def trial_for(user, trial_id, work=True):
         return {"id": trial_id}
 
     async def require_patient(user, patient_id):

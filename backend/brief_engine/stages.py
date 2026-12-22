@@ -6,6 +6,7 @@ import json
 import os
 import re
 
+from fileio import has_content, write_atomic
 from llm import CHEAP, STRONG, prompt
 from render import block_index, chunks, full_doc, tables as doc_tables
 from apply_decisions import apply_all
@@ -41,11 +42,32 @@ async def skeleton_core(llm, doc) -> SkeletonCore:
                           prefix="DOCUMENT:\n" + full_doc(doc), payload=prompt("skeleton_core"), out=SkeletonCore)
 
 
-async def skeleton_details(llm, doc, core: SkeletonCore) -> SkeletonDetails:
-    return await llm.call(stage="skeleton_details", model=STRONG, system=SYSTEM,
-                          prefix="DOCUMENT:\n" + full_doc(doc),
-                          payload=prompt("skeleton_details") + "\n\nSKELETON:\n" + core.model_dump_json(),
-                          out=SkeletonDetails)
+def details_mode() -> str:
+    """BRIEF_DETAILS: split (default, 2026-12-22) = answers + cases in one call and site inputs in another, side by
+    side (T5: one 13.8k-token answer took 169 s while the sweep was done in 95 s); one = the single details call."""
+    return "one" if os.getenv("BRIEF_DETAILS", "split").strip().lower() == "one" else "split"
+
+
+async def skeleton_details(llm, doc, core: SkeletonCore, run=None) -> SkeletonDetails:
+    async def ask(stage: str) -> SkeletonDetails:
+        saved = run / f"11_{stage}.json" if run is not None and stage != "skeleton_details" else None
+        if saved is not None and has_content(saved):
+            return SkeletonDetails.model_validate_json(saved.read_text(encoding="utf-8"))
+        got = await llm.call(stage=stage, model=STRONG, system=SYSTEM, prefix="DOCUMENT:\n" + full_doc(doc),
+                             payload=prompt(stage) + "\n\nSKELETON:\n" + core.model_dump_json(),
+                             out=SkeletonDetails)          # one reply format for both halves: they can share the cache
+        if saved is not None:
+            write_atomic(saved, got.model_dump_json(indent=1))   # kept even when the other half fails
+        return got
+
+    if details_mode() == "one":
+        return await ask("skeleton_details")
+    got = await asyncio.gather(ask("skeleton_logic"), ask("skeleton_inputs"), return_exceptions=True)
+    for x in got:
+        if isinstance(x, BaseException):
+            raise x
+    logic, inputs = got
+    return SkeletonDetails(decisions=logic.decisions, events=logic.events, inputs=inputs.inputs)
 
 
 # ------------------------------------------------------------------ 2. tables

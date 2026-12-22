@@ -3,6 +3,7 @@ import { View, ScrollView, TextInput, Pressable, StyleSheet, StatusBar, Text, Ac
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { Search, Bell, UserPlus, Menu } from "lucide-react-native";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { api } from "@/src/api/client";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -98,6 +99,7 @@ export default function PatientList() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
 
   const counts = {
     all: rows.length,

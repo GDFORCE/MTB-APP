@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Animated,
   Pressable,
-  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -11,6 +10,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import { AlertTriangle, ArrowUpRight, Bell, FlaskConical, Search, SlidersHorizontal, UserCheck, X } from "lucide-react-native";

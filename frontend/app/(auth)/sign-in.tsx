@@ -6,6 +6,7 @@ import { Eye, EyeOff, ArrowLeft } from "lucide-react-native";
 import { colors, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, H1, Small, Button } from "@/src/components/ui";
 import { MtbLogo } from "@/src/components/MtbLogo";
+import { DnaBackground } from "@/src/components/DnaBackground";
 import { useAuth } from "@/src/auth/AuthContext";
 
 export default function SignIn() {
@@ -26,6 +27,7 @@ export default function SignIn() {
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
+      <DnaBackground />
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={s.container} keyboardShouldPersistTaps="handled">
           <Pressable onPress={() => router.back()} hitSlop={12} style={s.back}><ArrowLeft size={22} color={colors.foreground} /></Pressable>
@@ -47,7 +49,7 @@ export default function SignIn() {
               textContentType="username"
               autoComplete="email"
               importantForAutofill="yes"
-              placeholder="Email address or phone number"
+              accessibilityLabel="Email or phone"
               style={s.input}
             />
 

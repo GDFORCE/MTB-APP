@@ -9,13 +9,14 @@ import {
   Modal,
   Platform,
   Pressable,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import * as DocumentPicker from "expo-document-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
@@ -26,6 +27,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Download,
+  Eye,
   FileClock,
   FileText,
   Mail,
@@ -75,6 +77,9 @@ type Trial = {
   created_by?: string;
   created_by_name?: string;
   created_by_role?: string;
+  /** "view": another organization, or a colleague, shared this trial with the reader. */
+  access?: "full" | "view";
+  shared_by?: string;
   created_at?: string;
   updated_at?: string;
   updated_by_name?: string;
@@ -296,6 +301,7 @@ export default function TrialSummary() {
   }, [id]);
 
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
 
   const target = Number(trial?.target_enrollment || 0);
   const protocolDocument = useMemo(
@@ -303,9 +309,12 @@ export default function TrialSummary() {
     [documents],
   );
   const sponsorLike = user?.role === "sponsor" || user?.role === "cro";
-  const canAddPatient = user?.role === "pi" || user?.role === "crc";
-  const canEdit = sponsorLike || (user?.role === "pi" && trial?.created_by === user.id);
-  const canUpload = sponsorLike || user?.role === "pi" || user?.role === "crc";
+  const viewOnly = trial?.access === "view";
+  // SMO and Site never open a patient by name.
+  const noPatientPage = viewOnly || user?.role === "smo" || user?.role === "site";
+  const canAddPatient = !viewOnly && (user?.role === "pi" || user?.role === "crc");
+  const canEdit = !viewOnly && (sponsorLike || (user?.role === "pi" && trial?.created_by === user.id));
+  const canUpload = !viewOnly && (sponsorLike || user?.role === "pi" || user?.role === "crc");
 
   // Doc 9 - a subject linked to the canonical engine opens the full schedule
   // there (activities, conditional requirements, confinement, anchor status)
@@ -317,7 +326,11 @@ export default function TrialSummary() {
       router.push({ pathname: "/(app)/clinical/brief-patient", params: { id: subject.id } });
       return;
     }
-    if (!subject.uctsm_patient_id) return;
+    if (!subject.uctsm_patient_id) {
+      // No schedule engine for this patient: site staff still get the patient's page (details, contact, visits).
+      if (!sponsorLike) router.push({ pathname: "/(app)/clinical/visit-detail", params: { id: subject.id } });
+      return;
+    }
     router.push({
       pathname: "/(app)/clinical/patient-schedule",
       params: { patientId: subject.uctsm_patient_id, patientName: subject.subject_id },
@@ -529,6 +542,15 @@ export default function TrialSummary() {
           </Animated.View>
         )}
 
+        {viewOnly ? (
+          <View testID="view-only" style={s.viewOnly}>
+            <Eye size={18} color={colors.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.viewOnlyTitle}>View only</Text>
+              <Text style={s.viewOnlyText}>{trial.shared_by ? `Shared by ${trial.shared_by}` : "Shared with you"}</Text>
+            </View>
+          </View>
+        ) : null}
         <Entrance index={0} reduced={reducedMotion}>
           <View style={s.hero}>
             <View style={s.between}>
@@ -667,7 +689,7 @@ export default function TrialSummary() {
                   key={subject.id}
                   testID={`subject-${subject.id}`}
                   onPress={() => openSubject(subject)}
-                  disabled={!subject.uctsm_patient_id && !(subject.brief_schedule && !sponsorLike)}
+                  disabled={noPatientPage || (sponsorLike && !subject.uctsm_patient_id)}
                   style={s.subjectCard}
                 >
                   <View style={s.between}>
@@ -712,9 +734,11 @@ export default function TrialSummary() {
                     <PatientField label="VISIT TYPE" value={visit?.visit_type || "—"} />
                     <PatientField label="VISIT DATE" value={scheduledDateLabel(visit?.scheduled_date)} />
                   </View>
-                  {(subject.uctsm_patient_id || (subject.brief_schedule && !sponsorLike)) && (
+                  {!noPatientPage && (subject.uctsm_patient_id || !sponsorLike) && (
                     <View style={s.subjectVisits}>
-                      <Text style={s.viewScheduleLink}>View protocol schedule ›</Text>
+                      <Text style={s.viewScheduleLink}>
+                        {subject.uctsm_patient_id || subject.brief_schedule ? "View protocol schedule ›" : "View patient ›"}
+                      </Text>
                     </View>
                   )}
                 </Pressable>
@@ -732,7 +756,9 @@ export default function TrialSummary() {
           <Section
             title="Visit schedule"
             icon={CalendarDays}
-            action={(
+            // Only a trial with a schedule has versions to open: a trial without a saved brief (or older-engine
+            // schedule) would land on the older engine's screen, whose protocol upload is switched off here.
+            action={(briefSaved || canonicalSchedules.length > 0) && (
               // Screen H: which protocol/schedule version this trial's
               // patients are on. Visible to every role that can read the
               // trial, because a site has to be able to answer it too.
@@ -744,7 +770,9 @@ export default function TrialSummary() {
                 accessibilityRole="button"
                 accessibilityLabel="Open protocol and schedule versions"
                 onPress={() => router.push({
-                  pathname: "/(app)/sponsor/schedule-versions",
+                  // A protocol-brief trial's schedule is its saved brief (the brief screen shows the current
+                  // version); the schedule-versions screen belongs to the older schedule engine.
+                  pathname: briefSaved ? "/(app)/sponsor/brief-review" : "/(app)/sponsor/schedule-versions",
                   params: { id: trial.id, trialName: trial.protocol_id || trial.title || "" },
                 })}
                 style={s.inlineAction}
@@ -1149,6 +1177,9 @@ const s = StyleSheet.create({
   sectionIdentity: { flex: 1, flexDirection: "row", alignItems: "center", gap: 7 },
   sectionTitle: { fontFamily: fonts.semibold, fontSize: 12, color: colors.foreground },
   scheduleActions: { flexDirection: "row", alignItems: "center", gap: 8 },
+  viewOnly: { flexDirection: "row", alignItems: "center", gap: 12, padding: 14, marginBottom: 12, borderRadius: 18, backgroundColor: colors.secondary },
+  viewOnlyTitle: { fontFamily: fonts.bold, fontSize: 14, color: colors.foreground },
+  viewOnlyText: { fontFamily: fonts.regular, fontSize: 13, color: colors.mutedFg, marginTop: 1 },
   inlineAction: { flexDirection: "row", alignItems: "center", gap: 4 },
   inlineActionText: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.info },
   metrics: { flexDirection: "row", gap: 8 },

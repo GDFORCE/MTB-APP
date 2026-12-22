@@ -94,7 +94,7 @@ async def run_pipeline(run: Path, llm, max_fix_rounds: int = 2) -> Brief:
         progress(run, "skeleton", "done")
         ids = core_skeleton(core)
         det, tabs, rules = await asyncio.gather(
-            step("skeleton_details", SkeletonDetails, lambda: stages.skeleton_details(llm, doc, core)),
+            step("skeleton_details", SkeletonDetails, lambda: stages.skeleton_details(llm, doc, core, run)),
             step("tables", list[TableResult], lambda: stages.tables(llm, doc, ids)),
             step("sweep", list[RuleRecord], lambda: stages.sweep(llm, doc, ids)))
         sk, unknown = join_skeleton(core, det)
@@ -193,6 +193,8 @@ def main():
         if a.redo == "skeleton":                   # the split skeleton's two answers go with it
             for name in ("skeleton_core", "skeleton_details"):
                 (run / FILES[name]).unlink(missing_ok=True)
+            for name in ("11_skeleton_logic.json", "11_skeleton_inputs.json"):
+                (run / name).unlink(missing_ok=True)
         if ORDER.index(a.redo) <= ORDER.index("merge"):
             for name in (single_merge.METHOD_FILE, single_merge.ANSWER_FILE, single_merge.PATCH_FILE,
                          "40_assembly_problems.json", single_merge.VERIFY_FILE, "42_review.json", "42_review_log.json"):

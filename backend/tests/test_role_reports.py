@@ -180,3 +180,45 @@ def test_recent_and_download_are_owner_scoped(world):
             REPORT_IDS.append(foreign_rep.json()["id"])
             assert foreign_rep.json()["rows"] == 0
     run(flow())
+
+
+def test_names_only_for_patients_the_reader_may_open(world):
+    """A shared trial: another hospital's patient is a study number, in every format; SMO never sees a name."""
+    async def flow():
+        pi, pi_h = await register("pi", f"{FOREIGN_ORG} A")
+        other, _ = await register("pi", f"{FOREIGN_ORG} B")
+        smo, smo_h = await register("smo", f"{FOREIGN_ORG} A")
+        for n, owner in enumerate((pi, other)):
+            pid = str(uuid.uuid4())
+            PATIENT_IDS.append(pid)
+            await server.db.patients.insert_one({
+                "id": pid, "trial_id": world["trial"]["id"], "full_name": f"रवि Person{n}", "subject_id": f"IN-0{n}",
+                "pi_id": owner["id"], "status": "active", "enrolled_date": f"2026-12-0{n + 1}", "created_at": server.now()})
+        from openpyxl import load_workbook
+
+        async def cells(headers, **body):
+            async with client() as cli:
+                r = await cli.post("/api/reports/generate", headers=headers,
+                                   json={"type": "patient-status", "format": "xlsx", **body})
+                assert r.status_code == 200, r.text
+                REPORT_IDS.append(r.json()["id"])
+                book = load_workbook(io.BytesIO((await cli.get(r.json()["download_url"], headers=headers)).content))
+                return r.json()["id"], [" | ".join(str(c) for row in s.iter_rows(values_only=True) for c in row) for s in book]
+        rid, (text, about) = await cells(pi_h)
+        assert "Person0" in text and "Person1" not in text and "IN-01" in text and PATIENT_NAME not in text
+        assert "Trials: All trials" in about and "Enrolment dates: Any date" in about and "Made by RoleRep pi" in about
+        _, (text, _about) = await cells(smo_h)
+        assert "Person" not in text and "IN-00" in text and "IN-01" in text
+        _, (text, about) = await cells(pi_h, trial_ids=[world["trial"]["id"]], date_from="2026-12-02")
+        assert "IN-01" in text and "Person0" not in text
+        assert f"Trials: RR-{RUN_ID}" in about and "From 2 Dec 2026" in about
+        async with client() as cli:
+            for kind in ("patient-status", "enrolment-summary", "visit-compliance"):
+                r = await cli.post("/api/reports/generate", headers=pi_h, json={"type": kind, "format": "pdf"})
+                REPORT_IDS.append(r.json()["id"])
+                assert (await cli.get(r.json()["download_url"], headers=pi_h)).content.startswith(b"%PDF")
+            # a list made before names were checked is neither shown nor opened
+            await server.db.role_reports.update_one({"id": rid}, {"$unset": {"names_checked": ""}})
+            assert rid not in [x["id"] for x in (await cli.get("/api/reports/recent", headers=pi_h)).json()]
+            assert (await cli.get(f"/api/reports/{rid}/download", headers=pi_h)).status_code == 410
+    run(flow())

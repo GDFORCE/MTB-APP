@@ -11,7 +11,8 @@
 // re-run after a rule-set change never erases what a reviewer saw earlier —
 // and this screen has to make that visible or the guarantee is pointless.
 import React, { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
+import { ActivityIndicator, ScrollView, StyleSheet, View } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { useLocalSearchParams } from "expo-router";
 
 import { Body, Card, Small } from "@/src/components/ui";

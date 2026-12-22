@@ -23,6 +23,7 @@ from datetime import datetime, date, timezone, timedelta
 from passlib.context import CryptContext
 import jwt
 
+import audit_trail
 import otp_service
 from chat_realtime import ChatRealtime
 import protocol_extraction as pe
@@ -295,6 +296,8 @@ class ProfileUpdateIn(BaseModel):
 class ChangePasswordIn(BaseModel):
     current_password: str
     new_password: str
+    sign_out_others: bool = False
+    refresh_token: Optional[str] = None   # the caller's own session, which stays signed in
 
 class ChangeContactStartIn(BaseModel):
     field: Literal['email', 'phone']
@@ -307,6 +310,9 @@ class TicketIn(BaseModel):
     category: str
     subject: str
     description: Optional[str] = ''
+
+class TicketMessageIn(BaseModel):
+    text: str
 
 class EmergencyContactIn(BaseModel):
     name: str = Field(min_length=1)
@@ -705,9 +711,13 @@ async def write_audit(user, action, detail, status='success', **ctx):
     e.g. a public invitation accept). `action` is dotted `category.verb`
     (e.g. 'visit.patch'); the category is derived from it unless overridden
     via ctx. Extra keyword context (target_id, changes, …) is stored verbatim.
+    `before` holds the old values of `changes`; `diff`/`title` say it in words (audit_trail.py);
+    `once='day'` keeps one row per person, action and target a day (opening a record).
     Returns the audit row id.
     """
     user = user or {}
+    came_from = audit_trail.client_info()
+    once = ctx.pop('once', None)
     doc = {
         'id': str(uuid.uuid4()),
         'user_id': user.get('id'),
@@ -717,14 +727,29 @@ async def write_audit(user, action, detail, status='success', **ctx):
         'action': action,
         'category': ctx.pop('category', action.split('.', 1)[0]),
         'detail': detail,
-        'ip': ctx.pop('ip', ''),
-        'device': ctx.pop('device', ''),
+        'ip': ctx.pop('ip', '') or came_from.get('ip', ''),
+        'device': ctx.pop('device', '') or came_from.get('device', ''),
         'status': status,
         'created_at': now(),
         **ctx,
     }
-    await db.audit_logs.insert_one(doc)
+    if once:
+        doc['_id'] = f"once:{user.get('id')}:{action}:{ctx.get('target_id')}:{now().date().isoformat()}"
+    try:
+        await db.audit_logs.insert_one(doc)
+    except DuplicateKeyError:
+        if not once:
+            raise
     return doc['id']
+
+
+async def _audit_failed_login(user: Optional[dict], detail: str) -> None:
+    """A wrong password for an account that exists; the refusal is sent whether or not this row is saved."""
+    if user and not _demo_account_on_render(user):
+        try:
+            await write_audit(user, 'auth.login_failed', detail, status='failure', category='login')
+        except Exception:
+            logging.exception('Audit row for a failed sign-in was not saved')
 
 # ── Organizations ────────────────────────────────────────────────────────────
 ORG_TYPES = ('sponsor', 'cro', 'smo', 'site')
@@ -873,6 +898,7 @@ async def login(body: LoginIn):
             phone = None
         user = await db.users.find_one({'phone': phone}) if phone else None
     if not user or _demo_account_on_render(user) or not pwd_ctx.verify(body.password, user['hashed_password']):
+        await _audit_failed_login(user, 'Wrong password')
         raise HTTPException(401, 'Invalid credentials')
     if user.get('status') == 'Suspended':
         raise HTTPException(403, 'Your account has been suspended. Contact support.')
@@ -982,21 +1008,19 @@ async def master_data_options(
 
 @api.patch('/auth/me')
 async def update_me(body: ProfileUpdateIn, user=Depends(current_user)):
-    """Update the signed-in user's profile. Name/phone/email are top-level;
-    dob/gender/language ride in the `profile` sub-document."""
+    """Update the signed-in user's profile. Name is top-level; dob/gender/language
+    ride in the `profile` sub-document. A new phone or email is refused here: it is
+    saved only by /auth/change-contact/verify, after its OTP. Sending the value the
+    account already has is allowed and changes nothing."""
+    if body.phone is not None and normalize_phone(body.phone) != normalize_phone(user.get('phone')):
+        raise HTTPException(400, 'Verify the new phone number with an OTP to change it.')
+    if body.email is not None and normalize_email(body.email) != normalize_email(user.get('email')):
+        raise HTTPException(400, 'Verify the new email with an OTP to change it.')
     updates: Dict = {}
     if body.full_name is not None and body.full_name.strip():
         name = body.full_name.strip()
         updates['full_name'] = name
         updates['avatar_initials'] = ''.join([w[0].upper() for w in name.split()[:2]]) or 'U'
-    if body.phone is not None:
-        updates['phone'] = normalize_phone(body.phone) or ''
-    if body.email is not None:
-        email = normalize_email(body.email)
-        existing = await db.users.find_one({'email': email, 'id': {'$ne': user['id']}})
-        if existing:
-            raise HTTPException(400, 'That email is already in use by another account.')
-        updates['email'] = email
     # profile sub-fields
     normalized_dob = None
     if body.dob is not None:
@@ -1013,35 +1037,156 @@ async def update_me(body: ProfileUpdateIn, user=Depends(current_user)):
     if updates:
         await db.users.update_one({'id': user['id']}, {'$set': updates})
     fresh = await db.users.find_one({'id': user['id']}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0})
+    was, new = ({'Name': u.get('full_name'), 'Photo': u.get('avatar_file_id'),
+                 **{label: (u.get('profile') or {}).get(key) for label, key in
+                    (('Date of birth', 'dob'), ('Gender', 'gender'), ('Language', 'language'))}} for u in (user, fresh))
+    diff = [{'what': k} if k == 'Photo' else {'what': k, 'from': str(was[k] or ''), 'to': str(new[k] or '')}
+            for k in new if (was[k] or '') != (new[k] or '')]
+    if diff:
+        # A patient's own details are for their care team only.
+        private = {'private': True} if user.get('role') == 'patient' else {}
+        await write_audit(user, 'account.profile_update', 'Updated their profile', target_id=user['id'],
+                          diff=[{**d, **private} for d in diff])
     return serialize(fresh)
+
+def _require_strong_password(password: str) -> None:
+    """The five rules every password screen shows."""
+    if not (
+        len(password) >= 8
+        and re.search(r'[A-Z]', password)
+        and re.search(r'[a-z]', password)
+        and re.search(r'\d', password)
+        and re.search(r'[^A-Za-z0-9]', password)
+    ):
+        raise HTTPException(
+            400,
+            'Password must be at least 8 characters and include uppercase, lowercase, number, and special character.')
+
+
+async def _sign_out_other_sessions(user_id: str, refresh_token: Optional[str]) -> None:
+    """End every session of the account except the one ``refresh_token`` belongs to.
+
+    ``force_logout_at`` is a whole second because a token's ``iat`` is one: with fractions, the access token handed
+    back right after would count as issued before the logout.
+    """
+    at = now().replace(microsecond=0)
+    own = await db.refresh_tokens.find_one(
+        {'token_hash': _refresh_token_hash(refresh_token), 'user_id': user_id}) if refresh_token else None
+    family = (own or {}).get('family_id')
+    await db.refresh_tokens.update_many(
+        {'user_id': user_id, 'status': 'active', 'family_id': {'$ne': family}},
+        {'$set': {'status': 'revoked', 'revoked_at': at, 'revoke_reason': 'password changed'}})
+    if family:
+        # Refresh refuses tokens older than force_logout_at; this session is meant to survive it.
+        await db.refresh_tokens.update_many(
+            {'user_id': user_id, 'status': 'active', 'family_id': family, 'created_at': {'$lt': at}},
+            {'$set': {'created_at': at}})
+    await db.users.update_one({'id': user_id}, {'$set': {'force_logout_at': at}})
+    await db.push_tokens.delete_many({'user_id': user_id})   # the caller's phone registers again
+
 
 @api.post('/auth/change-password')
 async def change_password(body: ChangePasswordIn, user=Depends(current_user)):
     full = await db.users.find_one({'id': user['id']})
     if not full or not full.get('hashed_password') or not pwd_ctx.verify(body.current_password, full['hashed_password']):
         raise HTTPException(400, 'Your current password is incorrect.')
-    if len(body.new_password) < 8:
-        raise HTTPException(400, 'New password must be at least 8 characters.')
-    await db.users.update_one({'id': user['id']}, {'$set': {'hashed_password': pwd_ctx.hash(body.new_password)}})
-    return {'ok': True}
+    _require_strong_password(body.new_password)
+    if body.new_password == body.current_password:
+        raise HTTPException(400, 'Choose a password different from your current one.')
+    await db.users.update_one({'id': user['id']}, {'$set': {
+        'hashed_password': pwd_ctx.hash(body.new_password), 'password_changed_at': now()}})
+    out = {'ok': True}
+    if body.sign_out_others:
+        await _sign_out_other_sessions(user['id'], body.refresh_token)
+        out['access_token'] = make_token(user['id'], user['role'], 'access')
+    await write_audit(user, 'account.password_change',
+                      'Changed password' + (' and signed out other devices' if body.sign_out_others else ''),
+                      target_id=user['id'])
+    return out
 
 # ── Support tickets ───────────────────────────────────────────────────────────
 @api.get('/support/tickets')
 async def list_tickets(user=Depends(current_user)):
-    return await db.support_tickets.find({'user_id': user['id']}, {'_id': 0}).sort('created_at', -1).to_list(200)
+    rows = await db.support_tickets.find({'user_id': user['id']}, {'_id': 0}).sort('created_at', -1).to_list(200)
+    return [_ticket_for_owner(row) for row in rows]
+
+
+def _ticket_for_owner(ticket: dict) -> dict:
+    """A ticket as its sender sees it: replies say only whether they are theirs or support's, never which admin."""
+    return {**{k: ticket.get(k) for k in ('id', 'ticket_id', 'category', 'subject', 'description', 'status', 'created_at')},
+            'notes': [{'text': n.get('text', ''), 'at': n.get('at'), 'mine': bool(n.get('from_user'))}
+                      for n in ticket.get('notes') or []]}
+
+
+SUPPORT_TEXT_MAX = 5000
+
+
+def _support_text(text: Optional[str]) -> str:
+    text = (text or '').strip()
+    if not text:
+        raise HTTPException(400, 'Please write what happened.')
+    if len(text) > SUPPORT_TEXT_MAX:
+        raise HTTPException(400, f'Please keep it under {SUPPORT_TEXT_MAX} characters.')
+    return text
+
+
+@api.post('/support/tickets/{ticket_id}/messages')
+async def reply_to_ticket(ticket_id: str, body: TicketMessageIn, user=Depends(current_user)):
+    """The sender writes again on their own ticket; a solved one opens again."""
+    text = _support_text(body.text)
+    mine = {'id': ticket_id, 'user_id': user['id']}
+    n = now()
+    # No name on the note: a patient's ticket is shown to admins under a study name.
+    ticket = await db.support_tickets.find_one_and_update(
+        mine, {'$push': {'notes': {'by_id': user['id'], 'from_user': True, 'at': n, 'text': text}},
+               '$set': {'updated_at': n}}, {'_id': 0}, return_document=ReturnDocument.AFTER)
+    if not ticket:
+        raise HTTPException(404, 'Request not found')
+    if ticket.get('status') in ('Resolved', 'Closed'):
+        await db.support_tickets.update_one({**mine, 'status': {'$in': ['Resolved', 'Closed']}},
+                                            {'$set': {'status': 'Open'}})
+        ticket['status'] = 'Open'
+    _spawn(notify_admins_of_ticket(ticket, reply=str(uuid.uuid4())))
+    await write_audit(user, 'support.reply', f"Replied on {ticket.get('ticket_id')}", target_id=ticket_id)
+    return _ticket_for_owner(ticket)
+
 
 @api.post('/support/tickets')
 async def create_ticket(body: TicketIn, user=Depends(current_user)):
+    subject, description = body.subject.strip()[:200], _support_text(body.description)
+    if not subject:
+        raise HTTPException(400, 'Please add a subject.')
     n = now()
     ticket_id = f"#TKT-{n.strftime('%Y%m%d')}-{str(uuid.uuid4().int)[:4]}"
     doc = {
         'id': str(uuid.uuid4()), 'ticket_id': ticket_id, 'user_id': user['id'],
-        'category': body.category, 'subject': body.subject.strip() or 'Support request',
-        'description': body.description or '', 'status': 'Open',
+        'category': body.category.strip()[:60] or 'Other', 'subject': subject,
+        'description': description, 'status': 'Open',
         'created_at': n,
     }
     await db.support_tickets.insert_one(doc)
+    _spawn(notify_admins_of_ticket(doc))
+    await write_audit(user, 'support.request', f"Sent {ticket_id} ({doc['category']})", target_id=doc['id'])
     return serialize({**doc})
+
+
+async def notify_admins_of_ticket(ticket: dict, reply: Optional[str] = None) -> None:
+    """A1: tell every active platform admin about a new support ticket, or a new reply on one (``reply``). The push names neither the sender nor the
+    subject: people may type health details into a ticket, and a push shows on a locked phone."""
+    sender = await db.users.find_one({'id': ticket.get('user_id')}, {'_id': 0, 'full_name': 1, 'role': 1}) or {}
+    who = 'A patient' if sender.get('role') == 'patient' else sender.get('full_name') or 'A user'
+    admins = await db.users.find(
+        {'role': 'admin', 'status': {'$nin': ['Suspended', 'suspended', 'Deactivated', 'deactivated']}},
+        {'_id': 0, 'id': 1}).to_list(200)
+    for admin in admins:
+        try:
+            await notify_service.deliver(
+                db, admin['id'], code='A1', title='New reply on a support ticket' if reply else 'New support ticket',
+                body=f"{who}: {ticket['subject']}", push_body='Open the app to see it.',
+                key=f"A1:{ticket['id']}" + (f':{reply}' if reply else ''), route='/(app)/admin/tickets',
+                params={'focus': ticket['id'], **({'reply': reply} if reply else {})})
+        except Exception:
+            logging.exception('Support ticket notice failed for one admin')
 
 
 async def _deliver_login_support_code(email: str, code: str, user_name: str):
@@ -1177,6 +1322,7 @@ async def verify_login_support(body: LoginSupportVerifyIn):
             {'$set': {'status': 'pending'}, '$unset': {'verified_at': ''}},
         )
         raise
+    _spawn(notify_admins_of_ticket(ticket))
     return {'ok': True, 'ticket_id': ticket_id}
 
 
@@ -1231,6 +1377,7 @@ async def forgot(body: ForgotIn):
             'reset_channel': channel,
         }, '$unset': {'reset_otp': ''}}
     )
+    await write_audit(user, 'account.password_forgot', f'Asked for a password code by {channel}', target_id=user['id'])
     return {**response, 'resend_count': max(previous_count, 0)}
 
 
@@ -1272,6 +1419,7 @@ async def reset(body: ResetIn):
     else:
         raise HTTPException(400, 'Recovery session is required')
     user = await _validate_password_recovery_otp(user, body.otp)
+    _require_strong_password(body.new_password)
     await db.users.update_one(
         {'id': user['id']},
         {'$set': {'hashed_password': pwd_ctx.hash(body.new_password)},
@@ -1286,6 +1434,7 @@ async def reset(body: ResetIn):
         {'$set': {'status': 'revoked', 'revoked_at': now(),
                   'revoke_reason': 'password recovered'}},
     )
+    await write_audit(user, 'account.password_reset', 'Set a new password with a code', target_id=user['id'])
     return {'ok': True}
 
 
@@ -1297,16 +1446,7 @@ async def complete_password_reset_link(body: PasswordResetLinkIn):
     or replayed submissions cannot both reset the account.
     """
     password = body.new_password
-    if not (
-        len(password) >= 8
-        and re.search(r'[A-Z]', password)
-        and re.search(r'[a-z]', password)
-        and re.search(r'\d', password)
-        and re.search(r'[^A-Za-z0-9]', password)
-    ):
-        raise HTTPException(
-            400,
-            'Password must include uppercase, lowercase, number, and special character.')
+    _require_strong_password(password)
     token_hash = hashlib.sha256(body.token.encode('utf-8')).hexdigest()
     consumed_at = now()
     token_doc = await db.password_reset_tokens.find_one_and_update(
@@ -2657,9 +2797,12 @@ async def list_trials(user=Depends(current_user)):
     # client must never turn this convenient list endpoint into a global trial
     # directory.
     scoped = []
+    shared = await trial_access.shared_with(db, user)
     for trial in trials:
-        if await _can_access_trial(user, trial):
-            scoped.append(trial)
+        if await _can_work_on_trial(user, trial):
+            scoped.append({**trial, 'access': 'full'})
+        elif trial['id'] in shared:
+            scoped.append({**trial, 'access': 'view', 'shared_by': shared[trial['id']]})
     trials = scoped
 
     # Batched enrolment counts — one grouped query over db.patients (no per-trial
@@ -2753,10 +2896,15 @@ async def create_trial(body: TrialIn, user=Depends(current_user)):
 async def get_trial(trial_id: str, user=Depends(current_user)):
     t = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     if not t: raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, t):
-        raise HTTPException(403, 'You do not have access to this trial')
+    held = {'access': 'full'}
+    if not await _can_work_on_trial(user, t):
+        sharer = await trial_access.shared_by(db, user, trial_id)
+        if sharer is None:
+            raise HTTPException(403, 'You do not have access to this trial')
+        held = {'access': 'view', 'shared_by': sharer}
+        await trial_access.opened(db, user, trial_id)
     visits = await db.visits.find({'trial_id': trial_id}, {'_id': 0}).sort('visit_number', 1).to_list(200)
-    return {**t, 'visits': visits}
+    return {**t, **held, 'visits': visits}
 
 @api.patch('/trials/{trial_id}')
 async def patch_trial(trial_id: str, body: TrialPatchIn,
@@ -2764,7 +2912,7 @@ async def patch_trial(trial_id: str, body: TrialPatchIn,
     trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to this trial')
     if user['role'] in ('sponsor', 'cro'):
         if (trial.get('sponsor_name') or '').strip().casefold() != (
@@ -2788,6 +2936,7 @@ async def patch_trial(trial_id: str, body: TrialPatchIn,
         target_id=trial_id, trial_id=trial_id,
         changes={key: value for key, value in updates.items()
                  if key not in ('updated_at', 'updated_by', 'updated_by_name')},
+        before={key: trial.get(key) for key in updates},
     )
     fresh = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     return serialize(fresh)
@@ -3470,7 +3619,10 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
         'email': user.get('email') or '',
         'phone': user.get('phone') or '',
     }
-    team = [sponsor_contact, *team_by_id.values()]
+    # The caller is on the team only when they work on the trial themselves.
+    works = await _can_work_on_trial(user, trial)
+    on_team = works and user.get('role') not in ('smo', 'site')
+    team = [*([sponsor_contact] if on_team else []), *team_by_id.values()]
     visits = await db.visits.find(
         {'trial_id': trial_id}, {'_id': 0}).sort('visit_number', 1).to_list(200)
     documents = await db.files.find(
@@ -3501,9 +3653,9 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
             version_rows[0].get('version') if version_rows else 0),
         'versions': version_rows,
         'capabilities': {
-            'can_add_site': bool(user.get('org_admin')),
-            'can_manage_schedule': True,
-            'can_share': True,
+            'can_add_site': works and bool(user.get('org_admin')),
+            'can_manage_schedule': works,
+            'can_share': works,
         },
     })
 
@@ -3519,7 +3671,7 @@ async def _require_sponsor_trial_detail(trial_id: str, user: dict) -> dict:
 
 
 @api.get('/trials/{trial_id}/recruitment',
-         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc'))])
+         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc', 'smo', 'site'))])
 async def trial_recruitment(trial_id: str, user=Depends(current_user)):
     trial = await _require_sponsor_trial_detail(trial_id, user)
     payload = await _sponsor_trial_detail_payload(trial, user)
@@ -3546,7 +3698,7 @@ async def trial_recruitment(trial_id: str, user=Depends(current_user)):
 
 
 @api.get('/trials/{trial_id}/subjects',
-         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc'))])
+         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc', 'smo', 'site'))])
 async def trial_subjects(
     trial_id: str,
     site: Optional[str] = None,
@@ -3565,7 +3717,7 @@ async def trial_subjects(
 
 
 @api.get('/trials/{trial_id}/subjects/{subject_id}/visits',
-         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc'))])
+         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc', 'smo', 'site'))])
 async def trial_subject_visits(
     trial_id: str,
     subject_id: str,
@@ -3593,21 +3745,21 @@ async def trial_subject_visits(
 
 
 @api.get('/trials/{trial_id}/team',
-         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc'))])
+         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc', 'smo', 'site'))])
 async def trial_team(trial_id: str, user=Depends(current_user)):
     trial = await _require_sponsor_trial_detail(trial_id, user)
     return (await _sponsor_trial_detail_payload(trial, user))['team']
 
 
 @api.get('/trials/{trial_id}/documents',
-         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc'))])
+         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc', 'smo', 'site'))])
 async def trial_documents(trial_id: str, user=Depends(current_user)):
     trial = await _require_sponsor_trial_detail(trial_id, user)
     return (await _sponsor_trial_detail_payload(trial, user))['documents']
 
 
 @api.get('/trials/{trial_id}/versions',
-         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc'))])
+         dependencies=[Depends(require_roles('sponsor', 'cro', 'pi', 'crc', 'smo', 'site'))])
 async def trial_versions(trial_id: str, user=Depends(current_user)):
     await _require_sponsor_trial_detail(trial_id, user)
     rows = await db.schedule_versions.find(
@@ -3779,7 +3931,7 @@ async def sponsor_trial_subjects(trial_id: str,
     trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _trial_in_caller_org(user, trial_id):
+    if not await _can_access_trial(user, trial):
         raise HTTPException(403, 'You do not have access to this trial')
     payload = await _sponsor_trial_detail_payload(trial, user)
     rows = payload['subjects']
@@ -4571,7 +4723,7 @@ async def _identity_scope(user: dict, identity_id: str):
         raise HTTPException(404, 'Protocol identity not found')
     if identity.trial_id:
         trial = await db.trials.find_one({'id': identity.trial_id}, {'_id': 0})
-        if not trial or not await _can_access_trial(user, trial):
+        if not trial or not await _can_work_on_trial(user, trial):
             raise HTTPException(404, 'Protocol identity not found')
     return service, organization_id, identity, reviews, reviewer
 
@@ -4616,7 +4768,7 @@ async def list_protocol_identities(
         if row.trial_id:
             if row.trial_id not in scope_cache:
                 trial = await db.trials.find_one({'id': row.trial_id}, {'_id': 0})
-                scope_cache[row.trial_id] = bool(trial and await _can_access_trial(user, trial))
+                scope_cache[row.trial_id] = bool(trial and await _can_work_on_trial(user, trial))
             if not scope_cache[row.trial_id]:
                 continue
         visible.append(identity_runtime.identity_view(row, reviewer=reviewer))
@@ -5999,31 +6151,29 @@ async def _trial_in_caller_org(user: dict, trial_id: Optional[str]) -> bool:
     if trial.get('created_by') == user['id']:
         return True
     org = (user.get('organization') or '').strip()
-    if bool(org) and (trial.get('sponsor_name') or '').strip() == org:
-        return True
-    if not org:
-        return False
-    organization = await db.organizations.find_one(
-        {'name': org}, {'_id': 0, 'id': 1})
-    if not organization:
-        return False
-    grant = await db.org_trial_access.find_one(
-        {'org_id': organization['id'], 'trial_id': trial_id, 'granted': True},
-        {'_id': 0, 'trial_id': 1})
-    return grant is not None
+    return bool(org) and (trial.get('sponsor_name') or '').strip() == org
 
 
 async def _can_access_trial(user: dict, trial: dict) -> bool:
-    """Relationship-scoped trial access shared by list/detail/mutations.
+    """May open the trial: works on it, or it was shared with them (view only, trial_access.py)."""
+    return await _can_work_on_trial(user, trial) \
+        or await trial_access.shared_by(db, user, trial.get('id')) is not None
 
-    Sponsor/CRO: owned by or explicitly granted to their organization.
-    PI: creator, same trial organization, or assigned to an enrolled subject.
+
+async def _can_work_on_trial(user: dict, trial: dict) -> bool:
+    """Relationship-scoped full access; every change to a trial or its patients requires it.
+
+    Sponsor/CRO: owned by their organization.
+    PI/CRC who administers the organization: its trials (sponsor, or added by a member).
+    PI: creator, assigned to an enrolled subject, or an accepted invitation.
     CRC: creator or assigned to an enrolled subject.
     Patient: enrolled in the trial through their own account.
     """
     role = user.get('role')
     if role in ('sponsor', 'cro'):
         return await _trial_in_caller_org(user, trial.get('id'))
+    if role in ('pi', 'crc') and user.get('org_admin') and await _in_admins_org(user, trial):
+        return True
     if role == 'pi':
         if await _pi_owns_trial(user, trial):
             return True
@@ -6048,14 +6198,6 @@ async def _can_access_trial(user: dict, trial: dict) -> bool:
             return False
         if trial.get('created_by') == user.get('id'):
             return True
-        organization = await db.organizations.find_one(
-            {'name': org}, {'_id': 0, 'id': 1})
-        if organization:
-            grant = await db.org_trial_access.find_one(
-                {'org_id': organization['id'], 'trial_id': trial.get('id'),
-                 'granted': True}, {'_id': 0, 'trial_id': 1})
-            if grant:
-                return True
         member_ids = await db.users.distinct('id', {'organization': org})
         if trial.get('created_by') in member_ids:
             return True
@@ -6069,6 +6211,14 @@ async def _can_access_trial(user: dict, trial: dict) -> bool:
         }, {'_id': 0, 'id': 1})
         return linked is not None
     return False
+
+
+async def _in_admins_org(user: dict, trial: dict) -> bool:
+    org = (user.get('organization') or '').strip()
+    if not org:
+        return False
+    return (trial.get('sponsor_name') or '').strip() == org or await db.users.find_one(
+        {'id': trial.get('created_by'), 'organization': org}, {'_id': 0, 'id': 1}) is not None
 
 
 async def _has_accepted_trial_invitation(user: dict, trial_id: Optional[str]) -> bool:
@@ -6126,8 +6276,9 @@ async def _pi_owns_trial(user: dict, trial: dict) -> bool:
     """Whether a PI may review a trial's visit schedule. FAIL-CLOSED: the PI must
     belong to the trial via one of three legitimate ties —
       1. they created it (`created_by`), or
-      2. their org matches the trial's org (`sponsor_name`) — this is the
-         pre-enrollment approval path (valid even for an unclaimed trial), or
+      2. they administer the trial's org (`sponsor_name`) — this is the
+         pre-enrollment approval path (valid even for an unclaimed trial). Other
+         PIs of that org open the trial only once it is shared with them, or
       3. they are a listed PI on it (own a patient enrolled in it).
     A PI whose org differs from the trial's org, who is not the creator, and who
     has no enrolled patient gets no access — even on an 'unclaimed' trial (no
@@ -6135,7 +6286,7 @@ async def _pi_owns_trial(user: dict, trial: dict) -> bool:
     if trial.get('created_by') == user['id']:
         return True
     org = (user.get('organization') or '').strip()
-    if org and (trial.get('sponsor_name') or '').strip() == org:
+    if user.get('org_admin') and org and (trial.get('sponsor_name') or '').strip() == org:
         return True
     mine = await db.patients.find_one(
         {'trial_id': trial['id'], 'pi_id': user['id']}, {'_id': 0, 'id': 1})
@@ -6902,7 +7053,7 @@ async def link_trial_to_uctsm(
     trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to this trial')
     organization = await find_organization_by_name(user.get('organization'))
     if not organization or not organization.get('id'):
@@ -7001,7 +7152,7 @@ async def build_canonical_schedule(trial_id: str, user=Depends(current_user)):
     trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to this trial')
     organization = await find_organization_by_name(user.get('organization'))
     if not organization or not organization.get('id'):
@@ -7180,7 +7331,7 @@ async def add_patient(body: PatientIn, user=Depends(current_user)):
     trial = await db.trials.find_one({'id': body.trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to enroll patients in this trial')
     authoritative = os.getenv('UCTSM_AUTHORITATIVE', '').strip().lower() in {'1', 'true', 'yes'}
     if authoritative and not trial.get('uctsm_trial_id'):
@@ -7268,9 +7419,9 @@ async def add_patient(body: PatientIn, user=Depends(current_user)):
         created = await materialize_visit_instances(doc)
         schedule_source = 'legacy templates'
     await write_audit(user, 'patient.enroll',
-                      f"Enrolled {doc['full_name']} in trial {doc['trial_id']} "
+                      f"Enrolled a patient in trial {doc['trial_id']} "
                       f"({created} visit instance(s) materialized from {schedule_source})",
-                      target_id=pid, trial_id=doc['trial_id'])
+                      target_id=pid, patient_id=pid, trial_id=doc['trial_id'])
     return serialize(doc)
 
 
@@ -7286,7 +7437,7 @@ async def check_patient_invitation_availability(
     trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to enroll patients in this trial')
 
     result = {'subject_id': None, 'email': None}
@@ -7333,7 +7484,7 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
     trial = await db.trials.find_one({'id': body.trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to enroll patients in this trial')
     authoritative = os.getenv('UCTSM_AUTHORITATIVE', '').strip().lower() in {'1', 'true', 'yes'}
     if authoritative and not trial.get('uctsm_trial_id'):
@@ -7456,7 +7607,7 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
             await db.invitations.delete_one({'id': invitation['id']})
             raise HTTPException(502, 'The patient invitation email could not be delivered.')
     await write_audit(user, 'patient.invite',
-                      f"Invited {body.full_name} to register for trial {body.trial_id}",
+                      f"Invited a patient to register for trial {body.trial_id}",
                       target_id=invitation['id'], trial_id=body.trial_id)
     return {
         **serialize(invitation),
@@ -7569,6 +7720,9 @@ async def patient_audit_trail(
     operational = await db.audit_logs.find(
         {'$or': [{'target_id': patient_id}, {'patient_id': patient_id}]}, {'_id': 0},
     ).to_list(1000)
+    if user['role'] in ('sponsor', 'cro'):
+        subject = await db.patients.find_one({'id': patient_id}, {'_id': 0})
+        operational = [_deidentify_audit_row(item, subject) for item in operational]
     operational_entries = [
         {
             'source': 'operational', 'action': item.get('action'),
@@ -7600,7 +7754,7 @@ async def reconcile_patient_uctsm(patient_id: str, user=Depends(current_user)):
     trial = await db.trials.find_one({'id': patient.get('trial_id')}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to this patient')
     await refuse_if_migrated(patient_id, route='/api/patients/{patient_id}/uctsm-reconcile')
     legacy_count = await db.visit_instances.count_documents({
@@ -8043,9 +8197,10 @@ async def _chat_trial_ids(user: dict) -> set:
         organization = await db.organizations.find_one(
             {'name': org}, {'_id': 0, 'id': 1})
         if organization:
-            ids.update(await db.org_trial_access.distinct('trial_id', {
-                'org_id': organization['id'], 'granted': True,
-            }))
+            if role not in ('pi', 'crc') or user.get('org_admin'):
+                ids.update(await db.org_trial_access.distinct('trial_id', {
+                    'org_id': organization['id'], 'granted': True,
+                }))
     return {tid for tid in ids if tid}
 
 
@@ -8459,6 +8614,7 @@ async def report_conversation(cid: str, body: ConversationReportIn, user=Depends
         'status': 'Open', 'created_at': n, 'conversation_id': cid,
     }
     await db.support_tickets.insert_one(doc)
+    _spawn(notify_admins_of_ticket(doc))
     await write_audit(user, 'conversation.report', f"Reported {conv.get('title') or cid}", target_id=cid)
     return {'ok': True, 'ticket_id': ticket_id}
 
@@ -8550,11 +8706,23 @@ async def _mark_chat_read(conv, uid, boundary=None):
 
 # ── Users (directory) ───────────────────────────────────────────────────────
 @api.get('/users')
-async def list_users(user=Depends(current_user)):
+async def list_users(user=Depends(require_roles('admin'))):
+    """Every account, patients included: platform admins only (2026-12-22; no app screen uses it)."""
     users = await db.users.find({}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0, 'reset_otp': 0}).to_list(500)
     return [u for u in users if u['id'] != user['id']]
 
 TEAM_ROLES = ['pi', 'crc', 'sponsor', 'cro', 'smo', 'site']
+
+# What the members screens show. The account document also holds birth dates, sign-in and password-recovery fields.
+TEAM_MEMBER_FIELDS = ('id', 'full_name', 'email', 'phone', 'phone_verified', 'email_verified', 'role',
+                      'organization', 'avatar_initials',
+                      'avatar_file_id', 'is_online', 'status', 'org_admin')
+
+def _team_member_view(member: dict) -> dict:
+    return {
+        **{field: member[field] for field in TEAM_MEMBER_FIELDS if field in member},
+        'designation': member.get('designation') or (member.get('profile') or {}).get('designation') or '',
+    }
 
 def _can_manage_team_member(user: dict, member: dict) -> bool:
     return bool(
@@ -8660,12 +8828,7 @@ async def list_team(user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro', 's
             trial_labels[trial['id']] = trial.get('protocol_id') or trial.get('title') or 'Trial'
     return [
         {
-            **member,
-            'designation': (
-                member.get('designation')
-                or (member.get('profile') or {}).get('designation')
-                or ''
-            ),
+            **_team_member_view(member),
             'capabilities': {
                 'can_edit': _can_manage_team_member(user, member),
                 'can_remove': _can_manage_team_member(user, member),
@@ -8705,6 +8868,15 @@ async def _ensure_pi_remains(member: dict, next_role: Optional[str] = None):
     if remaining < 1:
         raise HTTPException(409, 'At least one active PI must remain in the organization')
 
+def _same_phone(a: Optional[str], b: Optional[str]) -> bool:
+    """Same number however it was typed (+91 90000 00001 = 9000000001)."""
+    def key(value):
+        try:
+            return normalize_phone(value) or ''
+        except HTTPException:   # an old or odd number: compare its digits
+            return re.sub(r'\D', '', str(value))
+    return key(a) == key(b)
+
 @api.patch('/team/{member_id}')
 async def patch_team_member(
     member_id: str,
@@ -8724,6 +8896,22 @@ async def patch_team_member(
     for field in ('full_name', 'phone', 'role'):
         if field in values:
             updates[field] = values[field].strip()
+    if 'phone' in updates:
+        if _same_phone(updates['phone'], member.get('phone')):
+            del updates['phone']   # unchanged: keep it as stored
+        else:
+            # Sign-in by phone looks up the +<code><number> form, so only that form is ever stored.
+            # App versions before 2026-12-22 cut a saved +91 number to its first ten digits when it was edited.
+            saved = str(member.get('phone') or '')
+            if saved.startswith('+') and updates['phone'] == re.sub(r'\D', '', saved)[:10]:
+                raise HTTPException(400, 'That number is cut off. Clear it and type the full number again.')
+            phone = normalize_phone(updates['phone'])
+            if not phone:
+                raise HTTPException(400, 'Enter a phone number.')
+            if await _contact_value_taken('phone', phone, member_id):
+                raise HTTPException(409, 'That phone is already in use by another account.')
+            updates['phone'] = phone
+            updates['phone_verified'] = False   # nobody has entered an OTP for the new number yet
     if 'designation' in values:
         updates['profile.designation'] = values['designation'].strip()
     updates.update({
@@ -8747,13 +8935,14 @@ async def patch_team_member(
         f"Updated organization member {member.get('full_name') or member_id}",
         target_id=member_id,
         changes=values,
+        before={key: member.get(key, (member.get('profile') or {}).get(key)) for key in values},
     )
     fresh = await db.users.find_one(
         {'id': member_id},
         {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0},
     )
     return serialize({
-        **fresh,
+        **_team_member_view(fresh),
         'designation': (fresh.get('profile') or {}).get('designation') or '',
         'capabilities': {'can_edit': True, 'can_remove': True},
     })
@@ -9245,7 +9434,7 @@ async def patch_visit(visit_id: str, body: VisitPatch,
     trial = await db.trials.find_one({'id': visit.get('trial_id')}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to this trial')
     upd = {k: v for k, v in body.dict().items() if v is not None}
     if not upd: raise HTTPException(400, 'Nothing to update')
@@ -9253,7 +9442,8 @@ async def patch_visit(visit_id: str, body: VisitPatch,
     await db.visits.update_one({'id': visit_id}, {'$set': upd})
     v = await db.visits.find_one({'id': visit_id}, {'_id': 0})
     await write_audit(user, 'visit.patch', f'Updated visit {visit_id}: {", ".join(sorted(set(upd) - {"updated_by", "updated_at"}))}',
-                      target_id=visit_id, trial_id=trial['id'], changes=upd)
+                      target_id=visit_id, trial_id=trial['id'], changes=upd,
+                      before={k: visit.get(k) for k in upd})
     return v
 
 # ── Visit-instance mutations (per-patient — never touches the template) ─────
@@ -9339,7 +9529,8 @@ async def patch_visit_instance(instance_id: str, body: VisitInstancePatch,
                       f"Updated visit instance {instance_id} ({inst.get('name', '')}): {', '.join(changed)}",
                       target_id=instance_id, patient_id=inst.get('patient_id'),
                       trial_id=inst.get('trial_id'),
-                      changes={k: iso(v) for k, v in upd.items()})
+                      changes={k: iso(v) for k, v in upd.items()},
+                      before={k: iso(inst.get(k)) for k in upd})
     return await _ensure_visit_instance_workflow(fresh)
 
 
@@ -9495,7 +9686,7 @@ async def _review_schedule(trial_id: str, user: dict, new_status: str, reason: s
     notified = await _notify_trial_sponsors(trial, title, body_text)
     await write_audit(user, f'schedule.{"approve" if new_status == "approved" else "flag"}',
                       f'Visit schedule for {label} {new_status}' + (f' — {reason}' if reason else ''),
-                      target_id=trial_id, notified=notified)
+                      target_id=trial_id, trial_id=trial_id, reason=reason, notified=notified)
     return {'ok': True, 'trial_id': trial_id, 'schedule_status': new_status, 'notified': notified}
 
 @api.post('/schedules/{trial_id}/approve')
@@ -9984,6 +10175,7 @@ async def _clinical_dashboard_payload(user: dict) -> dict:
         'trials': trials,
         'patients': patients,
         'tasks': tasks,
+        'access_tasks': await trial_access.attention(db, user),
         'today_visits': today_visits,
         'upcoming_visits': upcoming,
         'team': team_rows,
@@ -10126,7 +10318,7 @@ async def create_medication(body: MedicationIn, user=Depends(require_roles('pi',
     }
     await db.medications.insert_one(doc)
     await write_audit(user, 'medication.create',
-                      f"Prescribed {doc['name']} {doc['dosage']} to {p.get('full_name', p['id'])}",
+                      f"Prescribed {doc['name']} {doc['dosage']}",
                       target_id=mid, patient_id=p['id'], trial_id=doc['trial_id'])
     return serialize(doc)
 
@@ -10164,8 +10356,8 @@ async def log_dose(medication_id: str, body: DoseLogIn,
     log = await db.dose_logs.find_one(key, {'_id': 0})
     await write_audit(user, 'dose.log',
                       f"Logged {med['name']} {body.date} {body.time} as {body.status}",
-                      target_id=log['id'], medication_id=medication_id,
-                      patient_id=med['patient_id'])
+                      target_id=log['id'], medication_id=medication_id, patient_id=med['patient_id'],
+                      **({'trial_id': med['trial_id']} if med.get('trial_id') else {}))
     return log
 
 @api.get('/medications/{medication_id}/doses')
@@ -10812,7 +11004,7 @@ async def create_share(body: ShareIn, user=Depends(current_user)):
     trial = await db.trials.find_one({'id': body.trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to this trial')
     selected_document = None
     if body.document_id:
@@ -11103,6 +11295,11 @@ def _deidentify_audit_row(row: dict, patient: Optional[dict]) -> dict:
     row resolved, direct PII columns and a patient-actor name are still stripped.
     """
     row = dict(row)
+    for k in ('changes', 'before', 'diff', 'private_title', 'ip', 'device'):
+        row.pop(k, None)
+    if not patient and re.match(r'(patient|invitation|medication|visit_instance)\.', row.get('action') or ''):
+        # Nobody to scrub by (an invitation has no patient record yet), and older rows name the patient in the text.
+        row['detail'] = audit_trail.title_of(row['action'])
     for k in ('full_name', 'email', 'phone', 'dob', 'patient_name'):
         row.pop(k, None)
     label = 'Subject'
@@ -11224,8 +11421,12 @@ async def list_audit(category: Optional[str] = None,
                                   tzinfo=timezone.utc) + timedelta(days=1)
         q['created_at'] = rng
 
-    rows = await db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1).to_list(500)
-    scoped = await _scope_audit_logs(user, rows)
+    # Read on until 200 rows this caller may see are found: before 2026-12-22 only the newest 500 rows of everyone
+    # were looked at, so a busy day elsewhere emptied the list.
+    scoped: list = []
+    cursor = db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1).limit(20000)
+    while len(scoped) < 200 and (rows := await cursor.to_list(1000)):
+        scoped += await _scope_audit_logs(user, rows)
     return scoped[:200]
 
 # ── App content (config / FAQ / legal) — DB-backed, lazily seeded ─────────────
@@ -11246,6 +11447,22 @@ DEFAULT_FAQ = [
     {'order': 4, 'q': 'Can I change my phone number?', 'a': 'Yes — Profile & Settings → Edit Profile. Changing it requires OTP verification.'},
     {'order': 5, 'q': 'How are medication reminders set?', 'a': 'Reminders are set by your research team based on your protocol. Manage channels in Notification Preferences.'},
 ]
+# Help & Support questions for people who work on trials (the list above is written for patients).
+STAFF_FAQ = {
+    'staff': [
+        {'q': 'How do I add a patient?', 'a': 'Open the trial from My Trials and tap Add Patient.'},
+        {'q': 'How do I update a visit?', 'a': 'Open the patient, tap the visit, choose what happened and save.'},
+        {'q': 'How do I share a trial with my team?', 'a': 'PIs and organization admins: on your profile page tap Trial Access, then Share next to the trial, and pick the people.'},
+        {'q': 'How do I download a report?', 'a': 'On your profile page tap Reports, choose a report, pick the trials and dates, then tap Generate.'},
+        {'q': 'How do I change my phone number or email?', 'a': 'On your profile page tap Edit Profile. We send a code to the new number or email to check it is yours.'},
+    ],
+    'sponsor': [
+        {'q': 'How do I add a trial?', 'a': 'On the dashboard tap Add Trial and follow the steps.'},
+        {'q': 'How do I download a report?', 'a': 'On your profile page tap Reports, choose a report, pick the trials and dates, then tap Generate.'},
+        {'q': 'How do I change my organization details?', 'a': 'On your profile page tap Organization Details and send a request. Our team checks it before anything changes.'},
+        {'q': 'How do I change my phone number or email?', 'a': 'On your profile page tap Edit Profile. We send a code to the new number or email to check it is yours.'},
+    ],
+}
 DEFAULT_LEGAL = {
     'terms': {
         'key': 'terms', 'version': '2.1', 'effective_date': '01 Jan 2025',
@@ -11267,6 +11484,14 @@ DEFAULT_LEGAL = {
         ],
     },
 }
+
+# The staff wording of the built-in terms, the same text sign-up shows. Used until an admin publishes a version.
+STAFF_TERMS_BLOCKS = [
+    {'heading': '1. Use of Application', 'body': 'This platform helps research teams manage clinical-trial visit schedules, patient records, and communication.'},
+    {'heading': '2. Data Privacy & Compliance', 'body': 'All personal and clinical data is handled per applicable data-protection laws and used solely for clinical-trial management.'},
+    {'heading': '3. Data Security', 'body': 'We use encryption at rest and in transit. You are responsible for keeping your credentials confidential.'},
+    {'heading': '4. Audit & Compliance', 'body': 'All actions are logged for audit and may be shared with authorized regulators upon request.'},
+]
 
 @api.get('/app/config')
 async def app_config():
@@ -11296,8 +11521,8 @@ async def support_contact():
 
 # ── Role-scoped report exports (approved profile → Reports section) ─────────
 # Non-admin report generation. Every dataset is scoped through the caller's
-# real trial relationships (_can_access_trial) and Sponsor/CRO exports stay
-# de-identified (pseudo subject labels, never patient names/contacts).
+# real trial relationships (_can_work_on_trial). A patient's name is written only
+# for a PI/CRC who may open that patient; everyone else gets the study number.
 ROLE_REPORT_ROLES = ('sponsor', 'cro', 'smo', 'site', 'pi', 'crc')
 
 class RoleReportIn(BaseModel):
@@ -11308,8 +11533,8 @@ class RoleReportIn(BaseModel):
     date_to: Optional[date] = None
 
 async def _role_report_scope(user, trial_ids: Optional[List[str]] = None) -> list:
-    trials = await db.trials.find({}, {'_id': 0}).to_list(500)
-    scoped = [t for t in trials if await _can_access_trial(user, t)]
+    trials = await db.trials.find({}, {'_id': 0}).to_list(None)
+    scoped = [t for t in trials if await _can_work_on_trial(user, t)]
     if not trial_ids:
         return scoped
     allowed_ids = {trial['id'] for trial in scoped}
@@ -11333,6 +11558,22 @@ def _report_date_in_range(value: Any, date_from: Optional[date], date_to: Option
         return False
     return (date_from is None or value >= date_from) and (date_to is None or value <= date_to)
 
+def _report_status(value: Any) -> str:
+    return str(value or '').strip().replace('_', ' ').capitalize() or 'Not set'
+
+async def _report_details(user, body: RoleReportIn) -> List[str]:
+    """What the file covers and who made it, printed at its top."""
+    trials = 'All trials' if not body.trial_ids else ', '.join(
+        t.get('protocol_id') or t.get('title') or 'Untitled trial' for t in await _role_report_scope(user, body.trial_ids))
+    day = lambda d: f'{d.day} {d:%b %Y}'
+    dates = (f'{day(body.date_from)} to {day(body.date_to)}' if body.date_from and body.date_to
+             else f'From {day(body.date_from)}' if body.date_from
+             else f'Up to {day(body.date_to)}' if body.date_to else 'Any date')
+    made = notify_service.local_now(user, now())
+    return [f'Trials: {trials}',
+            f"{'Visit dates' if body.type == 'visit-compliance' else 'Enrolment dates'}: {dates}",
+            f"Made by {user.get('full_name') or user['role'].upper()} on {day(made)}, {made:%H:%M %Z}"]
+
 async def _role_report_rows(user, rtype: str, trial_ids: Optional[List[str]] = None,
                             date_from: Optional[date] = None, date_to: Optional[date] = None):
     trials = await _role_report_scope(user, trial_ids)
@@ -11343,28 +11584,24 @@ async def _role_report_rows(user, rtype: str, trial_ids: Optional[List[str]] = N
     if date_from or date_to:
         patients = [patient for patient in patients if _report_date_in_range(
             patient.get('enrolled_date'), date_from, date_to)]
-    deidentified = user['role'] in ('sponsor', 'cro')
-
     if rtype == 'enrolment-summary':
-        headers = ['protocol', 'title', 'trial_status', 'enrolled',
-                   'target_enrollment', 'patient_statuses']
+        headers = ['Trial', 'Title', 'Trial status', 'Enrolled', 'Target', 'Patients by status']
         rows = []
         for t in trials:
             enrolled = [p for p in patients if p.get('trial_id') == t['id']]
             buckets: Dict[str, int] = {}
             for p in enrolled:
-                key = (p.get('status') or '(not set)').strip() or '(not set)'
+                key = _report_status(p.get('status'))
                 buckets[key] = buckets.get(key, 0) + 1
             breakdown = ', '.join(f'{k}: {v}' for k, v in sorted(buckets.items())) or '—'
             rows.append([t.get('protocol_id') or t['id'], t.get('title') or '',
-                         t.get('status') or '', len(enrolled),
+                         _report_status(t.get('status')), len(enrolled),
                          t.get('target_enrollment') if t.get('target_enrollment') is not None else '',
                          breakdown])
         return headers, rows
 
     if rtype == 'visit-compliance':
-        headers = ['protocol', 'title', 'visits_total', 'completed',
-                   'scheduled_upcoming', 'overdue', 'missed']
+        headers = ['Trial', 'Title', 'All visits', 'Completed', 'Upcoming', 'Overdue', 'Missed']
         today = now().date().isoformat()
         instances = await db.visit_instances.find(
             {'trial_id': {'$in': trial_ids}},
@@ -11425,28 +11662,35 @@ async def _role_report_rows(user, rtype: str, trial_ids: Optional[List[str]] = N
         return headers, rows
 
     # patient-status
-    headers = ['subject', 'trial', 'status', 'enrolled_date']
+    headers = ['Patient', 'Trial', 'Status', 'Enrolled on']
     rows = []
     for p in patients:
         trial = by_trial.get(p.get('trial_id')) or {}
-        label = (f"SUBJ-{(p.get('id') or '')[-3:]} ({p.get('avatar_initials', '')})"
-                 if deidentified else (p.get('full_name') or p.get('subject_id') or p.get('id')))
+        number = f"SUBJ-{(p.get('id') or '')[-3:]} ({p.get('avatar_initials', '')})"
+        if user['role'] in ('sponsor', 'cro'):
+            label = number
+        elif user['role'] in ('pi', 'crc') and await _can_access_patient(user, p):
+            label = p.get('full_name') or p.get('subject_id') or number
+        else:
+            label = p.get('subject_id') or number
         rows.append([label, trial.get('protocol_id') or trial.get('title') or '',
-                     p.get('status') or '(not set)', p.get('enrolled_date') or ''])
+                     _report_status(p.get('status')), str(p.get('enrolled_date') or '')[:10]])
     rows.sort(key=lambda r: (str(r[1]), str(r[0])))
     return headers, rows
 
 @api.post('/reports/generate')
 async def role_generate_report(body: RoleReportIn,
                                user=Depends(require_roles(*ROLE_REPORT_ROLES))):
-    import admin_routes as _admin  # deferred: admin_routes imports server at startup
     if body.date_from and body.date_to and body.date_from > body.date_to:
         raise HTTPException(422, 'Start date must be on or before end date')
     headers, rows = await _role_report_rows(
         user, body.type, body.trial_ids, body.date_from, body.date_to)
     n = now()
-    title = f"{body.type.replace('-', ' ').title()} report"
-    data, content_type, extension = _admin._report_bytes(title, headers, rows, body.format)
+    widths = {'enrolment-summary': [2, 5, 1.5, 1.2, 1.2, 3],
+              'visit-compliance': [2, 5, 1.2, 1.3, 1.3, 1.2, 1.2], 'patient-status': [4, 3, 2, 2]}[body.type]
+    data, content_type, extension = await asyncio.to_thread(
+        role_report_files.build, body.format, body.type.replace('-', ' ').title(),
+        await _report_details(user, body), headers, rows, widths)
     key = f'role-reports/{uuid.uuid4()}.{extension}'
     await file_storage.get_storage().save(key, data, content_type)
     doc = {
@@ -11455,7 +11699,7 @@ async def role_generate_report(body: RoleReportIn,
         'format': extension, 'content_type': content_type,
         'key': key, 'size': len(data), 'rows': len(rows),
         'created_by': user['id'], 'created_by_name': user.get('full_name', ''),
-        'role': user['role'], 'deidentified': user['role'] in ('sponsor', 'cro'),
+        'role': user['role'], 'deidentified': user['role'] not in ('pi', 'crc'), 'names_checked': True,
         'trial_ids': body.trial_ids,
         'date_from': body.date_from.isoformat() if body.date_from else None,
         'date_to': body.date_to.isoformat() if body.date_to else None,
@@ -11476,10 +11720,13 @@ async def role_report_options(user=Depends(require_roles(*ROLE_REPORT_ROLES))):
         for trial in sorted(trials, key=lambda row: (row.get('protocol_id') or row.get('title') or '').lower())
     ]
 
+# Patient lists made before 2026-12-22 for anyone but a sponsor/CRO may name patients the reader cannot open.
+_REPORT_NAMES_SAFE = {'$or': [{'type': {'$ne': 'patient-status'}}, {'deidentified': True}, {'names_checked': True}]}
+
 @api.get('/reports/recent')
 async def role_recent_reports(user=Depends(require_roles(*ROLE_REPORT_ROLES))):
     rows = await db.role_reports.find(
-        {'created_by': user['id']}, {'_id': 0}).sort('created_at', -1).to_list(20)
+        {'created_by': user['id'], **_REPORT_NAMES_SAFE}, {'_id': 0}).sort('created_at', -1).to_list(20)
     for r in rows:
         r['download_url'] = f"/api/reports/{r['id']}/download"
     return rows
@@ -11492,6 +11739,8 @@ async def role_download_report(report_id: str,
         raise HTTPException(404, 'Report not found')
     if rep.get('created_by') != user['id']:
         raise HTTPException(403, 'You can only download your own reports')
+    if rep.get('type') == 'patient-status' and not (rep.get('deidentified') or rep.get('names_checked')):
+        raise HTTPException(410, 'This report is from an older version. Please make it again.')
     from fastapi.responses import Response as FastResp
     try:
         data, _ct = await file_storage.get_storage().open(rep['key'])
@@ -11505,7 +11754,9 @@ async def role_download_report(report_id: str,
 
 
 @api.get('/faq')
-async def get_faq():
+async def get_faq(audience: Optional[Literal['staff', 'sponsor']] = None):
+    if audience:
+        return STAFF_FAQ[audience]
     items = await db.faq.find({}, {'_id': 0}).sort('order', 1).to_list(100)
     if not items:
         await db.faq.insert_many([dict(x) for x in DEFAULT_FAQ])
@@ -11513,7 +11764,7 @@ async def get_faq():
     return [{'q': i['q'], 'a': i['a']} for i in items]
 
 @api.get('/legal/{doc_type}')
-async def get_legal(doc_type: str):
+async def get_legal(doc_type: str, audience: Optional[Literal['staff']] = None):
     if doc_type not in ('terms', 'privacy'):
         raise HTTPException(404, 'Unknown document')
     doc = await db.app_content.find_one({'key': doc_type}, {'_id': 0})
@@ -11521,12 +11772,16 @@ async def get_legal(doc_type: str):
         default = DEFAULT_LEGAL[doc_type]
         await db.app_content.update_one({'key': doc_type}, {'$setOnInsert': default}, upsert=True)
         doc = default
-    return {'version': doc['version'], 'effective_date': doc['effective_date'], 'blocks': doc['blocks']}
+    blocks = doc['blocks']
+    if audience == 'staff' and doc_type == 'terms' and blocks == DEFAULT_LEGAL['terms']['blocks']:
+        blocks = STAFF_TERMS_BLOCKS
+    return {'version': doc['version'], 'effective_date': doc['effective_date'], 'blocks': blocks}
 
 @api.post('/legal/accept')
 async def accept_legal(user=Depends(current_user)):
     n = now()
     await db.users.update_one({'id': user['id']}, {'$set': {'terms_accepted_at': n}})
+    await write_audit(user, 'account.terms_accept', 'Accepted the terms', target_id=user['id'])
     return {'accepted_at': iso(n)}
 
 # ── File uploads (storage abstraction — Task 5.1) ────────────────────────────
@@ -11552,31 +11807,12 @@ _ALLOWED_UPLOADS = {
 _FILE_SCOPE_TYPES = ('user', 'trial', 'ticket', 'conversation')
 
 
-async def _caller_in_trial(user: dict, trial_id: Optional[str]) -> bool:
-    """Whether the caller legitimately belongs to a trial (for trial-scoped file
-    access). sponsor/cro: their org owns it. pi: _pi_owns_trial. crc: they are a
-    listed CRC on an enrolled patient, created it, or share the trial's org.
-    Fail-closed for everyone else."""
-    if not trial_id:
+async def _caller_in_trial(user: dict, trial_id: Optional[str], *, work: bool = False) -> bool:
+    """Whether the caller may read a trial's files, or (``work``) add to them. Same rules as the trial itself."""
+    trial = await db.trials.find_one({'id': trial_id}, {'_id': 0}) if trial_id else None
+    if not trial or user['role'] == 'patient':
         return False
-    role = user['role']
-    if role in ('sponsor', 'cro'):
-        return await _trial_in_caller_org(user, trial_id)
-    trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
-    if not trial:
-        return False
-    if role == 'pi':
-        return await _pi_owns_trial(user, trial)
-    if role == 'crc':
-        if trial.get('created_by') == user['id']:
-            return True
-        org = (user.get('organization') or '').strip()
-        if org and (trial.get('sponsor_name') or '').strip() == org:
-            return True
-        mine = await db.patients.find_one(
-            {'trial_id': trial_id, 'crc_id': user['id']}, {'_id': 0, 'id': 1})
-        return mine is not None
-    return False
+    return await (_can_work_on_trial if work else _can_access_trial)(user, trial)
 
 
 async def _file_access_allowed(user: dict, doc: dict) -> bool:
@@ -11637,7 +11873,7 @@ async def upload_file(file: UploadFile = File(...),
         trial = await db.trials.find_one({'id': sid}, {'_id': 0, 'id': 1})
         if not trial:
             raise HTTPException(404, 'Trial not found')
-        if user['role'] != 'admin' and not await _caller_in_trial(user, sid):
+        if user['role'] != 'admin' and not await _caller_in_trial(user, sid, work=True):
             raise HTTPException(403, 'You do not have access to upload files to this trial')
     elif stype == 'conversation':
         await _require_conversation_member(sid, user['id'])
@@ -11803,7 +12039,7 @@ class _OperationalAccess:
 
     async def can_access_trial(self, user: dict, external_trial_id: str) -> bool:
         trial = await db.trials.find_one({'id': external_trial_id}, {'_id': 0})
-        return bool(trial and await _can_access_trial(user, trial))
+        return bool(trial and await _can_work_on_trial(user, trial))
 
     async def can_access_patient(self, user: dict, external_patient_id: str) -> bool:
         patient = await db.patients.find_one({'id': external_patient_id}, {'_id': 0})
@@ -12071,19 +12307,22 @@ import admin_routes                              # noqa: E402
 import org_routes                                # noqa: E402
 import remote_audit_routes                       # noqa: E402
 import brief_routes                              # noqa: E402  protocol brief + checked template (default engine)
+import trial_access                              # noqa: E402  view-only shares of a trial
 import notify_service                            # noqa: E402  in-app rows + phone pushes (2026-12-21)
+import role_report_files
 import brief_notices                             # noqa: E402  what to tell patients/PI/CRC about brief patients
 app.include_router(admin_routes.router)
 app.include_router(org_routes.router)
 app.include_router(org_routes.trial_access_router)
+app.include_router(org_routes.trial_share_router)
 app.include_router(remote_audit_routes.router)
 
 
-async def _trial_for(user: dict, trial_id: str) -> dict:
+async def _trial_for(user: dict, trial_id: str, work: bool = True) -> dict:
     trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
-    if not await _can_access_trial(user, trial):
+    if not await (_can_work_on_trial if work else _can_access_trial)(user, trial):
         raise HTTPException(403, 'You do not have access to this trial')
     return trial
 
@@ -12151,6 +12390,10 @@ async def _brief_notify(event: str, **kw) -> None:
 app.include_router(brief_routes.create_router(require_roles, current_user, db=db, trial_for=_trial_for,
                                               require_patient=_require_patient, audit=write_audit,
                                               notify=_brief_notify))
+app.include_router(audit_trail.create_router(
+    current_user, db=db, find_org=find_organization_by_name, owned_trials=trial_access.owned_trials,
+    can_access_patient=_can_access_patient, require_patient=_require_patient, audit=write_audit))
+app.add_middleware(audit_trail.ClientInfoMiddleware)
 app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 from app.observability.install import install as install_observability  # noqa: E402
 
@@ -12186,6 +12429,8 @@ async def _ensure_indexes():
     try:
         # Auto-expire abandoned/unverified registrations + throttle windows via TTL.
         await db.pending_registrations.create_index('expires_at', expireAfterSeconds=0)
+        await db.trial_shares.create_index([('trial_id', 1), ('user_id', 1), ('organization', 1)], unique=True)
+        await db.trial_shares.create_index('user_id')
         await db.pending_contact_changes.create_index('expires_at', expireAfterSeconds=0)
         await db.prelogin_support_requests.create_index('expires_at', expireAfterSeconds=0)
         await db.prelogin_support_requests.create_index('id', unique=True)
@@ -12294,6 +12539,7 @@ async def startup():
     # Fire-and-forget: don't await, so the API serves immediately even if Atlas is down.
     manager.start(os.environ.get('CHAT_REDIS_URL'), f'mtb:{DB_NAME}:chat:v1')
     asyncio.create_task(_ensure_chat_indexes())
+    asyncio.create_task(audit_trail.ensure_indexes(db))
     asyncio.create_task(_ensure_indexes())
     # Backfill visit_instances for pre-existing patients (idempotent; logs on failure).
     asyncio.create_task(_migrate_visit_instances())

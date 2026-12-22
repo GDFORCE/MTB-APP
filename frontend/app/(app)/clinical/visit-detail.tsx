@@ -2,9 +2,10 @@ import React, { useCallback, useEffect, useState } from "react";
 import { View, ScrollView, StyleSheet, Pressable, Modal, Text, TextInput, ActivityIndicator, Linking } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
-import { Phone, MessageCircle, Calendar as CalIcon, CalendarPlus, Check, CheckCircle2, ChevronDown, Clock3, FileText, Plus, Send, Trash2, X } from "lucide-react-native";
+import { Phone, MessageCircle, Calendar as CalIcon, CalendarPlus, Check, CheckCircle2, ChevronDown, Clock3, FileText, History, Plus, Send, Trash2, X } from "lucide-react-native";
 import { colors, spacing, radii, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Card, Button } from "@/src/components/ui";
+import { useAuth } from "@/src/auth/AuthContext";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
 import { animateNextLayout } from "@/src/lib/motion";
@@ -120,6 +121,7 @@ function pillFor(status: string): { label: string; bg: string; fg: string } {
 // backed by per-patient visit instances, with working mutations.
 export default function ClinicalVisitDetail() {
   const router = useRouter();
+  const { user } = useAuth();
   const { id } = useLocalSearchParams<{ id: string }>();
   const [patient, setPatient] = useState<any | null>(null);
   const [trial, setTrial] = useState<any | null>(null);
@@ -156,6 +158,11 @@ export default function ClinicalVisitDetail() {
         api.get(`/patients/${id}`),
         api.get(`/patients/${id}/visits`),
       ]);
+      // A protocol-brief patient has no visit rows here: their schedule, entries and events live on the brief screen.
+      if (detail.data?.brief) {
+        router.replace({ pathname: "/(app)/clinical/brief-patient", params: { id: String(id) } });
+        return;
+      }
       setPatient(detail.data);
       setTrial(detail.data?.trial || null);
       setVisits(orderVisits(timeline.data || []));
@@ -164,7 +171,7 @@ export default function ClinicalVisitDetail() {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, router]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -395,7 +402,10 @@ export default function ClinicalVisitDetail() {
 
   return (
     <ScreenContainer>
-      <ScreenHeader eyebrow="PATIENT" title="Patient Record" />
+      <ScreenHeader eyebrow="PATIENT" title="Patient Record" right={user?.role === "pi" || user?.role === "crc" ? (
+        <Pressable testID="patient-history" accessibilityRole="button" hitSlop={6} onPress={() => router.push({ pathname: "/(app)/clinical/patient-history", params: { id: String(patient.id) } })}
+          style={{ minHeight: 36, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, borderRadius: 999, backgroundColor: "rgba(255,255,255,0.18)" }}>
+          <History size={15} color={colors.primaryFg} /><Small weight="700" color={colors.primaryFg}>History</Small></Pressable>) : undefined} />
       <ScrollView contentContainerStyle={s.recordContent}>
         <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.finalHero}>
           <View style={s.finalHeroTop}><View style={s.finalIdentity}><View style={s.finalAvatar}><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || (patient.full_name || "?").slice(0, 2).toUpperCase()}</Body></View><View><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || "Participant"}</Body><Small color={colors.overlay25}>{patient.subject_id || `SUBJ-${String(patient.id).slice(-3)}`}{patient.age ? ` · Age ${patient.age}` : ""}</Small></View></View><View style={s.finalStatus}><Small color={colors.primaryFg} weight="700">{recordStatus.label}</Small></View></View>

@@ -8,7 +8,8 @@
 // off to the real add-trial flow (the only trial-write endpoint the API has).
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, RefreshControl } from "react-native";
+import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { usePathname, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import {
@@ -22,7 +23,7 @@ import { formatVisitTiming, formatVisitWindow } from "@/src/lib/visit-timing";
 import {
   useOrgContext, useToast, ConsoleHeader, DeckTabs, AuditTrail, TeamRoster,
   DelegationGate, Loading, ErrorCard, EmptyCard, KitInput,
-  TrialAdminActions,
+  TrialAdminActions, RequestAccessSheet,
   errMsg, type OrgMember, type AuditEntry, type OrgTrial,
 } from "@/src/components/org-admin-kit";
 
@@ -107,16 +108,13 @@ export default function SiteConsole() {
   const makeAdmin = async (m: OrgMember) => { await api.post(`/org/${orgId}/members/${m.id}/make-admin`); };
   const assignSite = async (m: OrgMember, site: string) => { await api.post(`/org/${orgId}/members/${m.id}/assign-site`, { site }); };
 
-  const requestAccess = async (t: OrgTrial) => {
+  const [asking, setAsking] = useState<OrgTrial | null>(null);
+  const requestAccess = async (t: OrgTrial, reason: string) => {
+    await api.post(`/trials/${t.id}/access-requests`, { org_id: orgId, reason });
     setRequested((prev) => new Set(prev).add(t.id));
-    try {
-      await api.post(`/trials/${t.id}/access-requests`, { org_id: orgId, reason: "Site admin requesting full access" });
-      showToast("Full-access request sent to the trial owner");
-      loadAll();
-    } catch (e) {
-      setRequested((prev) => { const n = new Set(prev); n.delete(t.id); return n; });
-      showToast(errMsg(e, "Couldn't send the access request"));
-    }
+    setAsking(null);
+    showToast("Request sent");
+    loadAll();
   };
 
   // Trial creation is gated by delegation; the only write path is the real
@@ -206,7 +204,7 @@ export default function SiteConsole() {
                         mine={t.createdBy === user?.id}
                         requested={requested.has(t.id)}
                         onOpen={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: t.id } })}
-                        onRequest={() => requestAccess(t)}
+                        onRequest={() => setAsking(t)}
                         actions={orgId ? <TrialAdminActions trial={t} orgId={orgId} showToast={showToast} onChanged={loadAll} /> : null}
                       />
                     ))}
@@ -245,6 +243,7 @@ export default function SiteConsole() {
         open={gate} delegated={delegated} busy={gateBusy}
         onClose={() => setGate(false)} onRequest={requestDelegation} onProceed={proceedToCreate}
       />
+      {asking ? <RequestAccessSheet trial={asking} onClose={() => setAsking(null)} onSend={(reason) => requestAccess(asking, reason)} /> : null}
       {ToastView}
     </View>
   );
@@ -266,7 +265,7 @@ function TrialCard({ t, mine, requested, onOpen, onRequest, actions }: {
             <View style={[st.accessPill, { backgroundColor: full ? "rgba(30,122,70,0.14)" : "rgba(178,106,0,0.16)" }]}>
               {full ? <KeyRound size={11} color={C.success} /> : <Lock size={11} color={C.warning} />}
               <RNText style={[st.accessTxt, { color: full ? C.success : C.warning }]}>
-                {mine ? "Full · created by you" : full ? "Full access granted" : "Restricted"}
+                {mine ? "Full · created by you" : full ? (t.permissions?.canEdit ? "Full access" : "View only") : "Restricted"}
               </RNText>
             </View>
             {full && <View style={st.arrowBtn}><ArrowUpRight size={14} color="rgba(85,98,117,0.7)" /></View>}
@@ -341,7 +340,7 @@ function TrialCard({ t, mine, requested, onOpen, onRequest, actions }: {
             ))}
           </View>
           <Pressable onPress={requested ? undefined : onRequest} disabled={requested} style={[st.requestBtn, requested && { backgroundColor: C.surface, borderColor: C.border }]}>
-            <RNText style={[st.requestTxt, requested && { color: C.mutedFg }]}>{requested ? "Request sent" : "Request full access"}</RNText>
+            <RNText style={[st.requestTxt, requested && { color: C.mutedFg }]}>{requested ? "Request sent" : "Ask for this trial"}</RNText>
           </Pressable>
         </>
       )}

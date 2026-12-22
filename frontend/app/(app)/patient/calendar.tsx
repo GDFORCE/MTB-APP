@@ -25,7 +25,8 @@ const addDays = (d: Date, n: number) => { const x = new Date(d); x.setDate(x.get
 const addMonths = (d: Date, n: number) => { const x = new Date(d); x.setMonth(x.getMonth() + n); return x; };
 const firstOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
-const startOfWeek = (d: Date) => addDays(startOfDay(d), -d.getDay());
+// weekStartsOn: 0 = Sunday, 1 = Monday (calendar settings).
+const startOfWeek = (d: Date, weekStartsOn = 0) => addDays(startOfDay(d), -((d.getDay() - weekStartsOn + 7) % 7));
 const dateFromKey = (key: string) => { const [y, m, dd] = key.split("-").map(Number); return new Date(y, m - 1, dd); };
 // Some backend paths (legacy fallback) emit tz-NAIVE ISO like "2025-05-19T00:00:00".
 // JS parses those as LOCAL time, so UTC getters shift the day back in positive-offset
@@ -69,6 +70,14 @@ export default function PatientCalendar() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [view, setView] = useState<"day" | "week" | "month">("month");
+  // Calendar settings (Profile/Calendar -> Settings): the view it opens in and the first day of the week.
+  const [weekStartsOn, setWeekStartsOn] = useState(0);
+  useEffect(() => {
+    api.get("/preferences").then(({ data }) => {
+      if (data?.calendar_default_view === "day" || data?.calendar_default_view === "week") setView(data.calendar_default_view);
+      setWeekStartsOn(data?.week_start === "monday" ? 1 : 0);
+    }).catch(() => undefined);
+  }, []);
 
   const today = useMemo(() => startOfDay(new Date()), []);
   const [selected, setSelected] = useState<Date>(today);
@@ -119,7 +128,7 @@ export default function PatientCalendar() {
   const todayKey = ymdLocal(today);
 
   // ── Month grid ──
-  const gridStart = firstOfMonth(month).getDay();
+  const gridStart = (firstOfMonth(month).getDay() - weekStartsOn + 7) % 7;
   const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
   const cells: (number | null)[] = Array(gridStart).fill(null);
   for (let d = 1; d <= daysInMonth; d++) cells.push(d);
@@ -128,7 +137,7 @@ export default function PatientCalendar() {
   for (let i = 0; i < cells.length; i += 7) weekRows.push(cells.slice(i, i + 7));
 
   // ── Week strip ──
-  const weekStart = startOfWeek(selected);
+  const weekStart = startOfWeek(selected, weekStartsOn);
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const completedThisWeek = weekDays.filter(d => visitsOn(d).some(v => v.status === "completed")).length;
   const upcomingThisWeek = weekDays.filter(d => visitsOn(d).some(v => v.status === "upcoming" || v.status === "scheduled")).length;
@@ -217,7 +226,7 @@ export default function PatientCalendar() {
               <>
                 <View style={s.monthCard}>
                   <View style={s.weekHeaderRow}>
-                    {WEEKDAYS.map((d, i) => <Text key={i} style={s.weekHeaderCell}>{d}</Text>)}
+                    {[...WEEKDAYS.slice(weekStartsOn), ...WEEKDAYS.slice(0, weekStartsOn)].map((d, i) => <Text key={i} style={s.weekHeaderCell}>{d}</Text>)}
                   </View>
                   {weekRows.map((row, wi) => (
                     <View key={wi} style={s.gridRow}>

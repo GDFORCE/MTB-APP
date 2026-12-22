@@ -3,6 +3,8 @@ import { Platform } from 'react-native';
 import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { setProbe, withApiCache } from './cache';
+import { forgetOffline } from './offline';
 
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 if (!__DEV__ && BASE && !BASE.startsWith('https://')) {
@@ -53,13 +55,28 @@ export const tokenStore = {
   },
 };
 
+// Which phone this is, for the Audit Trail. Browsers say it themselves.
+function deviceName(): string {
+  if (isWeb) return '';
+  const c = Platform.constants as any;
+  const name = Platform.OS === 'ios' ? `${c?.systemName || 'iOS'} ${c?.osVersion || ''}, ${c?.interfaceIdiom === 'pad' ? 'iPad' : 'iPhone'}`
+    : `Android ${c?.Release || ''}, ${c?.Manufacturer || c?.Brand || ''} ${c?.Model || ''}`;
+  return name.replace(/[^\x20-\x7E]/g, '').replace(/ +/g, ' ').replace(/[ ,]+$/, '').slice(0, 80);
+}
+const DEVICE = deviceName();
+
 // Axios's default export is the documented factory object; the similarly named
 // type-level export makes the generic lint rule flag this valid usage.
 // eslint-disable-next-line import/no-named-as-default-member
 export const api = axios.create({ baseURL: API_BASE });
+// Saved answers for GET requests, shared by every screen (see ./cache.ts).
+api.defaults.adapter = withApiCache(axios.getAdapter(axios.defaults.adapter));
+// Any answer but the host's "server is down" means the internet is back.
+setProbe(async () => (await fetch(`${API_BASE}/health`, { method: 'HEAD', cache: 'no-store' })).status < 502);
 api.interceptors.request.use(async (config) => {
   const t = await tokenStore.get('access_token');
   if (t) config.headers.Authorization = `Bearer ${t}`;
+  if (DEVICE) config.headers['X-MTB-Device'] = DEVICE;
   return config;
 });
 
@@ -115,6 +132,7 @@ api.interceptors.response.use(
       return api(original);
     }
     // Refresh failed → hard sign-out; only route to session-timeout if a session existed.
+    await forgetOffline();
     await Promise.all([
       tokenStore.del('access_token'),
       tokenStore.del('refresh_token'),

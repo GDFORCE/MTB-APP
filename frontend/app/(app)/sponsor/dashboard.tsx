@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { UnsavedTrialPrompt } from "@/src/features/brief/UnsavedTrialPrompt";
 import {
   AccessibilityInfo,
@@ -6,13 +7,13 @@ import {
   Animated,
   Easing,
   Pressable,
-  RefreshControl,
   ScrollView,
   StatusBar,
   StyleSheet,
   Text as RNText,
   View,
 } from "react-native";
+import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -173,6 +174,7 @@ export default function SponsorDashboard() {
   useEffect(() => {
     load();
   }, [load]);
+  useReconnect(load);
 
   const refresh = async () => {
     setRefreshing(true);
@@ -285,8 +287,9 @@ export default function SponsorDashboard() {
                   first - there is no standalone "share" step to jump into
                   directly the way the legacy flow had. */}
               <QuickAction icon={FileText} color={C.accent} iconColor={C.accentFg} label="Submit Schedule" disabled={!dashboard.capabilities.canShareSchedule} onPress={() => router.push("/(app)/sponsor/trials")} />
-              {/* P2: quarantined protocol uploads awaiting an identity review. */}
-              <QuickAction icon={FileText} color={C.info} label="Protocol Review" onPress={() => router.push("/(app)/sponsor/protocol-identity-review")} />
+              {/* Protocol schedules are reviewed per trial on the protocol brief screen (trial -> Visit schedule).
+                  The old identity-review queue belonged to the removed extraction and is always empty now. */}
+              <QuickAction icon={FileText} color={C.info} label="Protocol Review" onPress={() => router.push("/(app)/sponsor/trials")} />
             </View>
           </MotionItem>
 

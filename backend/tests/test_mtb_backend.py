@@ -367,13 +367,9 @@ class TestNotifications:
 # ── Users + Conversations ────────────────────────────────────────────────────
 class TestUsersAndConversations:
     def test_users_directory(self):
-        access, _, me = _login('patient')
-        r = get('/users', headers=_h(access))
-        assert r.status_code == 200
-        users = r.json()
-        # should NOT include self
-        assert all(u['id'] != me['id'] for u in users)
-        assert len(users) >= 3  # 3 other demo users
+        # The whole directory (patients included) is for platform admins only.
+        access, _, _ = _login('patient')
+        assert get('/users', headers=_h(access)).status_code == 403
 
     def test_create_conversation_dedupe(self):
         access_p, _, patient = _login('patient')

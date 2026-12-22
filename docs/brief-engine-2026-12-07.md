@@ -265,3 +265,12 @@ existed, so the difference is not only this change. Every template now fails bec
 | f4661c97 | Medtronic (no saved trial) | no | 376 / 78 | already failing (rules not shown at visits); simulation now also runs: fixed visits missing after an ineligible answer, done visits rewritten by events, 4 fixed visits undated at a path's end |
 
 `more` items: 0 everywhere. Those briefs were written before `more` existed.
+
+## Speed fixes (2026-12-22)
+
+- Long OpenAI answers are streamed (`llm.STREAM_STAGES`, now also `template` and the skeleton calls), with `BRIEF_STREAM_TIMEOUT` (1800 s) on the whole answer.
+- Every failed attempt goes to `<run>/failed_calls.jsonl`. Rate limits are waited out up to 10 times, counted apart from the 4 ordinary retries; no credit fails at once.
+- The skeleton details are two calls side by side (`skeleton_logic`, `skeleton_inputs`; `BRIEF_DETAILS=one` = the single call), each saved. A choice input with no choices that decides one id gets that decision's answers or event's cases by code (`schema.join_skeleton`).
+- Fix rounds stop when a round changes nothing, or after `BRIEF_TEMPLATE_STALL`=2 rounds in a row without improvement (0 = off).
+- `MAX_PARALLEL` is 30 (was 15); protocol-test requests run 4-8 at once, sized to 80% of `BRIEF_TPM` (default 1,000,000 = OpenAI Build tier, the owner's; Launch 4,000,000).
+- Tests `brief_engine/tests/test_speed_fixes.py`; older tests run with `BRIEF_DETAILS=one`. Not run with a paid call yet.
