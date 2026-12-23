@@ -46,3 +46,16 @@ async def listed_value(db, field_type: str, value: str) -> Optional[str]:
     rows = await db.master_data_values.find(
         {'fieldType': field_type}, {'_id': 0, 'value': 1}).sort('added_at', 1).to_list(5000)
     return find_same(value, [*BUILT_IN.get(field_type, ()), *(r.get('value') for r in rows)])
+
+
+async def settle_department(db, user_id: str, typed: str, fields: dict) -> None:
+    """Set `fields` wherever this person's profile holds the department they typed: the profile
+    itself or, for an SMO user, every hospital with it (their departments can differ)."""
+    user = await db.users.find_one({'id': user_id}, {'_id': 0, 'profile': 1}) or {}
+    profile, key = user.get('profile') or {}, value_key(typed)
+    places = [('profile', profile)] + [
+        (f'profile.hospitals.{n}', hospital) for n, hospital in enumerate(profile.get('hospitals') or [])]
+    updates = {f'{path}.{name}': value for path, entry in places
+               if len(places) == 1 or value_key(entry.get('department')) == key for name, value in fields.items()}
+    if updates:
+        await db.users.update_one({'id': user_id}, {'$set': updates})

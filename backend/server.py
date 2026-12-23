@@ -1695,16 +1695,20 @@ async def _complete_registration(pending: dict) -> dict:
 
     created_user_id = None
     created_patient_id = None
-    created_master_submission_id = None
+    created_master_submission_ids = []
     try:
         session = await _finalize_registration(pending)
         created_user_id = session['user']['id']
         profile = pending.get('profile') or {}
-        if pending.get('role') == 'pi' and profile.get('department_is_custom'):
+        typed_departments = {
+            master_data.value_key(entry['department']): entry['department'].strip()
+            for entry in (profile, *(profile.get('hospitals') or []))
+            if pending.get('role') == 'pi' and entry.get('department_is_custom')}
+        for department in typed_departments.values():
             submission = {
                 'id': str(uuid.uuid4()),
                 'fieldType': 'department',
-                'value': str(profile.get('department') or '').strip(),
+                'value': department,
                 'submittedBy': pending.get('full_name') or '',
                 'submittedById': created_user_id,
                 'org': pending.get('organization') or '',
@@ -1714,15 +1718,14 @@ async def _complete_registration(pending: dict) -> dict:
                 'rejectReason': '',
             }
             await db.master_data_submissions.insert_one(submission)
-            created_master_submission_id = submission['id']
-            review_fields = {
+            created_master_submission_ids.append(submission['id'])
+            await master_data.settle_department(db, created_user_id, department, {
                 'department_submission_id': submission['id'],
                 'department_review_status': 'pending',
-            }
-            await db.users.update_one({'id': created_user_id}, {'$set': {
-                f'profile.{key}': value for key, value in review_fields.items()
-            }})
-            session['user'].setdefault('profile', {}).update(review_fields)
+            })
+        if typed_departments:
+            fresh = await db.users.find_one({'id': created_user_id}, {'_id': 0, 'profile': 1})
+            session['user']['profile'] = fresh['profile']
         if invitation:
             accepted_details = {
                 'full_name': pending.get('full_name') or '',
@@ -1854,9 +1857,9 @@ async def _complete_registration(pending: dict) -> dict:
         await db.pending_registrations.delete_one({'id': pending['id']})
         return session
     except Exception:
-        if created_master_submission_id:
-            await db.master_data_submissions.delete_one(
-                {'id': created_master_submission_id})
+        if created_master_submission_ids:
+            await db.master_data_submissions.delete_many(
+                {'id': {'$in': created_master_submission_ids}})
         if created_patient_id:
             await db.patients.delete_one({'id': created_patient_id})
         if created_user_id:
@@ -1895,6 +1898,66 @@ async def register_check_availability(body: RegisterAvailabilityIn, request: Req
     }
 
 
+# In the order that decides which dashboard the account opens.
+SMO_ROLES = ['PI', 'Research Team', 'Administrative']
+
+
+def _smo_hospitals(profile: Optional[Dict]) -> List[Dict]:
+    """The hospitals of an SMO sign-up, each with the person's role there and, for a PI, the department."""
+    raw_hospitals = (profile or {}).get('hospitals')
+    roles = {'pi': 'PI', 'research team': 'Research Team', 'crc': 'Research Team',
+             'administrative': 'Administrative'}
+    hospital_types = {'private': 'Private', 'government': 'Government'}
+    if not isinstance(raw_hospitals, list) or not raw_hospitals:
+        raise HTTPException(
+            400, 'Add at least one hospital or clinical trial site managed by the SMO')
+    hospitals = []
+    for hospital in raw_hospitals:
+        if not isinstance(hospital, dict):
+            raise HTTPException(400, 'Each SMO hospital entry must be an object')
+        text = {key: str(hospital.get(key) or '').strip()
+                for key in ('name', 'address', 'type', 'role', 'department', 'google_place_id')}
+        if not text['name'] or not text['address']:
+            raise HTTPException(400, 'Hospital / site name and location are required')
+        if text['type'].lower() not in hospital_types:
+            raise HTTPException(400, 'Select a hospital type: Private or Government')
+        if text['role'].lower() not in roles:
+            raise HTTPException(
+                400, 'Select a hospital role: PI, Research Team, or Administrative')
+        row = {'name': text['name'], 'address': text['address'],
+               'type': hospital_types[text['type'].lower()], 'role': roles[text['role'].lower()]}
+        if row['role'] == 'PI' and (text['department'] or hospital.get('department_is_custom')):
+            row['department'] = text['department']
+            if hospital.get('department_is_custom'):
+                row['department_is_custom'] = True
+        if google_places.PLACE_ID_RE.fullmatch(text['google_place_id']):
+            row['google_place_id'] = text['google_place_id']
+            row['address_source'] = 'google_places'
+        hospitals.append(row)
+    return hospitals
+
+
+async def _settle_typed_department(entry: Dict) -> None:
+    """Check a typed ("Others Specify") department; one already in everyone's list is used as listed."""
+    if not entry.get('department_is_custom'):
+        entry.pop('department_is_custom', None)
+        return
+    typed = str(entry.get('department') or '').strip()
+    if typed.lower() == 'others specify':
+        typed = ''
+    if len(typed) < 2 or len(typed) > 120:
+        raise HTTPException(400, 'Specify a department between 2 and 120 characters')
+    if not master_data.value_key(typed):
+        raise HTTPException(400, 'Specify a department using letters')
+    # Already in everyone's list, typed another way ("cardiology"): use that entry, nothing to review.
+    listed = await master_data.listed_value(db, 'department', typed)
+    entry['department'] = listed or typed
+    if listed:
+        entry.pop('department_is_custom', None)
+    else:
+        entry['department_is_custom'] = True
+
+
 def _code_fields(channel: str, code: str) -> dict:
     """A new code starts its own time and its own wrong tries."""
     return {
@@ -1929,8 +1992,12 @@ async def register_start(body: RegisterStartIn, request: Request):
     registration_entity_role = invitation.get('role') if invitation else body.role
     effective_role = registration_entity_role
     if not invitation and registration_entity_role in ('site', 'smo'):
-        selected_organization_role = str(
-            (body.profile or {}).get('role') or '').strip().lower()
+        # An SMO user has a role at each hospital; the account opens as the first of
+        # PI, Research Team, Administrative that they hold anywhere.
+        smo_hospitals = _smo_hospitals(body.profile) if registration_entity_role == 'smo' else []
+        selected_organization_role = (
+            min((h['role'] for h in smo_hospitals), key=SMO_ROLES.index) if smo_hospitals
+            else str((body.profile or {}).get('role') or '').strip()).lower()
         if selected_organization_role == 'pi':
             effective_role = 'pi'
         elif selected_organization_role in ('research team', 'crc'):
@@ -1960,63 +2027,21 @@ async def register_start(body: RegisterStartIn, request: Request):
         organization = (invitation.get('org') or '').strip()
 
     profile = normalize_registration_profile(effective_role, body.profile)
-    if effective_role == 'pi' and profile.get('department_is_custom'):
-        custom_department = str(profile.get('department') or '').strip()
-        if custom_department.lower() == 'others specify':
-            custom_department = ''
-        if len(custom_department) < 2 or len(custom_department) > 120:
-            raise HTTPException(
-                400, 'Specify a department between 2 and 120 characters')
-        if not master_data.value_key(custom_department):
-            raise HTTPException(400, 'Specify a department using letters')
-        # Already in everyone's list, typed another way ("cardiology"): use that entry, nothing to review.
-        listed = await master_data.listed_value(db, 'department', custom_department)
-        profile['department'] = listed or custom_department
-        if listed:
-            profile.pop('department_is_custom', None)
-        else:
-            profile['department_is_custom'] = True
+    if effective_role == 'pi':
+        await _settle_typed_department(profile)
     else:
         profile.pop('department_is_custom', None)
     if not invitation and registration_entity_role == 'smo':
-        raw_hospitals = profile.get('hospitals')
-        smo_roles = {
-            'pi': 'PI',
-            'research team': 'Research Team',
-            'crc': 'Research Team',
-            'administrative': 'Administrative',
-        }
-        hospital_types = {'private': 'Private', 'government': 'Government'}
-        if not isinstance(raw_hospitals, list) or not raw_hospitals:
-            raise HTTPException(
-                400, 'Add at least one hospital or clinical trial site managed by the SMO')
-        hospitals = []
-        for hospital in raw_hospitals:
-            if not isinstance(hospital, dict):
-                raise HTTPException(400, 'Each SMO hospital entry must be an object')
-            name = str(hospital.get('name') or '').strip()
-            address = str(hospital.get('address') or '').strip()
-            hospital_type = str(hospital.get('type') or '').strip().lower()
-            hospital_role = str(hospital.get('role') or '').strip().lower()
-            if not name or not address:
-                raise HTTPException(400, 'Hospital / site name and location are required')
-            if hospital_type not in hospital_types:
-                raise HTTPException(400, 'Select a hospital type: Private or Government')
-            if hospital_role not in smo_roles:
-                raise HTTPException(
-                    400, 'Select a hospital role: PI, Research Team, or Administrative')
-            normalized_hospital = {
-                'name': name,
-                'address': address,
-                'type': hospital_types[hospital_type],
-                'role': smo_roles[hospital_role],
-            }
-            google_place_id = str(hospital.get('google_place_id') or '').strip()
-            if google_places.PLACE_ID_RE.fullmatch(google_place_id):
-                normalized_hospital['google_place_id'] = google_place_id
-                normalized_hospital['address_source'] = 'google_places'
-            hospitals.append(normalized_hospital)
-        profile['hospitals'] = hospitals
+        for hospital in smo_hospitals:
+            await _settle_typed_department(hospital)
+        profile['hospitals'] = smo_hospitals
+        profile['role'] = min((h['role'] for h in smo_hospitals), key=SMO_ROLES.index)
+        # Team lists show one department per person: the first one entered.
+        first = next((h for h in smo_hospitals if h.get('department')), None)
+        if first:
+            profile['department'] = first['department']
+            if first.get('department_is_custom'):
+                profile['department_is_custom'] = True
 
     if 'email' in channels and not email:
         raise HTTPException(400, 'Email is required for this role')

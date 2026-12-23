@@ -196,3 +196,49 @@ def test_account_lookups_are_limited():
         await server.db.public_api_throttle.delete_many({})
         assert statuses[:60] == [200] * 60 and statuses[60] == 429
     run(flow())
+
+
+def test_smo_role_and_department_per_hospital(codes):
+    async def flow():
+        typed = f'Space Medicine {uuid.uuid4().hex[:8]}'
+
+        def hospital(name, role, **more):
+            return {'name': name, 'address': 'Hyderabad', 'type': 'Private', 'role': role, **more}
+        async with client() as cli:
+            for roles, account in ((['Administrative', 'PI'], 'pi'), (['Administrative', 'Research Team'], 'crc'),
+                                   (['Administrative'], 'smo')):
+                r, _ = await start(cli, role='smo', profile={'hospitals': [hospital(f'H{i}', x) for i, x in enumerate(roles)]})
+                assert r.status_code == 200, r.text
+                pending = await server.db.pending_registrations.find_one({'id': r.json()['registration_id']})
+                assert pending['role'] == account
+                assert [h['role'] for h in pending['profile']['hospitals']] == roles
+            assert (await start(cli, role='smo', profile={'hospitals': [hospital('H', '')]}))[0].status_code == 400
+            blank = hospital('H', 'PI', department='', department_is_custom=True)
+            assert (await start(cli, role='smo', profile={'hospitals': [blank]}))[0].status_code == 400
+
+            r, body = await start(cli, role='smo', profile={'designation': 'Lead', 'hospitals': [
+                hospital('One', 'Research Team', department='Cardiology'),
+                hospital('Two', 'PI', department='cardio-logy', department_is_custom=True),
+                hospital('Three', 'PI', department=typed, department_is_custom=True),
+                hospital('Four', 'PI', department=typed.upper(), department_is_custom=True)]})
+            done = await finish(cli, r.json()['registration_id'], codes)
+            assert done.status_code == 200, done.text
+            user = done.json()['user']
+            assert user['role'] == 'pi' and user['profile']['department'] == 'Cardiology'
+            one, two, three, four = user['profile']['hospitals']
+            assert 'department' not in one  # only a PI has one
+            assert two['department'] == 'Cardiology' and 'department_review_status' not in two
+            assert three['department_review_status'] == four['department_review_status'] == 'pending'
+            waiting = await server.db.master_data_submissions.find({'submittedById': user['id']}).to_list(10)
+            assert len(waiting) == 1  # the same new department is reviewed once
+
+            admin = {'id': str(uuid.uuid4()), 'full_name': 'Admin', 'role': 'admin', 'email': f'{uuid.uuid4().hex}@example.com'}
+            await server.db.users.insert_one(dict(admin))
+            token = server.make_token(admin['id'], 'admin', 'access')
+            ok = await cli.post(f"/api/admin/master-data/submissions/{waiting[0]['id']}/approve",
+                                json={'value': f'{typed} Unit'}, headers={'Authorization': f'Bearer {token}'})
+            assert ok.status_code == 200, ok.text
+            saved = (await server.db.users.find_one({'id': user['id']}))['profile']
+            assert [h.get('department') for h in saved['hospitals']] == [None, 'Cardiology', f'{typed} Unit', f'{typed} Unit']
+            assert saved['department'] == 'Cardiology' and saved['hospitals'][2]['department_is_custom'] is False
+    run(flow())

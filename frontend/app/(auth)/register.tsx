@@ -37,7 +37,7 @@ function variantFor(role?: string): RegistrationVariant {
 // blank; real invitation values are applied separately from route parameters.
 const FIELD_SHAPES: Record<string, Record<string, string>> = {
   site: { fullName: "Dr. Rajesh Kumar", designation: "Principal Investigator", email: "r.kumar@apollo.com", phone: "98100 12345", orgName: "Apollo Hospitals Mumbai", orgAddress: "", hospitalType: "Private", role: "PI", department: "", departmentOther: "" },
-  smo: { fullName: "Dr. Rajesh Kumar", designation: "SMO Manager", email: "r.kumar@smo.com", phone: "98100 12345", orgName: "MedSites SMO Pvt Ltd", orgAddress: "", role: "" },
+  smo: { fullName: "Dr. Rajesh Kumar", designation: "SMO Manager", email: "r.kumar@smo.com", phone: "98100 12345", orgName: "MedSites SMO Pvt Ltd", orgAddress: "" },
   patient: { fullName: "Priya Kapoor", phone: "98765 43210", email: "", dob: "1985-06-15", gender: "", language: "English" },
   sponsor: { fullName: "John Doe", designation: "Clinical Research Manager", email: "john.doe@pharmaco.com", phone: "98765 43210", orgName: "PharmaCo Ltd", orgAddress: "21 Business Park, Mumbai 400001" },
 };
@@ -80,7 +80,10 @@ const smoRegistrationInstructions = [
 // while new org registrations proceed directly.
 interface PlatformContact { name: string; designation?: string; email?: string; phone?: string }
 interface Org { id: string; name: string; type: string; address?: string; contact?: string; email?: string; website?: string; status?: string; platform_contact?: PlatformContact }
-type SmoHospital = { name: string; address: string; type: string; googlePlaceId?: string };
+// `department` (and `departmentOther`, when it is typed) is asked only where the person is a PI.
+type SmoHospital = { name: string; address: string; type: string; role: string; department: string; departmentOther: string; googlePlaceId?: string };
+const EMPTY_HOSPITAL: SmoHospital = { name: "", address: "", type: "", role: "", department: "", departmentOther: "" };
+const HOSPITAL_ROLES = ["PI", "Research Team", "Administrative"];
 // Map the selected role to the org `type` used to narrow the directory search.
 function orgTypeFor(role?: string): string | undefined {
   if (role === "sponsor") return "sponsor";
@@ -261,6 +264,61 @@ function SmoHospitalFields({
   );
 }
 
+type DepartmentChoice = { role: string; department: string; departmentOther: string };
+
+function typedDepartmentMissing(choice: Record<string, any>) {
+  return choice.role === "PI" && choice.department === OTHER_DEPARTMENT && !choice.departmentOther?.trim();
+}
+/** "cardiology" is the Cardiology already in the list: that one is used and nothing goes to the admin. */
+function listedDepartment(choice: Record<string, any>, options: string[]) {
+  return choice.department === OTHER_DEPARTMENT ? sameDepartment(choice.departmentOther || "", options) : undefined;
+}
+function departmentPayload(choice: Record<string, any>, options: string[]) {
+  if (choice.department !== OTHER_DEPARTMENT) return { department: choice.department || undefined };
+  const listed = listedDepartment(choice, options);
+  return listed ? { department: listed } : { department: choice.departmentOther.trim(), department_is_custom: true };
+}
+
+/** The PI's department: from the list, or typed after "Others Specify". */
+function DepartmentFields({ value, options, submitted, onUpdate }: {
+  value: DepartmentChoice;
+  options: string[];
+  submitted: boolean;
+  onUpdate: (patch: Partial<Pick<DepartmentChoice, "department" | "departmentOther">>) => void;
+}) {
+  const [typed, setTyped] = useState(false);
+  const missing = (submitted || typed) && typedDepartmentMissing(value);
+  const listed = listedDepartment(value, options);
+  return (
+    <>
+      <Field label="Department">
+        <Select
+          value={value.department}
+          placeholder="Select department"
+          options={[...options, OTHER_DEPARTMENT]}
+          onChange={(department) => onUpdate(department === OTHER_DEPARTMENT ? { department } : { department, departmentOther: "" })}
+        />
+      </Field>
+      {value.department === OTHER_DEPARTMENT && (
+        <Field label="Specify Department" required error={missing ? "Department is required." : undefined}>
+          <Input
+            value={value.departmentOther}
+            onChangeText={(departmentOther) => { setTyped(true); onUpdate({ departmentOther }); }}
+            placeholder="Enter department name"
+            maxLength={120}
+            style={missing ? f.inputError : undefined}
+          />
+          {listed ? (
+            <Small color={colors.success} style={{ marginTop: 6 }}>
+              {`"${listed}" is already in the list, so we'll use that.`}
+            </Small>
+          ) : null}
+        </Field>
+      )}
+    </>
+  );
+}
+
 export default function Register() {
   const router = useRouter();
   // `org`/`email` may arrive prefilled when the user came from an accepted invite.
@@ -326,9 +384,7 @@ export default function Register() {
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const [availabilityErrors, setAvailabilityErrors] = useState<RegistrationErrors>({});
-  const [smoHospitals, setSmoHospitals] = useState<SmoHospital[]>([
-    { name: "", address: "", type: "" },
-  ]);
+  const [smoHospitals, setSmoHospitals] = useState<SmoHospital[]>([EMPTY_HOSPITAL]);
   const [departmentOptions, setDepartmentOptions] = useState(DEFAULT_DEPARTMENT_OPTIONS);
   const up = (k: string) => (v: string) => {
     setFld((s) => ({ ...s, [k]: v }));
@@ -475,18 +531,15 @@ export default function Register() {
 
   const smoHospitalsValid = !needsSmoHospitals || (
     smoHospitals.length > 0
-    && smoHospitals.every((hospital) => hospital.name.trim() && hospital.address.trim() && hospital.type)
+    && smoHospitals.every((hospital) => hospital.name.trim() && hospital.address.trim() && hospital.type && hospital.role)
   );
   const customDepartmentMissing = variant === "site"
-    && fld.role === "PI"
-    && fld.department === OTHER_DEPARTMENT
-    && !fld.departmentOther?.trim();
-  // "cardiology" is the Cardiology already in the list: that one is used and nothing goes to the admin.
-  const listedDepartment = fld.department === OTHER_DEPARTMENT ? sameDepartment(fld.departmentOther || "", departmentOptions) : undefined;
+    ? typedDepartmentMissing(fld)
+    : needsSmoHospitals && smoHospitals.some(typedDepartmentMissing);
   // Everything still in the way of Continue, in words, so that pressing it always gets an answer.
   const problems = [
     ...Object.values({ ...validation.errors, ...availabilityErrors }),
-    !smoHospitalsValid && "Complete the name, location and type of every hospital.",
+    !smoHospitalsValid && "Complete the name, location, type and role of every hospital.",
     customDepartmentMissing && "Department is required.",
     !termsAccepted && "Please accept the Terms & Conditions to continue.",
     !declarationAccepted && "Please accept the declaration to continue.",
@@ -509,8 +562,7 @@ export default function Register() {
     const registrationPayload: Record<string, any> = { ...validation.normalized };
     if (variant === "site") {
       if (fld.role === "PI" && fld.department === OTHER_DEPARTMENT) {
-        registrationPayload.department = listedDepartment || fld.departmentOther.trim();
-        if (!listedDepartment) registrationPayload.department_is_custom = true;
+        Object.assign(registrationPayload, departmentPayload(fld, departmentOptions));
       }
       delete registrationPayload.departmentOther;
     }
@@ -519,7 +571,8 @@ export default function Register() {
         name: hospital.name.trim(),
         address: hospital.address.trim(),
         type: hospital.type,
-        role: validation.normalized.role,
+        role: hospital.role,
+        ...(hospital.role === "PI" ? departmentPayload(hospital, departmentOptions) : {}),
         google_place_id: hospital.googlePlaceId || undefined,
         address_source: hospital.googlePlaceId ? "google_places" : "manual",
       }));
@@ -718,7 +771,7 @@ export default function Register() {
     setSmoHospitals((current) => current.map((hospital, i) => i === index ? { ...hospital, ...patch } : hospital));
   };
   const addSmoHospital = () => {
-    setSmoHospitals((current) => [...current, { name: "", address: "", type: "" }]);
+    setSmoHospitals((current) => [...current, EMPTY_HOSPITAL]);
   };
   const removeSmoHospital = (index: number) => {
     setSmoHospitals((current) => current.filter((_, i) => i !== index));
@@ -833,12 +886,12 @@ export default function Register() {
                     error={!!fieldError("phone")}
                   />
                 </Field>
-                {!isInvite && (variant === "site" || variant === "smo") && (
+                {!isInvite && variant === "site" && (
                   <Field label="Role" required error={fieldError("role")}>
                     <Select
                       value={fld.role}
                       placeholder="Select role"
-                      options={["PI", "Research Team", "Administrative"]}
+                      options={HOSPITAL_ROLES}
                       onChange={up("role")}
                     />
                   </Field>
@@ -940,6 +993,12 @@ export default function Register() {
                             <Field label="Type of Hospital" required error={submitted && !hospital.type ? "Hospital type is required." : undefined}>
                               <Select value={hospital.type} placeholder="Type of Hospital" options={["Private", "Government"]} onChange={(type) => updateSmoHospital(index, { type })} />
                             </Field>
+                            <Field label="Role" required error={submitted && !hospital.role ? "Role is required." : undefined}>
+                              <Select value={hospital.role} placeholder="Select role" options={HOSPITAL_ROLES} onChange={(role) => updateSmoHospital(index, role === "PI" ? { role } : { role, department: "", departmentOther: "" })} />
+                            </Field>
+                            {hospital.role === "PI" && (
+                              <DepartmentFields value={hospital} options={departmentOptions} submitted={submitted} onUpdate={(patch) => updateSmoHospital(index, patch)} />
+                            )}
                           </View>
                         ))}
                         <Pressable onPress={addSmoHospital} style={f.addHospitalButton}>
@@ -952,39 +1011,12 @@ export default function Register() {
                       <>
                         <Field label="Hospital Type" required error={fieldError("hospitalType")}><Select value={fld.hospitalType} placeholder="Select hospital type" options={["Private", "Government"]} onChange={up("hospitalType")} /></Field>
                         {fld.role === "PI" && (
-                          <>
-                            <Field label="Department">
-                              <Select
-                                value={fld.department}
-                                placeholder="Select department"
-                                options={[...departmentOptions, OTHER_DEPARTMENT]}
-                                onChange={(department) => {
-                                  up("department")(department);
-                                  if (department !== OTHER_DEPARTMENT) up("departmentOther")("");
-                                }}
-                              />
-                            </Field>
-                            {fld.department === OTHER_DEPARTMENT && (
-                              <Field
-                                label="Specify Department"
-                                required
-                                error={(submitted || touched.departmentOther) && customDepartmentMissing ? "Department is required." : undefined}
-                              >
-                                <Input
-                                  value={fld.departmentOther}
-                                  onChangeText={up("departmentOther")}
-                                  placeholder="Enter department name"
-                                  maxLength={120}
-                                  style={customDepartmentMissing && submitted ? f.inputError : undefined}
-                                />
-                                {listedDepartment ? (
-                                  <Small color={colors.success} style={{ marginTop: 6 }}>
-                                    {`"${listedDepartment}" is already in the list, so we'll use that.`}
-                                  </Small>
-                                ) : null}
-                              </Field>
-                            )}
-                          </>
+                          <DepartmentFields
+                            value={fld as DepartmentChoice}
+                            options={departmentOptions}
+                            submitted={submitted}
+                            onUpdate={(patch) => setFld((current) => ({ ...current, ...patch }))}
+                          />
                         )}
                       </>
                     )}

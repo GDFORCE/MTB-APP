@@ -595,11 +595,11 @@ async def admin_approve_master_data(submission_id: str, body: MasterDataApproveI
             'status': 'approved', 'value': final_value,
             'actionBy': admin['full_name'], 'actioned_at': now()}})
         if done.modified_count and row.get('submittedById') and row.get('fieldType') == 'department':
-            await db.users.update_one({'id': row['submittedById']}, {'$set': {
-                'profile.department': final_value,
-                'profile.department_is_custom': False,
-                'profile.department_review_status': 'approved',
-            }})
+            await master_data.settle_department(db, row['submittedById'], row['value'], {
+                'department': final_value,
+                'department_is_custom': False,
+                'department_review_status': 'approved',
+            })
     await write_audit(admin, 'admin.master_data_approve',
                       f"Approved {sub['fieldType']} value \"{final_value}\""
                       + (' (edited)' if body.value else '')
@@ -620,10 +620,10 @@ async def admin_reject_master_data(submission_id: str, body: MasterDataRejectIn,
         'status': 'rejected', 'rejectReason': body.reason,
         'actionBy': admin['full_name'], 'actioned_at': now()}})
     if sub.get('submittedById') and sub.get('fieldType') == 'department':
-        await db.users.update_one({'id': sub['submittedById']}, {'$set': {
-            'profile.department_is_custom': True,
-            'profile.department_review_status': 'rejected',
-        }})
+        await master_data.settle_department(db, sub['submittedById'], sub['value'], {
+            'department_is_custom': True,
+            'department_review_status': 'rejected',
+        })
     await write_audit(admin, 'admin.master_data_reject',
                       f"Rejected {sub['fieldType']} value \"{sub['value']}\" — {body.reason}",
                       target_id=submission_id)
