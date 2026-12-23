@@ -6,6 +6,7 @@ import { ArrowLeft, CheckCircle2, Eye, EyeOff, HelpCircle, Mail, Phone, RotateCw
 import { colors, fonts, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Button, Card } from "@/src/components/ui";
 import { api } from "@/src/api/client";
+import { CodeInput } from "@/src/components/CodeInput";
 import { openKeyboard } from "@/src/lib/openKeyboard";
 import { useAuth } from "@/src/auth/AuthContext";
 import { splitE164 } from "@/src/data/countries";
@@ -203,22 +204,14 @@ export default function ForgotPassword() {
             <H1>Check your messages</H1>
             <Small style={s.subtitle}>We sent a six-digit code to {recoveryChannel === "phone" ? maskPhone(normalizedPhone) : maskEmail(normalizedEmail)}.</Small>
 
-            <Pressable style={s.otpRow} onPress={() => openKeyboard(otpRef.current)}>
+            <View style={s.otpRow}>
               {Array.from({ length: 6 }, (_, index) => (
                 <View key={index} style={[s.otpCell, otp[index] && s.otpCellFilled, seconds === 0 && s.otpCellExpired]}>
                   <Body weight="700" style={s.otpDigit}>{otp[index] || ""}</Body>
                 </View>
               ))}
-              <TextInput
-                ref={otpRef}
-                testID="forgot-otp"
-                value={otp}
-                onChangeText={value => { setOtp(value.replace(/\D/g, "").slice(0, 6)); setErr(""); }}
-                keyboardType="number-pad"
-                maxLength={6}
-                style={s.hiddenOtp}
-              />
-            </Pressable>
+              <CodeInput inputRef={otpRef} testID="forgot-otp" length={6} value={otp} onChangeText={(code) => { setOtp(code); setErr(""); }} />
+            </View>
 
             <Pressable
               testID="forgot-resend"
@@ -370,7 +363,6 @@ const s = StyleSheet.create({
   otpCellFilled: { borderColor: colors.primary, backgroundColor: colors.secondary },
   otpCellExpired: { borderColor: colors.destructive + "55" },
   otpDigit: { fontSize: 20, color: colors.primary },
-  hiddenOtp: { position: "absolute", opacity: 0, width: 1, height: 1 },
   resend: { marginTop: spacing.xl, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 6, paddingVertical: 6 },
   resendCount: { textAlign: "center", fontSize: 10 },
   passwordWrap: { minHeight: 48, borderRadius: radii.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, paddingHorizontal: 13, flexDirection: "row", alignItems: "center" },

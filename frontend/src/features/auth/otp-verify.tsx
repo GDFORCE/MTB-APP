@@ -10,6 +10,7 @@ import { AuthHeader } from "@/src/components/AuthHeader";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
+import { CodeInput } from "@/src/components/CodeInput";
 import { openKeyboard } from "@/src/lib/openKeyboard";
 import { splitE164 } from "@/src/data/countries";
 import { registrationEnded, restartRegistration } from "@/src/features/auth/restartRegistration";
@@ -54,7 +55,7 @@ function OtpCells({ inputRef: ref, channel, destination, value, onChange }: { in
           <Text style={s.progressCount}>{value.length}/{OTP_LEN}</Text>
         )}
       </View>
-      <Pressable onPress={() => openKeyboard(ref.current)} style={s.cells}>
+      <View style={s.cells}>
         {Array.from({ length: OTP_LEN }).map((_, i) => {
           const filled = i < digits.length;
           const isCursor = i === digits.length;
@@ -64,17 +65,8 @@ function OtpCells({ inputRef: ref, channel, destination, value, onChange }: { in
             </View>
           );
         })}
-        <TextInput
-          ref={ref}
-          value={value}
-          onChangeText={(t) => onChange(t.replace(/\D/g, "").slice(0, OTP_LEN))}
-          keyboardType="number-pad"
-          maxLength={OTP_LEN}
-          autoComplete="one-time-code"
-          textContentType="oneTimeCode"
-          style={s.hiddenInput}
-        />
-      </Pressable>
+        <CodeInput inputRef={ref} length={OTP_LEN} value={value} onChangeText={onChange} />
+      </View>
     </View>
   );
 }
@@ -350,7 +342,6 @@ const s = StyleSheet.create({
   cellFilled: { borderColor: colors.primary, backgroundColor: colors.secondary + "55" },
   cellCursor: { borderColor: colors.accent, borderWidth: 1.5, backgroundColor: colors.card },
   cellText: { fontFamily: fonts.mono, fontSize: 20, color: colors.foreground },
-  hiddenInput: { position: "absolute", width: 1, height: 1, opacity: 0 },
   metaCard: { marginTop: spacing.lg, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, padding: spacing.md },
   metaHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12 },
   countdown: { fontFamily: fonts.mono, fontSize: 15, color: colors.foreground, fontVariant: ["tabular-nums"] },

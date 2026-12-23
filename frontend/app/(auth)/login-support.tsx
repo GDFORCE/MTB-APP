@@ -13,6 +13,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { ArrowLeft, CheckCircle2, LifeBuoy, RotateCw } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { CodeInput } from "@/src/components/CodeInput";
 import { openKeyboard } from "@/src/lib/openKeyboard";
 import { Body, Button, Eyebrow, H1, Small } from "@/src/components/ui";
 import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
@@ -205,7 +206,7 @@ export default function LoginSupport() {
                 If this is a registered account, we sent a six-digit code to {maskEmail(email.trim())}.
               </Small>
 
-              <Pressable style={s.otpRow} onPress={() => openKeyboard(otpRef.current)}>
+              <View style={s.otpRow}>
                 {Array.from({ length: 6 }, (_, index) => (
                   <View
                     key={index}
@@ -214,19 +215,8 @@ export default function LoginSupport() {
                     <Body weight="700" style={s.otpDigit}>{otp[index] || ""}</Body>
                   </View>
                 ))}
-                <TextInput
-                  ref={otpRef}
-                  testID="login-support-otp"
-                  value={otp}
-                  onChangeText={(value) => {
-                    setOtp(value.replace(/\D/g, "").slice(0, 6));
-                    setError("");
-                  }}
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  style={s.hiddenOtp}
-                />
-              </Pressable>
+                <CodeInput inputRef={otpRef} testID="login-support-otp" length={6} value={otp} onChangeText={(code) => { setOtp(code); setError(""); }} />
+              </View>
 
               <Pressable
                 testID="login-support-resend"
@@ -298,7 +288,6 @@ const s = StyleSheet.create({
   otpCellFilled: { borderColor: colors.primary, backgroundColor: colors.secondary },
   otpCellExpired: { borderColor: colors.destructive + "55" },
   otpDigit: { fontSize: 20, color: colors.primary },
-  hiddenOtp: { position: "absolute", opacity: 0, width: 1, height: 1 },
   resend: { marginTop: spacing.xl, flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 6, paddingVertical: 6 },
   resendCount: { textAlign: "center", fontSize: 10 },
   verifyBottom: { marginTop: "auto", paddingTop: spacing.lg },
