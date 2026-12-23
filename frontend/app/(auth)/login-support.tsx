@@ -13,6 +13,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { ArrowLeft, CheckCircle2, LifeBuoy, RotateCw } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { openKeyboard } from "@/src/lib/openKeyboard";
 import { Body, Button, Eyebrow, H1, Small } from "@/src/components/ui";
 import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
 
@@ -112,7 +113,9 @@ export default function LoginSupport() {
       setTicketId(response.data.ticket_id || "");
       setStep("success");
     } catch (e: any) {
-      setError(errorMessage(e, "We couldn't verify the code. Please try again."));
+      const message = errorMessage(e, "We couldn't verify the code. Please try again.");
+      setError(message);
+      if (/invalid otp/i.test(message)) { setOtp(""); openKeyboard(otpRef.current); }
     } finally {
       setLoading(false);
     }
@@ -202,7 +205,7 @@ export default function LoginSupport() {
                 If this is a registered account, we sent a six-digit code to {maskEmail(email.trim())}.
               </Small>
 
-              <Pressable style={s.otpRow} onPress={() => otpRef.current?.focus()}>
+              <Pressable style={s.otpRow} onPress={() => openKeyboard(otpRef.current)}>
                 {Array.from({ length: 6 }, (_, index) => (
                   <View
                     key={index}

@@ -6,6 +6,7 @@ import { ArrowLeft, CheckCircle2, Eye, EyeOff, HelpCircle, Mail, Phone, RotateCw
 import { colors, fonts, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Button, Card } from "@/src/components/ui";
 import { api } from "@/src/api/client";
+import { openKeyboard } from "@/src/lib/openKeyboard";
 import { useAuth } from "@/src/auth/AuthContext";
 import { splitE164 } from "@/src/data/countries";
 import { normalizePhone } from "@/src/features/auth/registration-validation";
@@ -141,6 +142,7 @@ export default function ForgotPassword() {
           ? "Invalid OTP. Please enter the correct OTP."
           : detail || "We couldn't verify the code. Please try again."
       );
+      if (/invalid otp/i.test(detail || "")) { setOtp(""); openKeyboard(otpRef.current); }
     } finally {
       setLoading(false);
     }
@@ -201,7 +203,7 @@ export default function ForgotPassword() {
             <H1>Check your messages</H1>
             <Small style={s.subtitle}>We sent a six-digit code to {recoveryChannel === "phone" ? maskPhone(normalizedPhone) : maskEmail(normalizedEmail)}.</Small>
 
-            <Pressable style={s.otpRow} onPress={() => otpRef.current?.focus()}>
+            <Pressable style={s.otpRow} onPress={() => openKeyboard(otpRef.current)}>
               {Array.from({ length: 6 }, (_, index) => (
                 <View key={index} style={[s.otpCell, otp[index] && s.otpCellFilled, seconds === 0 && s.otpCellExpired]}>
                   <Body weight="700" style={s.otpDigit}>{otp[index] || ""}</Body>

@@ -10,6 +10,7 @@ import { AuthHeader } from "@/src/components/AuthHeader";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
+import { openKeyboard } from "@/src/lib/openKeyboard";
 import { splitE164 } from "@/src/data/countries";
 
 export const OTP_LEN = 6;
@@ -30,8 +31,7 @@ export function maskEmail(email: string): string {
   return `${local[0]}${"•".repeat(Math.min(local.length - 2, 4))}${local[local.length - 1]}@${domain}`;
 }
 
-function OtpCells({ channel, destination, value, onChange }: { channel: "phone" | "email"; destination: string; value: string; onChange: (v: string) => void }) {
-  const ref = useRef<TextInput>(null);
+function OtpCells({ inputRef: ref, channel, destination, value, onChange }: { inputRef: React.RefObject<TextInput | null>; channel: "phone" | "email"; destination: string; value: string; onChange: (v: string) => void }) {
   const digits = value.split("");
   const complete = value.length === OTP_LEN;
   const Icon = channel === "phone" ? Smartphone : Mail;
@@ -53,7 +53,7 @@ function OtpCells({ channel, destination, value, onChange }: { channel: "phone" 
           <Text style={s.progressCount}>{value.length}/{OTP_LEN}</Text>
         )}
       </View>
-      <Pressable onPress={() => ref.current?.focus()} style={s.cells}>
+      <Pressable onPress={() => openKeyboard(ref.current)} style={s.cells}>
         {Array.from({ length: OTP_LEN }).map((_, i) => {
           const filled = i < digits.length;
           const isCursor = i === digits.length;
@@ -132,6 +132,7 @@ export function OtpVerifyScreen({
   const router = useRouter();
   const invalid = !registrationId;
 
+  const inputRef = useRef<TextInput>(null);
   const [otp, setOtp] = useState("");
   const [timeLeft, setTimeLeft] = useState(cooldownSeconds);
   const [resendCount, setResendCount] = useState(0);
@@ -180,6 +181,8 @@ export function OtpVerifyScreen({
         setErr("Too many incorrect attempts. Restart registration to continue.");
       } else {
         setErr(detail || "Could not verify the code. Please try again.");
+        // A wrong code is emptied, or the full boxes take no new digits.
+        if (normalized.includes("incorrect")) { setOtp(""); openKeyboard(inputRef.current); }
       }
     } finally {
       setLoading(false);
@@ -260,7 +263,7 @@ export function OtpVerifyScreen({
             <>
               <Rise delay={200}>
                 <View style={s.otpPanel}>
-                  <OtpCells channel={channel} destination={destination} value={otp} onChange={setOtp} />
+                  <OtpCells inputRef={inputRef} channel={channel} destination={destination} value={otp} onChange={(code) => { setOtp(code); setErr(""); }} />
                 </View>
               </Rise>
 
