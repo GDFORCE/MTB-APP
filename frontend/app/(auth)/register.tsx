@@ -231,10 +231,6 @@ function SmoHospitalFields({
               </View>
             ) : (
               <>
-                <View style={f.suggestGroupRow}>
-                  <Text style={f.suggestGroupLabel}>Matching hospitals</Text>
-                  {searching && <ActivityIndicator size="small" color={colors.primary} />}
-                </View>
                 {predictions.map((prediction) => (
                   <Pressable
                     key={prediction.place_id}
@@ -252,7 +248,8 @@ function SmoHospitalFields({
                 ))}
               </>
             )}
-            {!searching && predictions.length > 0 && <Text style={f.googleAttribution}>Google Maps</Text>}
+            {/* Google requires its name beside its results when no map is shown. */}
+            {predictions.length > 0 && <Text style={f.googleAttribution}>Google Maps</Text>}
           </View>
         )}
       </Field>
@@ -928,12 +925,8 @@ export default function Register() {
                               </View>
                             </Pressable>
                           ))}
-                          {googleOrgEnabled && googleOrgMatches.length > 0 && (
-                            <View style={f.suggestGroupRow}>
-                              <Text style={f.suggestGroupLabel}>Matching {variant === "site" ? "hospitals" : "organizations"}</Text>
-                              {googleOrgSearching && <ActivityIndicator size="small" color={colors.primary} />}
-                            </View>
-                          )}
+                          {/* Keeps Google's names apart from the ones under "Already on MTB". */}
+                          {variant !== "site" && orgMatches.length > 0 && googleOrgEnabled && googleOrgMatches.length > 0 && <View style={f.suggestGap} />}
                           {googleOrgEnabled && googleOrgMatches.map((prediction) => (
                             <Pressable
                               key={`google-${prediction.place_id}`}
@@ -1205,7 +1198,7 @@ const f = StyleSheet.create({
   suggestRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
   suggestIcon: { width: 30, height: 30, borderRadius: 8, backgroundColor: colors.primary + "1A", alignItems: "center", justifyContent: "center" },
   suggestGroupLabel: { paddingHorizontal: 12, paddingTop: 9, paddingBottom: 5, fontFamily: fonts.semibold, fontSize: 10, letterSpacing: 1, textTransform: "uppercase", color: colors.mutedFg, backgroundColor: colors.surface },
-  suggestGroupRow: { minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingRight: 12, backgroundColor: colors.surface },
+  suggestGap: { height: 8, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border },
   googleAttribution: { paddingHorizontal: 12, paddingVertical: 7, textAlign: "right", fontFamily: fonts.medium, fontSize: 10, color: colors.mutedFg, backgroundColor: colors.surface },
   hospitalsSection: { marginTop: spacing.sm, marginBottom: spacing.md },
   hospitalsHelp: { marginTop: -8, marginBottom: spacing.md, lineHeight: 18 },
