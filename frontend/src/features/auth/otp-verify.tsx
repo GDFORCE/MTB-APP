@@ -18,7 +18,9 @@ import { registrationEnded, restartRegistration } from "@/src/features/auth/rest
 
 export const OTP_LEN = 6;
 const MAX_RESEND = 3;
-const EXPIRED = "This code has expired. Tap Resend to get a new one.";
+/** How long a code works (OTP_TTL_MIN on the server), for the length of its bar. */
+const CODE_LIFE_SEC = 600;
+const EXPIRED = "This code has expired. Tap Resend OTP to get a new one.";
 
 /** When a code ends on this phone's clock, from the seconds the server says are left; "" when it did not say. */
 export function codeExpiry(secondsLeft?: number): string {
@@ -79,11 +81,11 @@ function OtpCells({ inputRef: ref, channel, destination, value, onChange }: { in
 }
 
 /**
- * Sunrise countdown rule — the resend cooldown drains as a dawn-gradient
+ * Sunrise countdown rule — the code's remaining life drains as a dawn-gradient
  * track (mirrors the header's step progress and the password-strength bar),
  * so the whole registration flow shares one motion language.
  */
-function CooldownTrack({ timeLeft, total }: { timeLeft: number; total: number }) {
+function CountdownTrack({ timeLeft, total }: { timeLeft: number; total: number }) {
   const fill = useRef(new Animated.Value(timeLeft / total)).current;
   useEffect(() => {
     Animated.timing(fill, {
@@ -188,11 +190,12 @@ export function OtpVerifyScreen({
   // This code can no longer be used (too many wrong tries, or too old); a new one can.
   const [codeEnded, setCodeEnded] = useState(false);
   const [expiresAt, setExpiresAt] = useState(undelivered ? 0 : codeExpiresAt);
+  const [codeLife, setCodeLife] = useState(CODE_LIFE_SEC);
   // After the last resend: when a new code can be asked for again.
   const [waitUntil, setWaitUntil] = useState(resendWaitUntil);
   const [clock, setClock] = useState(() => Date.now());
   const [registrationMissing, setRegistrationMissing] = useState(false);
-  const [err, setErr] = useState(undelivered ? `The code could not be sent to your ${channel}. Tap Resend to try again.` : "");
+  const [err, setErr] = useState(undelivered ? `The code could not be sent to your ${channel}. Tap Resend OTP to try again.` : "");
   const [loading, setLoading] = useState(false);
   // Done: coming back to this screen only offers to go on.
   const [verified, setVerified] = useState(false);
@@ -206,6 +209,8 @@ export function OtpVerifyScreen({
   // Read from the clock each second, so it is still right after the app was in the background.
   const secondsTo = (time: number) => Math.max(0, Math.ceil((time - clock) / 1000));
   const secondsLeft = secondsTo(expiresAt);
+  const endingSoon = secondsLeft <= 60;
+  const expiryColor = endingSoon ? colors.destructive : colors.mutedFg;
   const waitLeft = secondsTo(waitUntil);
   const running = (!!expiresAt && !codeEnded) || !!waitUntil;
   useEffect(() => {
@@ -270,7 +275,7 @@ export function OtpVerifyScreen({
         setOtp("");
         setResendResult(undefined);
         setErr(e?.response?.status === 429
-          ? "Too many incorrect tries with this code. Tap Resend to get a new one."
+          ? "Too many incorrect tries with this code. Tap Resend OTP to get a new one."
           : EXPIRED);
       } else {
         setErr(detail || "Could not verify the code. Please try again.");
@@ -300,6 +305,7 @@ export function OtpVerifyScreen({
       setOtp("");
       setCodeEnded(false);
       setExpiresAt(Number(codeExpiry(data?.expires_in)) || 0);
+      setCodeLife(Number(data?.expires_in) || CODE_LIFE_SEC);
       openKeyboard(inputRef.current);
     } catch (e: any) {
       const detail = String(e?.response?.data?.detail || "Could not resend the code.");
@@ -328,76 +334,47 @@ export function OtpVerifyScreen({
           <Rise delay={200}>
             <View style={s.otpPanel}>
               <OtpCells inputRef={inputRef} channel={channel} destination={destination} value={otp} onChange={(code) => { if (verified) return; setOtp(code); setErr(""); }} />
-              {!!expiresAt && !codeEnded && (
-                <View style={s.expiry}>
-                  <Clock size={14} color={secondsLeft <= 60 ? colors.destructive : colors.mutedFg} />
-                  <Small color={secondsLeft <= 60 ? colors.destructive : colors.mutedFg}>Code expires in</Small>
-                  <Text style={[s.expiryTime, secondsLeft <= 60 && { color: colors.destructive }]}>{formatTime(secondsLeft)}</Text>
-                </View>
-              )}
-            </View>
-          </Rise>
-
-          <Rise delay={400}>
-            <View style={s.metaCard}>
               {verified ? (
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <View style={s.note}>
                   <Check size={14} color={colors.success} strokeWidth={3} />
                   <Small color={colors.success}>{`Your ${channel === "phone" ? "phone number" : "email"} is verified.`}</Small>
                 </View>
-              ) : waitUntil ? (
-                <>
-                  <View style={s.metaHead}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <Clock size={15} color={colors.mutedFg} />
-                      <Eyebrow color={colors.mutedFg}>New code available in</Eyebrow>
-                    </View>
-                    <Text style={s.countdown}>{formatTime(waitLeft)}</Text>
-                  </View>
-                  <Small>{`Maximum resend limit reached: you have used all ${MAX_RESEND} resends.${codeEnded ? "" : " The last code we sent still works."}`}</Small>
-                  <SupportLink onPress={contactSupport} />
-                </>
-              ) : mayResend ? (
-                <View style={s.resendItem}>
-                  <View style={{ flex: 1 }}>
-                    <Small weight="700">Didn't get the code?</Small>
-                    <Small color={colors.mutedFg}>{resendCount}/{MAX_RESEND} resends used</Small>
-                  </View>
-                  <Pressable
-                    onPress={resend}
-                    disabled={!canResend}
-                    hitSlop={8}
-                    style={[s.resendBtn, canResend && s.resendBtnActive]}
-                  >
-                    <Small style={{
-                      fontFamily: fonts.bold,
-                      fontSize: 13,
-                      color: canResend ? colors.primary : colors.mutedFg + "80",
-                    }}>
-                      {resending ? "Sending…" : "Resend"}
-                    </Small>
-                  </Pressable>
-                </View>
               ) : (
-                <>
-                  <View style={s.metaHead}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <Clock size={15} color={colors.mutedFg} />
-                      <Eyebrow color={colors.mutedFg}>Resend available in</Eyebrow>
-                    </View>
-                    <Text style={s.countdown}>{formatTime(timeLeft)}</Text>
-                  </View>
-                  <CooldownTrack timeLeft={timeLeft} total={cooldownSeconds} />
-                </>
+                <View style={s.resendRow}>
+                  <Small color={colors.mutedFg}>{`${resendCount} of ${MAX_RESEND} resends used`}</Small>
+                  {waitUntil || !mayResend ? (
+                    <Text testID="resend-wait" style={s.resendText}>{`Resend OTP in ${formatTime(waitUntil ? waitLeft : timeLeft)}`}</Text>
+                  ) : (
+                    <Pressable testID="resend-code" onPress={resend} disabled={!canResend} accessibilityRole="button" hitSlop={14} style={({ pressed }) => pressed && { opacity: 0.6 }}>
+                      <Text style={[s.resendText, canResend && { color: colors.primary }]}>{resending ? "Sending…" : "Resend OTP"}</Text>
+                    </Pressable>
+                  )}
+                </View>
               )}
               {!!resendResult && (
-                <View style={s.resendResult}>
+                <View style={s.note}>
                   {resendResult.ok && <Check size={14} color={colors.success} strokeWidth={3} />}
                   <Small color={resendResult.ok ? colors.success : colors.destructive} style={{ flex: 1 }}>{resendResult.text}</Small>
                 </View>
               )}
+              {!!waitUntil && <SupportLink onPress={contactSupport} />}
             </View>
           </Rise>
+
+          {!!expiresAt && !codeEnded && (
+            <Rise delay={400}>
+              <View testID="code-expiry" style={s.metaCard}>
+                <View style={s.metaHead}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Clock size={15} color={expiryColor} />
+                    <Eyebrow color={expiryColor}>Code expires in</Eyebrow>
+                  </View>
+                  <Text style={[s.countdown, endingSoon && { color: colors.destructive }]}>{formatTime(secondsLeft)}</Text>
+                </View>
+                <CountdownTrack timeLeft={secondsLeft} total={Math.max(codeLife, secondsLeft)} />
+              </View>
+            </Rise>
+          )}
 
           {err && !blocked ? <Small color={colors.destructive} style={{ marginTop: 14, textAlign: "center" }}>{err}</Small> : null}
         </ScrollView>
@@ -438,16 +415,13 @@ const s = StyleSheet.create({
   cellFilled: { borderColor: colors.primary, backgroundColor: colors.secondary + "55" },
   cellCursor: { borderColor: colors.accent, borderWidth: 1.5, backgroundColor: colors.card },
   cellText: { fontFamily: fonts.mono, fontSize: 20, color: colors.foreground },
-  expiry: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 14 },
-  expiryTime: { fontFamily: fonts.mono, fontSize: 14, color: colors.foreground, fontVariant: ["tabular-nums"] },
+  resendRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: 12, rowGap: 4, marginTop: 14 },
+  resendText: { fontFamily: fonts.bold, fontSize: 13, color: colors.mutedFg, fontVariant: ["tabular-nums"] },
+  note: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 10 },
   metaCard: { marginTop: spacing.lg, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, padding: spacing.md },
   metaHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12 },
   countdown: { fontFamily: fonts.mono, fontSize: 15, color: colors.foreground, fontVariant: ["tabular-nums"] },
   track: { height: 6, borderRadius: 3, backgroundColor: colors.surface, overflow: "hidden" },
-  resendItem: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
-  resendResult: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 12 },
-  resendBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: radii.pill, alignItems: "center" },
-  resendBtnActive: { backgroundColor: colors.secondary },
   support: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 14 },
   popupLayer: { zIndex: 20, elevation: 20, alignItems: "center", justifyContent: "center", padding: 28 },
   popup: { width: "100%", maxWidth: 340, borderRadius: radii.xl, backgroundColor: colors.card, padding: 22, alignItems: "center", shadowColor: colors.foreground, shadowOpacity: 0.25, shadowRadius: 30, shadowOffset: { width: 0, height: 14 }, elevation: 14 },
