@@ -8,6 +8,7 @@ import { Eyebrow, H1, Small, Button } from "@/src/components/ui";
 import { MtbLogo } from "@/src/components/MtbLogo";
 import { DnaBackground } from "@/src/components/DnaBackground";
 import { useAuth } from "@/src/auth/AuthContext";
+import { cleanEmail } from "@/src/lib/email";
 
 export default function SignIn() {
   const router = useRouter();
@@ -20,7 +21,7 @@ export default function SignIn() {
 
   const submit = async () => {
     setLoading(true); setError("");
-    try { await signIn(email.trim(), password); }
+    try { await signIn(cleanEmail(email), password); }
     catch (e: any) { setError(e?.response?.data?.detail || "Login failed"); }
     finally { setLoading(false); }
   };

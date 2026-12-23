@@ -14,6 +14,8 @@ export default function VerifyEmail() {
     invited?: string;
     undelivered?: string;
     code_expires_at?: string;
+    resends_used?: string;
+    resend_wait_until?: string;
   }>();
   const channels: string[] = (() => { try { return JSON.parse(params.channels || "[]"); } catch { return []; } })();
   const totalSteps = channels.length + 4;
@@ -26,6 +28,8 @@ export default function VerifyEmail() {
       cooldownSeconds={120}
       codeExpiresAt={Number(params.code_expires_at) || 0}
       undelivered={params.undelivered === "email"}
+      resendsUsed={Number(params.resends_used) || 0}
+      resendWaitUntil={Number(params.resend_wait_until) || 0}
       screensToForm={channels.length || 1}
       step={channels.length + 2}
       totalSteps={totalSteps}

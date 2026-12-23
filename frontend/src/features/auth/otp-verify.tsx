@@ -149,6 +149,8 @@ export function OtpVerifyScreen({
   cooldownSeconds,
   codeExpiresAt = 0,
   undelivered = false,
+  resendsUsed = 0,
+  resendWaitUntil = 0,
   screensToForm,
   step,
   totalSteps,
@@ -164,6 +166,9 @@ export function OtpVerifyScreen({
   codeExpiresAt?: number;
   /** The code could not be sent when registration started: it can be sent again at once. */
   undelivered?: boolean;
+  /** Resends used before this screen was opened again, and until when no new code can be asked for. */
+  resendsUsed?: number;
+  resendWaitUntil?: number;
   /** How many screens back the registration form is. */
   screensToForm: number;
   step: number;
@@ -177,18 +182,20 @@ export function OtpVerifyScreen({
   const inputRef = useRef<TextInput>(null);
   const [otp, setOtp] = useState("");
   const [timeLeft, setTimeLeft] = useState(undelivered ? 0 : cooldownSeconds);
-  const [resendCount, setResendCount] = useState(0);
+  const [resendCount, setResendCount] = useState(resendsUsed % MAX_RESEND);
   const [resending, setResending] = useState(false);
   const [resendResult, setResendResult] = useState<{ ok: boolean; text: string } | undefined>();
   // This code can no longer be used (too many wrong tries, or too old); a new one can.
   const [codeEnded, setCodeEnded] = useState(false);
   const [expiresAt, setExpiresAt] = useState(undelivered ? 0 : codeExpiresAt);
   // After the last resend: when a new code can be asked for again.
-  const [waitUntil, setWaitUntil] = useState(0);
+  const [waitUntil, setWaitUntil] = useState(resendWaitUntil);
   const [clock, setClock] = useState(() => Date.now());
   const [registrationMissing, setRegistrationMissing] = useState(false);
   const [err, setErr] = useState(undelivered ? `The code could not be sent to your ${channel}. Tap Resend to try again.` : "");
   const [loading, setLoading] = useState(false);
+  // Done: coming back to this screen only offers to go on.
+  const [verified, setVerified] = useState(false);
 
   useEffect(() => {
     if (timeLeft <= 0) return;
@@ -207,7 +214,7 @@ export function OtpVerifyScreen({
       const time = Date.now();
       setClock(time);
       if (waitUntil && time >= waitUntil) { setWaitUntil(0); setResendCount(0); setResendResult(undefined); }
-      if (expiresAt && !codeEnded && time >= expiresAt) { setCodeEnded(true); setOtp(""); setErr(EXPIRED); }
+      if (expiresAt && !codeEnded && time >= expiresAt) { setCodeEnded(true); setOtp(""); setResendResult(undefined); setErr(EXPIRED); }
     };
     tick();
     const t = setInterval(tick, 1000);
@@ -250,6 +257,8 @@ export function OtpVerifyScreen({
       const { data } = await api.post("/auth/register/verify", body);
       setExpiresAt(0); // used: coming back to this screen must not show it as expired
       setWaitUntil(0);
+      setVerified(true);
+      setResendResult(undefined);
       onVerified(data);
     } catch (e: any) {
       const detail = String(e?.response?.data?.detail || "");
@@ -259,6 +268,7 @@ export function OtpVerifyScreen({
       } else if (e?.response?.status === 429 || normalized.includes("expired")) {
         setCodeEnded(true);
         setOtp("");
+        setResendResult(undefined);
         setErr(e?.response?.status === 429
           ? "Too many incorrect tries with this code. Tap Resend to get a new one."
           : EXPIRED);
@@ -308,7 +318,7 @@ export function OtpVerifyScreen({
         <AuthHeader
           eyebrow={`Step ${step} of ${totalSteps}`}
           title={channel === "phone" ? "Verify your phone number" : "Verify your email"}
-          subtitle={invalid ? undefined : `Enter the code we sent to ${destination} — this keeps your account secure.`}
+          subtitle={invalid || verified ? undefined : `Enter the code we sent to ${destination} — this keeps your account secure.`}
           onBack={goBack}
           step={step}
           totalSteps={totalSteps}
@@ -317,7 +327,7 @@ export function OtpVerifyScreen({
         <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           <Rise delay={200}>
             <View style={s.otpPanel}>
-              <OtpCells inputRef={inputRef} channel={channel} destination={destination} value={otp} onChange={(code) => { setOtp(code); setErr(""); }} />
+              <OtpCells inputRef={inputRef} channel={channel} destination={destination} value={otp} onChange={(code) => { if (verified) return; setOtp(code); setErr(""); }} />
               {!!expiresAt && !codeEnded && (
                 <View style={s.expiry}>
                   <Clock size={14} color={secondsLeft <= 60 ? colors.destructive : colors.mutedFg} />
@@ -330,7 +340,12 @@ export function OtpVerifyScreen({
 
           <Rise delay={400}>
             <View style={s.metaCard}>
-              {waitUntil ? (
+              {verified ? (
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <Check size={14} color={colors.success} strokeWidth={3} />
+                  <Small color={colors.success}>{`Your ${channel === "phone" ? "phone number" : "email"} is verified.`}</Small>
+                </View>
+              ) : waitUntil ? (
                 <>
                   <View style={s.metaHead}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -384,12 +399,12 @@ export function OtpVerifyScreen({
             </View>
           </Rise>
 
-          {err ? <Small color={colors.destructive} style={{ marginTop: 14, textAlign: "center" }}>{err}</Small> : null}
+          {err && !blocked ? <Small color={colors.destructive} style={{ marginTop: 14, textAlign: "center" }}>{err}</Small> : null}
         </ScrollView>
 
         <View style={s.footer}>
           <Springy onPress={verify} disabled={!complete || blocked || codeEnded} style={[s.cta, !complete || blocked || codeEnded ? { backgroundColor: colors.surface } : { backgroundColor: colors.primary }]}>
-            <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: !complete || blocked || codeEnded ? colors.mutedFg : colors.primaryFg }}>{loading ? "Verifying…" : "Verify OTP"}</Text>
+            <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: !complete || blocked || codeEnded ? colors.mutedFg : colors.primaryFg }}>{loading ? "Verifying…" : verified ? "Continue" : "Verify OTP"}</Text>
           </Springy>
         </View>
       </KeyboardAvoidingView>

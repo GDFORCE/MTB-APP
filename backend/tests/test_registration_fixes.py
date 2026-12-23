@@ -247,7 +247,7 @@ def test_smo_role_and_department_per_hospital(codes):
 @pytest.mark.parametrize('email', [
     '.rahul@gmail.com', 'rahul.@gmail.com', 'rahul..sharma@gmail.com', 'rahul@gmail.com.',
     *(f'ra{c}hul@gmail.com' for c in ' ,<>()[]":;\\@'),
-    'rahul@gmail.123', 'ra\u200bhul@gmail.com', 'rahul😀@gmail.com', 'ra’hul@gmail.com', 'a' * 65 + '@gmail.com'])
+    'rahul@gmail.123', 'rahul@gmail.c', '<rahul@gmail.com>', 'Rahul <rahul@gmail.com>', 'ra\u200bhul@gmail.com', 'rahul😀@gmail.com', 'ra’hul@gmail.com', 'a' * 65 + '@gmail.com'])
 def test_an_email_that_cannot_exist_is_refused(codes, email):
     async def flow():
         user = {'id': str(uuid.uuid4()), 'full_name': 'Asha Rao', 'role': 'pi', 'email': f'{uuid.uuid4().hex}@example.com'}
@@ -337,4 +337,79 @@ def test_after_the_last_resend_there_is_a_wait_and_then_new_resends(codes):
             assert await server.db.otp_throttle.find_one(key)
             assert (await verify(cli, rid, 'phone', codes['phone'])).status_code == 200
             assert not await server.db.otp_throttle.find_one(key)
+    run(flow())
+
+
+def test_a_verified_phone_gets_no_more_codes_and_no_wait(codes):
+    async def flow():
+        async with client() as cli:
+            r, body = await start(cli)
+            rid = r.json()['registration_id']
+            for _ in range(3):
+                await resend(cli, rid, 'email')
+            r = await verify(cli, rid, 'phone', codes['phone'])
+            # The email screen, opened again, shows how it stands.
+            assert r.json()['resend_counts']['email'] == 3 and 0 < r.json()['resend_wait']['email'] <= server.OTP_RESEND_WAIT_SEC
+            r = await resend(cli, rid, 'phone')
+            assert r.status_code == 400 and 'already verified' in r.json()['detail']
+            assert not await server.db.otp_throttle.find_one({'_id': f"resend-wait:{body['phone']}"})
+    run(flow())
+
+
+def test_a_code_that_was_never_sent_can_be_sent_at_once(codes):
+    async def flow():
+        async with client() as cli:
+            codes.fail = {'email'}
+            rid = (await start(cli))[0].json()['registration_id']
+            codes.fail = set()
+            ask = {'registration_id': rid, 'channel': 'email'}
+            assert (await cli.post('/api/auth/register/resend', json=ask)).status_code == 200
+            assert (await cli.post('/api/auth/register/resend', json=ask)).status_code == 429
+    run(flow())
+
+
+@pytest.mark.parametrize('role, kept', [('PI', True), ('Administrative', False), ('Research Team', False)])
+def test_a_site_department_is_saved_only_for_a_pi(codes, role, kept):
+    async def flow():
+        async with client() as cli:
+            r, body = await start(cli, role='site', profile={'designation': 'Lead', 'orgAddress': 'Hyderabad',
+                                                             'hospitalType': 'Private', 'role': role, 'department': 'Cardiology'})
+            assert r.status_code == 200, r.text
+            saved = await server.db.pending_registrations.find_one({'id': r.json()['registration_id']})
+            assert ('department' in saved['profile']) is kept
+    run(flow())
+
+
+def test_a_code_ended_by_wrong_tries_has_no_time_left(codes):
+    async def flow():
+        async with client() as cli:
+            rid = (await start(cli))[0].json()['registration_id']
+            for _ in range(server.OTP_MAX_VERIFY_ATTEMPTS):
+                await verify(cli, rid, 'email', wrong(codes['email']))
+            assert (await verify(cli, rid, 'phone', codes['phone'])).json()['code_expires_in'] == {'email': 0}
+            await resend(cli, rid, 'email')
+            assert (await verify(cli, rid, 'phone', '123456')).json()['code_expires_in']['email'] > 0
+    run(flow())
+
+
+def test_going_back_to_the_form_does_not_give_new_resends(codes):
+    async def flow():
+        async with client() as cli:
+            r, body = await start(cli)
+            assert r.json()['resend_counts'] == {'email': 0, 'phone': 0}
+            for _ in range(2):
+                await resend(cli, r.json()['registration_id'], 'phone')
+            again, _ = await start(cli, phone=body['phone'], email=body['email'])
+            assert again.json()['resend_counts'] == {'email': 0, 'phone': 2}
+            # Another email with the same phone: only the phone's resends are used.
+            other, _ = await start(cli, phone=body['phone'])
+            assert other.json()['resend_counts'] == {'email': 0, 'phone': 2}
+            third = await resend(cli, other.json()['registration_id'], 'phone')
+            assert third.json()['resend_count'] == 3 and third.json()['resend_wait'] == server.OTP_RESEND_WAIT_SEC
+            assert (await start(cli, phone=body['phone']))[0].status_code == 429
+            # Another person, and the same phone after the wait, start with none used.
+            assert (await start(cli))[0].json()['resend_counts']['phone'] == 0
+            await server.db.otp_throttle.update_one({'_id': f"resend-wait:{body['phone']}"},
+                                                    {'$set': {'expires_at': server.now() - timedelta(seconds=1)}})
+            assert (await start(cli, phone=body['phone']))[0].json()['resend_counts']['phone'] == 0
     run(flow())

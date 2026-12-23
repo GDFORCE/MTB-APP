@@ -17,8 +17,8 @@ from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
 import os, re, json, logging, uuid, asyncio, hashlib, secrets, time, unicodedata
 from pathlib import Path
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, validate_email
-from typing import Any, List, Optional, Dict, Literal
+from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, validate_email
+from typing import Annotated, Any, List, Optional, Dict, Literal
 from datetime import datetime, date, timezone, timedelta
 from passlib.context import CryptContext
 import jwt
@@ -83,6 +83,16 @@ def normalize_email(value: Optional[str]) -> Optional[str]:
     return clean or None
 
 
+def _without_brackets(value):
+    if isinstance(value, str) and ('<' in value or '>' in value):
+        raise ValueError('An email address cannot contain < or >')
+    return value
+
+
+# The library alone reads "Asha <asha@site.in>" as asha@site.in.
+PlainEmail = Annotated[EmailStr, BeforeValidator(_without_brackets)]
+
+
 def _real_email(value: str) -> str:
     """A newly typed email, checked as the app does (`frontend/src/lib/email.ts`).
     The library alone lets an emoji, a curly quote or a very long name through."""
@@ -90,7 +100,7 @@ def _real_email(value: str) -> str:
         email = validate_email(value)[1].lower()
     except ValueError:
         email = ''
-    if not email or len(email.split('@')[0]) > 64 or any(
+    if len(email.rsplit('.', 1)[-1]) < 2 or len(email.split('@')[0]) > 64 or any(
             unicodedata.category(ch)[0] not in 'LMN' and ch not in "@.!#$%&'*+/=?^_`{|}~-" for ch in value.strip()):
         raise HTTPException(400, 'Please enter a valid email address.')
     return email
@@ -205,7 +215,7 @@ def normalize_registration_profile(role: str, profile: Optional[Dict]) -> Dict:
 Role = Literal['sponsor', 'cro', 'smo', 'site', 'pi', 'crc', 'patient', 'admin']
 
 class RegisterIn(BaseModel):
-    email: EmailStr
+    email: PlainEmail
     password: str
     full_name: str
     role: Role
@@ -220,7 +230,7 @@ class RegisterStartIn(BaseModel):
     # Password is optional: in the design flow, OTP is verified BEFORE the password
     # is set. When omitted here, the account is created later via /register/complete.
     password: Optional[str] = None
-    email: Optional[EmailStr] = None
+    email: Optional[PlainEmail] = None
     phone: Optional[str] = None
     organization: Optional[str] = None
     security_question: Optional[str] = None
@@ -234,7 +244,7 @@ class RegisterStartIn(BaseModel):
     terms_version: Optional[str] = Field(default=None, max_length=20)
 
 class RegisterAvailabilityIn(BaseModel):
-    email: Optional[EmailStr] = None
+    email: Optional[PlainEmail] = None
     phone: Optional[str] = None
 
 class RegisterVerifyIn(BaseModel):
@@ -269,7 +279,7 @@ class LogoutIn(BaseModel):
     refresh_token: Optional[str] = Field(default=None, min_length=32, max_length=512)
 
 class ForgotIn(BaseModel):
-    email: Optional[EmailStr] = None
+    email: Optional[PlainEmail] = None
     phone: Optional[str] = None
 
 
@@ -279,7 +289,7 @@ class ForgotVerifyIn(BaseModel):
 
 
 class LoginSupportStartIn(BaseModel):
-    email: EmailStr
+    email: PlainEmail
     subject: str = Field(min_length=3, max_length=120)
     description: str = Field(min_length=10, max_length=2000)
 
@@ -290,7 +300,7 @@ class LoginSupportVerifyIn(BaseModel):
 
 
 class ResetIn(BaseModel):
-    email: Optional[EmailStr] = None
+    email: Optional[PlainEmail] = None
     phone: Optional[str] = None
     recovery_id: Optional[str] = None
     otp: str
@@ -302,7 +312,7 @@ class PasswordResetLinkIn(BaseModel):
 
 class ProfileUpdateIn(BaseModel):
     full_name: Optional[str] = None
-    email: Optional[EmailStr] = None
+    email: Optional[PlainEmail] = None
     phone: Optional[str] = None
     dob: Optional[str] = None
     gender: Optional[str] = None
@@ -333,7 +343,7 @@ class TicketMessageIn(BaseModel):
 class EmergencyContactIn(BaseModel):
     name: str = Field(min_length=1)
     phone: str = Field(min_length=6)
-    email: Optional[EmailStr] = None
+    email: Optional[PlainEmail] = None
     instructions: Optional[str] = ''
 
 class TrialIn(BaseModel):
@@ -386,7 +396,7 @@ class SponsorTrialSiteIn(BaseModel):
     hospital_type: Optional[Literal['Private', 'Government']] = 'Private'
     department: Optional[str] = ''
     pi_name: str = Field(min_length=1)
-    pi_email: EmailStr
+    pi_email: PlainEmail
     pi_phone: Optional[str] = ''
     target_enrollment: Optional[int] = Field(default=None, ge=0)
     access_type: Literal['full', 'restricted', 'view_only'] = 'full'
@@ -480,7 +490,7 @@ class VisitUpdate(BaseModel):
 
 class PatientIn(BaseModel):
     full_name: str
-    email: Optional[EmailStr] = None
+    email: Optional[PlainEmail] = None
     phone: Optional[str] = ''
     trial_id: str
     pi_id: Optional[str] = None
@@ -1588,10 +1598,13 @@ async def _enforce_rate_limit(identifier: str):
             upsert=True,
         )
 
+async def _resend_wait_left(target: str) -> int:
+    doc = await db.otp_throttle.find_one({'_id': f'resend-wait:{target.lower()}'})
+    return max(0, int((doc['expires_at'] - now()).total_seconds())) if doc else 0
+
 async def _enforce_resend_wait(target: str):
     """After the last resend no code goes to this phone or email for a while, also not by starting sign-up again."""
-    doc = await db.otp_throttle.find_one({'_id': f'resend-wait:{target.lower()}'})
-    left = int((doc['expires_at'] - now()).total_seconds()) if doc else 0
+    left = await _resend_wait_left(target)
     if left > 0:
         raise HTTPException(429, f'Maximum resend limit reached. Please try again in {left // 60 + 1} minute(s).',
                             headers={'Retry-After': str(left)})
@@ -2063,6 +2076,8 @@ async def register_start(body: RegisterStartIn, request: Request):
         await _settle_typed_department(profile)
     else:
         profile.pop('department_is_custom', None)
+        if registration_entity_role == 'site':
+            profile.pop('department', None)  # asked only of a PI
     if not invitation and registration_entity_role == 'smo':
         for hospital in smo_hospitals:
             await _settle_typed_department(hospital)
@@ -2118,6 +2133,15 @@ async def register_start(body: RegisterStartIn, request: Request):
     if email:
         await _enforce_rate_limit(email)
 
+    # Going back to the form and on again does not give new resends for the same phone or email.
+    resend_counts = {ch: 0 for ch in channels}
+    for ch, target in (('phone', phone), ('email', email)):
+        if ch in channels:
+            async for earlier in db.pending_registrations.find({ch: target}, {'resend_counts': 1}):
+                resend_counts[ch] = max(resend_counts[ch], int((earlier.get('resend_counts') or {}).get(ch, 0)))
+            if resend_counts[ch] >= OTP_MAX_RESENDS:
+                resend_counts[ch] = 0  # the wait after the last one is over, or it would have been refused above
+
     # Drop any earlier in-flight attempt for these identifiers so they can't pile up.
     await db.pending_registrations.delete_many({'$or': [
         *([{'phone': phone}] if phone else []),
@@ -2152,7 +2176,7 @@ async def register_start(body: RegisterStartIn, request: Request):
         'email_verified': bool(invitation and invitation.get('email')),
         'phone_verified': False,
         'send_count': len(channels),
-        'resend_counts': {ch: 0 for ch in channels},
+        'resend_counts': resend_counts,
         'last_sent_at': now(),
         'created_at': now(),
         'expires_at': now() + timedelta(minutes=REGISTER_SESSION_TTL_MIN),
@@ -2198,6 +2222,7 @@ async def register_start(body: RegisterStartIn, request: Request):
         'expires_in': otp_service.OTP_TTL_MIN * 60,
         'resend_cooldown': OTP_RESEND_COOLDOWN_SEC,
         'undelivered': undelivered,
+        'resend_counts': resend_counts,
     }
 
 @api.post('/auth/register/verify')
@@ -2236,7 +2261,11 @@ async def register_verify(body: RegisterVerifyIn):
         # The other code was sent at the start too, so part of its time is already used.
         left = {ch: max(0, int((pending[f'{ch}_code_expires_at'] - now()).total_seconds())) for ch in pending['channels']
                 if not pending.get(f'{ch}_verified') and pending.get(f'{ch}_code_expires_at')}
+        # A code with no tries left has ended, however much time it had.
+        left.update({ch: 0 for ch in left if pending.get(f'{ch}_attempts', 0) >= OTP_MAX_VERIFY_ATTEMPTS})
+        waits = {ch: await _resend_wait_left(pending[ch]) for ch in pending['channels'] if not pending.get(f'{ch}_verified')}
         return {'verified': False, 'channels': pending['channels'], 'code_expires_in': left,
+                'resend_counts': pending.get('resend_counts') or {}, 'resend_wait': waits,
                 'email_verified': pending.get('email_verified', False),
                 'phone_verified': pending.get('phone_verified', False)}
 
@@ -2326,9 +2355,12 @@ async def register_resend(body: RegisterResendIn):
         raise HTTPException(400, 'Your registration session expired. Please restart registration.')
     if body.channel not in pending['channels']:
         raise HTTPException(400, 'Channel not used for this registration')
+    if pending.get(f'{body.channel}_verified'):
+        raise HTTPException(400, f"This {'email' if body.channel == 'email' else 'phone number'} is already verified.")
 
     last_sent = pending.get('last_sent_at')
-    if last_sent and (now() - last_sent).total_seconds() < OTP_RESEND_COOLDOWN_SEC:
+    # A code that never went out can be sent at once.
+    if last_sent and pending.get(f'{body.channel}_code_expires_at') and (now() - last_sent).total_seconds() < OTP_RESEND_COOLDOWN_SEC:
         wait = OTP_RESEND_COOLDOWN_SEC - int((now() - last_sent).total_seconds())
         raise HTTPException(429, f'Please wait {wait}s before requesting another code.')
     target = pending['email'] if body.channel == 'email' else pending['phone']
@@ -3895,7 +3927,7 @@ async def sponsor_trial_detail(trial_id: str, user=Depends(current_user)):
 
 @api.get('/sponsor/pi-lookup',
          dependencies=[Depends(require_roles('sponsor', 'cro'))])
-async def sponsor_pi_lookup(email: EmailStr, user=Depends(current_user)):
+async def sponsor_pi_lookup(email: PlainEmail, user=Depends(current_user)):
     """Resolve an exact PI email for an organization-admin site assignment."""
     if not user.get('org_admin'):
         raise HTTPException(403, 'Only an organization admin can look up PIs')
@@ -10612,7 +10644,7 @@ async def get_adherence(patient_id: Optional[str] = None,
 INVITE_TTL_DAYS = 3
 
 class InvitationIn(BaseModel):
-    email: Optional[EmailStr] = None
+    email: Optional[PlainEmail] = None
     phone: Optional[str] = None
     full_name: Optional[str] = ''
     designation: Optional[str] = ''
@@ -10842,7 +10874,7 @@ class ShareSiteIn(BaseModel):
 class ShareIn(BaseModel):
     trial_id: str
     via: Literal['email', 'link', 'pdf', 'in_app'] = 'in_app'
-    recipients: List[EmailStr] = []
+    recipients: List[PlainEmail] = []
     sites: List[ShareSiteIn] = []
     message: Optional[str] = Field(default='', max_length=300)
     document_id: Optional[str] = None

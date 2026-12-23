@@ -4,6 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Check, ClipboardCheck, ShieldCheck, Building2, Mail, ChevronDown } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
 import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
 import { codeExpiry } from "@/src/features/auth/otp-verify";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
@@ -424,6 +425,8 @@ export default function Register() {
   const [checkingOrg, setCheckingOrg] = useState(false);
   const [startingVerification, setStartingVerification] = useState(false);
   const [err, setErr] = useState("");
+  // What was refused no longer holds once something is changed.
+  useEffect(() => setErr(""), [fld, smoHospitals, phoneCountry]);
 
   // ── Live org directory lookup (debounced) ─────────────────────────────────
   const [orgMatches, setOrgMatches] = useState<Org[]>([]);
@@ -619,12 +622,11 @@ export default function Register() {
           invited: isInvite ? "1" : "",
           undelivered: (data.undelivered || []).join(","),
           code_expires_at: codeExpiry(data.expires_in),
+          resends_used: String(data.resend_counts?.phone || 0),
         },
       });
     } catch (error: any) {
-      // A refused field comes back as a list, which cannot be shown as it is.
-      const detail = error?.response?.data?.detail;
-      setErr(typeof detail === "string" ? detail : "Could not start verification. Please check your details and try again.");
+      setErr(errorText(error, "Could not start verification. Please check your details and try again."));
     } finally {
       setStartingVerification(false);
     }
@@ -997,7 +999,7 @@ export default function Register() {
                       <>
                         <Field label="Hospital Type" required error={fieldError("hospitalType")}><Select value={fld.hospitalType} placeholder="Select hospital type" options={["Private", "Government"]} onChange={up("hospitalType")} /></Field>
                         <Field label="Role" required error={fieldError("role")}>
-                          <Select value={fld.role} placeholder="Select role" options={HOSPITAL_ROLES} onChange={up("role")} />
+                          <Select value={fld.role} placeholder="Select role" options={HOSPITAL_ROLES} onChange={(role) => { up("role")(role); if (role !== "PI") setFld((current) => ({ ...current, department: "", departmentOther: "" })); }} />
                         </Field>
                         {fld.role === "PI" && (
                           <DepartmentFields

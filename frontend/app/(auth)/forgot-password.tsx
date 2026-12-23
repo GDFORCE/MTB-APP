@@ -5,6 +5,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, CheckCircle2, Eye, EyeOff, HelpCircle, Mail, Phone, RotateCw } from "lucide-react-native";
 import { colors, fonts, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Button, Card } from "@/src/components/ui";
+import { errorText } from "@/src/api/errorText";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
 import { CodeInput } from "@/src/components/CodeInput";
@@ -68,7 +69,7 @@ export default function ForgotPassword() {
   // Accept any country: a typed "+<code>" picks the country, a bare number is Indian.
   const typedPhone = splitE164(email);
   const normalizedPhone = normalizePhone(typedPhone.national, typedPhone.country.code);
-  const emailValid = !emailProblem(normalizedEmail);
+  const emailValid = !emailProblem(normalizedEmail, true);
   const contactValid = email.includes("@") ? emailValid : !!normalizedPhone;
   const otpValid = /^\d{6}$/.test(otp);
   const rules = {
@@ -100,7 +101,7 @@ export default function ForgotPassword() {
       setStep("otp");
       setTimeout(() => otpRef.current?.focus(), 120);
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || "We couldn't send the code. Please try again.");
+      setErr(errorText(e, "We couldn't send the code. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -119,7 +120,7 @@ export default function ForgotPassword() {
       if (user) await signOut().catch(() => undefined);
       setStep("success");
     } catch (e: any) {
-      const message = e?.response?.data?.detail || "Password reset failed.";
+      const message = errorText(e, "Password reset failed.");
       setErr(message);
       if (/expired|incorrect attempts|invalid otp/i.test(message)) setStep("otp");
     } finally {
@@ -138,13 +139,13 @@ export default function ForgotPassword() {
       });
       setStep("password");
     } catch (e: any) {
-      const detail = e?.response?.data?.detail;
+      const detail = errorText(e, "We couldn't verify the code. Please try again.");
       setErr(
-        /invalid otp/i.test(detail || "")
+        /invalid otp/i.test(detail)
           ? "Invalid OTP. Please enter the correct OTP."
-          : detail || "We couldn't verify the code. Please try again."
+          : detail
       );
-      if (/invalid otp/i.test(detail || "")) { setOtp(""); openKeyboard(otpRef.current); }
+      if (/invalid otp/i.test(detail)) { setOtp(""); openKeyboard(otpRef.current); }
     } finally {
       setLoading(false);
     }
@@ -189,7 +190,7 @@ export default function ForgotPassword() {
                   style={s.input}
                 />
               </View>
-              {!!email && !contactValid && <Small color={colors.destructive} style={s.inlineError}>{email.includes("@") ? emailProblem(email) : "Enter a valid email or 10-digit Indian phone number."}</Small>}
+              {!!email && !contactValid && <Small color={colors.destructive} style={s.inlineError}>{email.includes("@") ? emailProblem(email, true) : "Enter a valid email or 10-digit Indian phone number."}</Small>}
             </Card>
             {!!err && <Small color={colors.destructive} style={s.error}>{err}</Small>}
             <View style={s.bottom}>

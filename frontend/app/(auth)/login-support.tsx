@@ -14,6 +14,7 @@ import { useRouter } from "expo-router";
 import { ArrowLeft, CheckCircle2, LifeBuoy, RotateCw } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { CodeInput } from "@/src/components/CodeInput";
+import { errorText } from "@/src/api/errorText";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { openKeyboard } from "@/src/lib/openKeyboard";
 import { Body, Button, Eyebrow, H1, Small } from "@/src/components/ui";
@@ -25,11 +26,6 @@ const MAX_RESENDS = 3;
 // Independent of the OTP's own validity — just a cooldown that stops the
 // Resend button from being spammed against the API. This flow is email-only.
 const RESEND_COOLDOWN_SEC = 120;
-
-function errorMessage(error: any, fallback: string) {
-  const detail = error?.response?.data?.detail;
-  return typeof detail === "string" ? detail : fallback;
-}
 
 function maskEmail(value: string) {
   const [name, domain] = value.split("@");
@@ -82,7 +78,7 @@ export default function LoginSupport() {
 
   const startRequest = async (isResend = false) => {
     if (!detailsValid || loading) return;
-    if (emailProblem(email)) { setError(emailProblem(email)); return; }
+    if (emailProblem(email, true)) { setError(emailProblem(email, true)); return; }
     setLoading(true);
     setError("");
     try {
@@ -98,7 +94,7 @@ export default function LoginSupport() {
       if (isResend) setResends((current) => current + 1);
       setStep("verify");
     } catch (e: any) {
-      setError(errorMessage(e, "We couldn't start your support request. Please try again."));
+      setError(errorText(e, "We couldn't start your support request. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -116,7 +112,7 @@ export default function LoginSupport() {
       setTicketId(response.data.ticket_id || "");
       setStep("success");
     } catch (e: any) {
-      const message = errorMessage(e, "We couldn't verify the code. Please try again.");
+      const message = errorText(e, "We couldn't verify the code. Please try again.");
       setError(message);
       if (/invalid otp/i.test(message)) { setOtp(""); openKeyboard(otpRef.current); }
     } finally {

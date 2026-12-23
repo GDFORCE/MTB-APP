@@ -33,6 +33,13 @@ test("real addresses are accepted", () => {
     assert.equal(emailProblem(typed), "", typed);
 });
 
+test("an account that already has a curly quote in its email can still ask for a code", () => {
+  assert.notEqual(emailProblem("sean.o\u2019brien@site.org"), "");
+  assert.equal(emailProblem("sean.o\u2019brien@site.org", true), "");
+  for (const typed of ["a,b@gmail.com", "a<b@gmail.com", "a\\b@gmail.com", "a..b@gmail.com", ".a@gmail.com", "a b@gmail.com"])
+    assert.notEqual(emailProblem(typed, true), "", typed);
+});
+
 test("hidden characters from copy and paste are taken out", () => {
   assert.equal(emailProblem("\uFEFFra\u200Bhul@gmail.com\u200E"), "");
   assert.equal(cleanEmail(" \uFEFFRa\u200Bhul@gmail.com\u200E "), "rahul@gmail.com");
