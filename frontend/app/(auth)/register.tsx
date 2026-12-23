@@ -886,17 +886,6 @@ export default function Register() {
                     error={!!fieldError("phone")}
                   />
                 </Field>
-                {!isInvite && variant === "site" && (
-                  <Field label="Role" required error={fieldError("role")}>
-                    <Select
-                      value={fld.role}
-                      placeholder="Select role"
-                      options={HOSPITAL_ROLES}
-                      onChange={up("role")}
-                    />
-                  </Field>
-                )}
-
                 <SectionRow title="Organization" />
                 <Field label={variant === "smo" ? "SMO Name" : "Organization Name"} required error={fieldError("orgName")}>
                   <Input
@@ -1010,6 +999,9 @@ export default function Register() {
                     {variant === "site" && (
                       <>
                         <Field label="Hospital Type" required error={fieldError("hospitalType")}><Select value={fld.hospitalType} placeholder="Select hospital type" options={["Private", "Government"]} onChange={up("hospitalType")} /></Field>
+                        <Field label="Role" required error={fieldError("role")}>
+                          <Select value={fld.role} placeholder="Select role" options={HOSPITAL_ROLES} onChange={up("role")} />
+                        </Field>
                         {fld.role === "PI" && (
                           <DepartmentFields
                             value={fld as DepartmentChoice}
