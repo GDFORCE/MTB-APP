@@ -18,6 +18,7 @@ import {
 } from "@/src/features/auth/registration-validation";
 import { GoogleHospitalPrediction, GooglePlacePrediction, useGooglePlaces, useHospitalPlaces } from "@/src/features/auth/use-hospital-places";
 import { sanitizeAddress, sanitizeDesignation, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
+import { DEFAULT_DEPARTMENT_OPTIONS, sameDepartment, withoutDuplicates } from "@/src/lib/departments";
 
 // ── Role → header label + which form variant to render ──────────────────────
 const labelMap: Record<string, string> = {
@@ -25,16 +26,6 @@ const labelMap: Record<string, string> = {
   site: "Site / Hospital", pi: "Site / Hospital", crc: "Site / Hospital",
   patient: "Patient",
 };
-const DEFAULT_DEPARTMENT_OPTIONS = [
-  "Emergency Medicine", "Internal Medicine", "General Surgery", "Critical Care / Intensive Care",
-  "Cardiology", "Gastroenterology", "Pulmonology", "Nephrology", "Neurology", "Endocrinology",
-  "Haematology", "Infectious Diseases", "Allergy & Immunology", "Clinical Pharmacology", "Medical Genetics",
-  "Orthopaedic Surgery", "Neurosurgery", "Cardiothoracic Surgery", "Urology", "Otolaryngology (ENT)",
-  "Vascular Surgery", "Plastic & Reconstructive Surgery", "Colorectal Surgery", "Transplant Surgery", "Paediatric Surgery",
-  "Paediatrics", "Obstetrics & Gynaecology (OB/GYN)", "Geriatrics", "Family Medicine",
-  "Oncology", "Dermatology", "Psychiatry", "Rheumatology", "Ophthalmology", "Physical Medicine & Rehabilitation",
-  "Radiology", "Nuclear Medicine", "Pathology", "Anaesthesiology", "Pain Medicine", "Palliative Care", "Sleep Medicine",
-];
 function variantFor(role?: string): RegistrationVariant {
   if (role === "smo") return "smo";
   if (role === "site" || role === "pi" || role === "crc") return "site";
@@ -360,7 +351,7 @@ export default function Register() {
           : [];
         const combined = [...DEFAULT_DEPARTMENT_OPTIONS, ...published, ...privateValues]
           .filter((value): value is string => typeof value === "string" && !!value.trim());
-        setDepartmentOptions(Array.from(new Set(combined)));
+        setDepartmentOptions(withoutDuplicates(combined));
       })
       .catch(() => {
         // Keep the built-in catalogue when the optional master-data lookup fails.
@@ -494,6 +485,8 @@ export default function Register() {
     && fld.role === "PI"
     && fld.department === OTHER_DEPARTMENT
     && !fld.departmentOther?.trim();
+  // "cardiology" is the Cardiology already in the list: that one is used and nothing goes to the admin.
+  const listedDepartment = fld.department === OTHER_DEPARTMENT ? sameDepartment(fld.departmentOther || "", departmentOptions) : undefined;
   const canContinue = declarationAccepted && termsAccepted && validation.valid && smoHospitalsValid && !customDepartmentMissing && !checkingAvailability && !availabilityErrors.email && !availabilityErrors.phone;
   const fieldError = (key: keyof RegistrationErrors) =>
     availabilityErrors[key] || (submitted || touched[key] ? validation.errors[key] : undefined);
@@ -512,8 +505,8 @@ export default function Register() {
     const registrationPayload: Record<string, any> = { ...validation.normalized };
     if (variant === "site") {
       if (fld.role === "PI" && fld.department === OTHER_DEPARTMENT) {
-        registrationPayload.department = fld.departmentOther.trim();
-        registrationPayload.department_is_custom = true;
+        registrationPayload.department = listedDepartment || fld.departmentOther.trim();
+        if (!listedDepartment) registrationPayload.department_is_custom = true;
       }
       delete registrationPayload.departmentOther;
     }
@@ -961,6 +954,11 @@ export default function Register() {
                                   maxLength={120}
                                   style={customDepartmentMissing && submitted ? f.inputError : undefined}
                                 />
+                                {listedDepartment ? (
+                                  <Small color={colors.success} style={{ marginTop: 6 }}>
+                                    {`"${listedDepartment}" is already in the list, so we'll use that.`}
+                                  </Small>
+                                ) : null}
                               </Field>
                             )}
                           </>

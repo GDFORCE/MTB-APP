@@ -705,6 +705,40 @@ def test_custom_department_is_queued_when_site_registration_completes():
     run(flow())
 
 
+def test_typed_department_already_in_the_list_uses_that_one(monkeypatch):
+    async def no_delivery(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(server, '_deliver_otp', no_delivery)
+    ids = []
+
+    async def start(typed):
+        suffix = uuid.uuid4().hex[:8]
+        async with make_client() as cli:
+            r = await cli.post('/api/auth/register/start', json={
+                'full_name': 'Department Check', 'role': 'pi', 'email': f'dept-{suffix}@example.com',
+                'phone': f'+9198{uuid.uuid4().int % 10**8:08d}', 'password': 'Password1!',
+                'organization': f'Department Site {RUN_ID} {suffix}', 'terms_accepted': True,
+                'profile': {'designation': 'Principal Investigator', 'department': typed, 'department_is_custom': True},
+            })
+        if r.status_code != 200:
+            return r.status_code, r.text
+        ids.append(r.json()['registration_id'])
+        pending = await server.db.pending_registrations.find_one({'id': ids[-1]}, {'_id': 0})
+        return pending['profile']['department'], pending['profile'].get('department_is_custom', False)
+
+    async def flow():
+        try:
+            assert await start(' cardio-LOGY ') == ('Cardiology', False)
+            assert await start('allergy and immunology') == ('Allergy & Immunology', False)
+            assert await start(f'Space Medicine {RUN_ID}') == (f'Space Medicine {RUN_ID}', True)
+            assert (await start('---'))[0] == 400
+        finally:
+            await server.db.pending_registrations.delete_many({'id': {'$in': ids}})
+
+    run(flow())
+
+
 def test_smo_self_registration_requires_and_stores_hospitals(monkeypatch):
     async def no_delivery(*_args, **_kwargs):
         return None

@@ -671,6 +671,54 @@ class TestAdminMasterData:
 
         run(flow())
 
+    def test_same_department_typed_another_way_is_not_added_twice(self, actors):
+        admin_h = actors['admin1'][1]
+        pi, pi_h = actors['pi']
+        listed = f'Sports Cardiology {RUN_ID}'
+
+        async def approve(cli, sid, **body):
+            r = await cli.post(f'/api/admin/master-data/submissions/{sid}/approve', headers=admin_h, json=body)
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        async def flow():
+            first = await self._mk_submission(listed, field_type='department')
+            waiting = await self._mk_submission(f'  sports-CARDIOLOGY {RUN_ID}', field_type='department', submitted_by_id=pi['id'])
+            other = await self._mk_submission(f'Sports Neurology {RUN_ID}', field_type='department')
+            built_in = await self._mk_submission('CARDIOLOGY', field_type='department')
+            async with make_client() as cli:
+                got = await approve(cli, first)
+                assert (got['value'], got['already_listed'], got['also_approved']) == (listed, False, 1)
+                # The person who was waiting with the same department has it now, in the listed spelling.
+                same = await server.db.master_data_submissions.find_one({'id': waiting}, {'_id': 0})
+                assert (same['status'], same['value']) == ('approved', listed)
+                fresh = await server.db.users.find_one({'id': pi['id']}, {'_id': 0})
+                assert fresh['profile']['department'] == listed
+                assert fresh['profile']['department_review_status'] == 'approved'
+                assert (await server.db.master_data_submissions.find_one({'id': other}))['status'] == 'pending'
+
+                later = await self._mk_submission(f'sports cardiology {RUN_ID}.', field_type='department')
+                got = await approve(cli, later)
+                assert (got['value'], got['already_listed']) == (listed, True)
+                # An edit into a department everyone already has adds nothing either.
+                got = await approve(cli, built_in)
+                assert (got['value'], got['already_listed']) == ('Cardiology', True)
+                got = await approve(cli, other, value=f'SPORTS cardiology {RUN_ID}')
+                assert (got['value'], got['already_listed']) == (listed, True)
+                empty = await cli.post(f"/api/admin/master-data/submissions/{await self._mk_submission('x', 'department')}/approve",
+                                       headers=admin_h, json={'value': ' - '})
+                assert empty.status_code in (400, 422), empty.text
+
+                assert await server.db.master_data_values.count_documents({'value': {'$regex': f'cardiology( {RUN_ID})?', '$options': 'i'}}) == 1
+                # A copy saved before this check existed is not shown twice.
+                await server.db.master_data_values.insert_one({
+                    'id': str(uuid.uuid4()), 'fieldType': 'department', 'value': listed.lower(), 'added_at': server.now()})
+                for url, h, rows in (('/api/admin/master-data/values', admin_h, lambda b: [v['value'] for v in b]),
+                                     ('/api/master-data/options', pi_h, lambda b: b['values'])):
+                    r = await cli.get(url, headers=h, params={'fieldType': 'department'})
+                    assert [v for v in rows(r.json()) if v.lower() == listed.lower()] == [listed], url
+        run(flow())
+
 
 # ── Tickets (admin triage) ───────────────────────────────────────────────────
 class TestAdminTickets:

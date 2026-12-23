@@ -35,6 +35,7 @@ from pydantic import BaseModel, EmailStr, Field
 from pymongo import ReturnDocument
 from starlette.concurrency import run_in_threadpool
 
+import master_data
 import notify_service
 import otp_service
 import storage as file_storage
@@ -571,26 +572,41 @@ async def admin_approve_master_data(submission_id: str, body: MasterDataApproveI
     sub = await _find_or_404(db.master_data_submissions, submission_id, 'Submission')
     if sub.get('status') != 'pending':
         raise HTTPException(400, 'This submission has already been actioned')
-    final_value = (body.value or sub['value']).strip()
-    await db.master_data_submissions.update_one({'id': submission_id}, {'$set': {
-        'status': 'approved', 'value': final_value,
-        'actionBy': admin['full_name'], 'actioned_at': now()}})
-    await db.master_data_values.update_one(
-        {'fieldType': sub['fieldType'], 'value': final_value},
-        {'$setOnInsert': {'id': str(uuid.uuid4()), 'added_by': admin['full_name'],
-                          'added_at': now(), 'source_submission': submission_id}},
-        upsert=True)
-    if sub.get('submittedById') and sub.get('fieldType') == 'department':
-        await db.users.update_one({'id': sub['submittedById']}, {'$set': {
-            'profile.department': final_value,
-            'profile.department_is_custom': False,
-            'profile.department_review_status': 'approved',
-        }})
+    typed = ' '.join((body.value or sub['value']).split())
+    if not master_data.value_key(typed):
+        raise HTTPException(400, 'Enter a value using letters')
+    # The same entry typed another way is already in the list: use it, add nothing.
+    listed = await master_data.listed_value(db, sub['fieldType'], typed)
+    final_value = listed or typed
+    if not listed:
+        await db.master_data_values.update_one(
+            {'fieldType': sub['fieldType'], 'value': final_value},
+            {'$setOnInsert': {'id': str(uuid.uuid4()), 'added_by': admin['full_name'],
+                              'added_at': now(), 'source_submission': submission_id}},
+            upsert=True)
+    # Other people waiting with the same entry get the same answer, so the admin decides it once.
+    keys = {master_data.value_key(sub['value']), master_data.value_key(final_value)}
+    waiting = await db.master_data_submissions.find(
+        {'fieldType': sub['fieldType'], 'status': 'pending', 'id': {'$ne': submission_id}}, {'_id': 0}).to_list(5000)
+    same = [row for row in waiting if master_data.value_key(row.get('value')) in keys]
+    for row in (sub, *same):
+        done = await db.master_data_submissions.update_one({'id': row['id'], 'status': 'pending'}, {'$set': {
+            'status': 'approved', 'value': final_value,
+            'actionBy': admin['full_name'], 'actioned_at': now()}})
+        if done.modified_count and row.get('submittedById') and row.get('fieldType') == 'department':
+            await db.users.update_one({'id': row['submittedById']}, {'$set': {
+                'profile.department': final_value,
+                'profile.department_is_custom': False,
+                'profile.department_review_status': 'approved',
+            }})
     await write_audit(admin, 'admin.master_data_approve',
                       f"Approved {sub['fieldType']} value \"{final_value}\""
-                      + (' (edited)' if body.value else ''),
+                      + (' (edited)' if body.value else '')
+                      + (' (already in the list)' if listed else '')
+                      + (f' for {len(same) + 1} people' if same else ''),
                       target_id=submission_id)
-    return {'ok': True, 'id': submission_id, 'status': 'approved', 'value': final_value}
+    return {'ok': True, 'id': submission_id, 'status': 'approved', 'value': final_value,
+            'already_listed': bool(listed), 'also_approved': len(same)}
 
 
 @router.post('/master-data/submissions/{submission_id}/reject')
@@ -618,7 +634,8 @@ async def admin_master_data_values(fieldType: Optional[str] = None):
     q: Dict = {}
     if fieldType:
         q['fieldType'] = fieldType
-    return await db.master_data_values.find(q, {'_id': 0}).sort('value', 1).to_list(1000)
+    rows = await db.master_data_values.find(q, {'_id': 0}).sort('added_at', 1).to_list(5000)
+    return sorted(master_data.without_duplicates(rows), key=lambda row: str(row.get('value') or ''))
 
 
 # ═════════════════════════════════════════════════════════════════════════════

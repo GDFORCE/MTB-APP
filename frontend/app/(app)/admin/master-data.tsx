@@ -122,8 +122,9 @@ export default function AdminMasterData() {
   const approve = async (item: Submission, value?: string) => {
     setBusy(true);
     try {
-      await api.post(`/admin/master-data/submissions/${item.id}/approve`, value ? { value } : {});
-      showToast(`"${value || item.value}" approved to the global list`);
+      const { data } = await api.post(`/admin/master-data/submissions/${item.id}/approve`, value ? { value } : {});
+      const name = data?.value || value || item.value;
+      showToast(data?.already_listed ? `"${name}" is already in the list. No duplicate added` : `"${name}" approved to the global list`);
       setEditItem(null);
       await load();
     } catch (e) {

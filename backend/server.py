@@ -24,6 +24,7 @@ from passlib.context import CryptContext
 import jwt
 
 import audit_trail
+import master_data
 import otp_service
 from chat_realtime import ChatRealtime
 import protocol_extraction as pe
@@ -991,7 +992,8 @@ async def master_data_options(
     """Published values plus pending/rejected values private to the caller."""
     global_rows = await db.master_data_values.find(
         {'fieldType': fieldType}, {'_id': 0, 'value': 1},
-    ).sort('value', 1).to_list(1000)
+    ).sort('added_at', 1).to_list(5000)
+    global_rows = sorted(master_data.without_duplicates(global_rows), key=lambda row: str(row.get('value') or ''))
     private_rows = []
     if user:
         private_rows = await db.master_data_submissions.find({
@@ -1923,8 +1925,15 @@ async def register_start(body: RegisterStartIn):
         if len(custom_department) < 2 or len(custom_department) > 120:
             raise HTTPException(
                 400, 'Specify a department between 2 and 120 characters')
-        profile['department'] = custom_department
-        profile['department_is_custom'] = True
+        if not master_data.value_key(custom_department):
+            raise HTTPException(400, 'Specify a department using letters')
+        # Already in everyone's list, typed another way ("cardiology"): use that entry, nothing to review.
+        listed = await master_data.listed_value(db, 'department', custom_department)
+        profile['department'] = listed or custom_department
+        if listed:
+            profile.pop('department_is_custom', None)
+        else:
+            profile['department_is_custom'] = True
     else:
         profile.pop('department_is_custom', None)
     if not invitation and registration_entity_role == 'smo':
