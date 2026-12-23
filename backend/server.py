@@ -1516,6 +1516,19 @@ def _channel_configured(channel: str) -> bool:
         return bool(os.environ.get('BREVO_API_KEY') and os.environ.get('BREVO_FROM_EMAIL'))
     return bool(os.environ.get('MSG91_AUTHKEY') and os.environ.get('MSG91_TEMPLATE_ID'))
 
+def _new_otp(channel: str) -> str:
+    """A random code, or DEV_OTP_CODE for a channel that cannot send on a developer's own machine.
+
+    The fixed code needs a database on this machine as well as DEV_OTP_MODE: backend/.env has the
+    mode on, and the same file is used to run against the shared Atlas database.
+    """
+    servers = MONGO_URL.split('://', 1)[-1].split('/', 1)[0].rsplit('@', 1)[-1].split(',')
+    local = not ON_RENDER and all(re.fullmatch(r'(localhost|127\.0\.0\.1)(:\d+)?', name) for name in servers)
+    if DEV_OTP_MODE and local and not _channel_configured(channel):
+        return DEV_OTP_CODE
+    return otp_service.generate_code()
+
+
 def required_channels(role: str) -> List[str]:
     """Patients verify by phone only; everyone else verifies email AND phone."""
     return ['phone'] if role == 'patient' else ['email', 'phone']
@@ -2072,7 +2085,7 @@ async def register_start(body: RegisterStartIn):
 
     # Generate codes, store ONLY their hashes, then deliver. If a send fails we
     # raise — nothing is persisted, so the user is never told a code is on its way.
-    codes = {ch: otp_service.generate_code() for ch in channels}
+    codes = {ch: _new_otp(ch) for ch in channels}
     for ch in channels:
         doc[f'{ch}_otp_hash'] = pwd_ctx.hash(codes[ch])
     for ch in channels:
@@ -2230,7 +2243,7 @@ async def register_resend(body: RegisterResendIn):
     target = pending['email'] if body.channel == 'email' else pending['phone']
     await _enforce_rate_limit(target)
 
-    code = otp_service.generate_code()
+    code = _new_otp(body.channel)
     await _deliver_otp(
         body.channel,
         target,
@@ -2276,7 +2289,7 @@ async def change_contact_start(body: ChangeContactStartIn, user=Depends(current_
     # Single pending change per user — a new start supersedes the old one.
     await db.pending_contact_changes.delete_many({'user_id': user['id']})
 
-    code = otp_service.generate_code()
+    code = _new_otp(field)
     doc = {
         'id': str(uuid.uuid4()),
         'user_id': user['id'],
