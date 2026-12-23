@@ -377,7 +377,7 @@ export default function Register() {
   const [orgSearching, setOrgSearching] = useState(false);
   const [showOrgSuggestions, setShowOrgSuggestions] = useState(false);
   const [googleOrgLookupError, setGoogleOrgLookupError] = useState("");
-  const googleOrgEnabled = !isInvite && showOrgSuggestions && (variant === "site" || variant === "sponsor");
+  const googleOrgEnabled = !isInvite && showOrgSuggestions && !isPatient;
   const googleOrgScope = variant === "site" ? "hospitals" : "organizations";
   const {
     predictions: googleOrgMatches,
@@ -388,7 +388,7 @@ export default function Register() {
     getAddress: getGoogleOrgAddress,
   } = useGooglePlaces(fld.orgName || "", googleOrgEnabled, googleOrgScope);
   useEffect(() => {
-    // Sites use Google as their only visible suggestion source. Sponsor/CRO
+    // Sites use Google as their only visible suggestion source. Sponsor/CRO/SMO
     // registration combines Google company results with existing MTB matches.
     // Duplicate detection remains authoritative on Continue.
     if (isPatient || isInvite || variant === "site") {
