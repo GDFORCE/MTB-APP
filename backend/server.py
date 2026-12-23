@@ -217,6 +217,8 @@ class RegisterStartIn(BaseModel):
     profile: Optional[Dict] = None   # extra role-specific fields (designation, dob, gender…)
 
     invite_token: Optional[str] = None
+    # The version of the terms the person accepted on the form.
+    terms_version: Optional[str] = Field(default=None, max_length=20)
 
 class RegisterAvailabilityIn(BaseModel):
     email: Optional[EmailStr] = None
@@ -640,6 +642,12 @@ async def revoke_refresh_family(token_doc: dict, reason: str, *, reuse=False):
         family_id=token_doc.get('family_id'),
     )
 
+# Kept on the server: a user is never sent out with these.
+USER_SECRETS = ('hashed_password', 'security_answer_hash', 'security_questions', 'reset_otp',
+                'reset_otp_hash', 'reset_recovery_id')
+PUBLIC_USER = {'_id': 0, **{key: 0 for key in USER_SECRETS}}
+
+
 async def current_user(token: Optional[str] = Depends(oauth2)):
     if not token:
         raise HTTPException(401, 'Not authenticated')
@@ -649,7 +657,7 @@ async def current_user(token: Optional[str] = Depends(oauth2)):
         raise HTTPException(401, 'Token expired')
     except jwt.PyJWTError:
         raise HTTPException(401, 'Invalid token')
-    user = await db.users.find_one({'id': payload['sub']}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0})
+    user = await db.users.find_one({'id': payload['sub']}, PUBLIC_USER)
     if not user:
         raise HTTPException(401, 'User not found')
     if _demo_account_on_render(user):
@@ -684,8 +692,8 @@ def require_roles(*allowed):
 def serialize(d):
     if not d: return d
     d.pop('_id', None)
-    d.pop('hashed_password', None)
-    d.pop('security_answer_hash', None)
+    for key in USER_SECRETS:
+        d.pop(key, None)
     return d
 
 async def _read_upload_capped(file, max_bytes: int, too_large: str = 'File is too large') -> bytes:
@@ -1038,7 +1046,7 @@ async def update_me(body: ProfileUpdateIn, user=Depends(current_user)):
         updates['avatar_file_id'] = body.avatar_file_id.strip() or None
     if updates:
         await db.users.update_one({'id': user['id']}, {'$set': updates})
-    fresh = await db.users.find_one({'id': user['id']}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0})
+    fresh = await db.users.find_one({'id': user['id']}, PUBLIC_USER)
     was, new = ({'Name': u.get('full_name'), 'Photo': u.get('avatar_file_id'),
                  **{label: (u.get('profile') or {}).get(key) for label, key in
                     (('Date of birth', 'dob'), ('Gender', 'gender'), ('Language', 'language'))}} for u in (user, fresh))
@@ -1270,18 +1278,14 @@ async def verify_login_support(body: LoginSupportVerifyIn):
 
     sent_at = pending.get('otp_sent_at') if pending else None
     expired = not sent_at or (now() - sent_at).total_seconds() > otp_service.OTP_TTL_MIN * 60
-    attempts = int(pending.get('otp_attempts') or 0) if pending else 0
-    valid = bool(pending) and pending.get('status') == 'pending' and not expired \
-        and attempts < OTP_MAX_VERIFY_ATTEMPTS \
-        and _otp_matches(body.otp, pending.get('otp_hash'))
+    checkable = bool(pending) and pending.get('status') == 'pending' and not expired
+    may_try = checkable and await _take_attempt(
+        db.prelogin_support_requests, body.request_id, 'otp_attempts')
+    valid = may_try and _otp_matches(body.otp, pending.get('otp_hash'))
     if not valid:
-        if pending and pending.get('status') == 'pending' and not expired \
-                and attempts < OTP_MAX_VERIFY_ATTEMPTS:
-            await db.prelogin_support_requests.update_one(
-                {'id': body.request_id}, {'$inc': {'otp_attempts': 1}})
         if pending and expired:
             raise HTTPException(400, 'Verification code expired. Request a new code.')
-        if pending and attempts >= OTP_MAX_VERIFY_ATTEMPTS:
+        if checkable and not may_try:
             raise HTTPException(429, 'Too many incorrect attempts. Request a new code.')
         raise HTTPException(400, 'Invalid OTP. Please enter the correct OTP.')
 
@@ -1383,21 +1387,23 @@ async def forgot(body: ForgotIn):
     return {**response, 'resend_count': max(previous_count, 0)}
 
 
+async def _take_attempt(collection, doc_id: str, field: str) -> bool:
+    """Count one try before the code is looked at, so tries sent at the same moment are counted too."""
+    return bool(await collection.find_one_and_update(
+        {'id': doc_id, field: {'$not': {'$gte': OTP_MAX_VERIFY_ATTEMPTS}}}, {'$inc': {field: 1}}))
+
+
 async def _validate_password_recovery_otp(user: Optional[dict], supplied_otp: str) -> dict:
     sent_at = user.get('reset_otp_at') if user else None
     expired = not sent_at or (now() - sent_at).total_seconds() > otp_service.OTP_TTL_MIN * 60
-    attempts = int(user.get('reset_otp_attempts') or 0) if user else 0
-    valid = bool(user) and not expired and attempts < OTP_MAX_VERIFY_ATTEMPTS and _otp_matches(
-        supplied_otp, user.get('reset_otp_hash')
-    )
-    if valid:
-        return user
-    if user and not expired and attempts < OTP_MAX_VERIFY_ATTEMPTS:
-        await db.users.update_one({'id': user['id']}, {'$inc': {'reset_otp_attempts': 1}})
     if expired:
         raise HTTPException(400, 'Verification code expired. Request a new code.')
-    if attempts >= OTP_MAX_VERIFY_ATTEMPTS:
+    if not await _take_attempt(db.users, user['id'], 'reset_otp_attempts'):
         raise HTTPException(429, 'Too many incorrect attempts. Request a new code.')
+    if _otp_matches(supplied_otp, user.get('reset_otp_hash')):
+        # The same code is checked again when the new password is saved.
+        await db.users.update_one({'id': user['id']}, {'$set': {'reset_otp_attempts': 0}})
+        return user
     raise HTTPException(400, 'Invalid OTP. Please enter the correct OTP.')
 
 
@@ -1496,10 +1502,10 @@ async def complete_password_reset_link(body: PasswordResetLinkIn):
 OTP_MAX_VERIFY_ATTEMPTS = 6      # wrong-code attempts before the pending is locked
 OTP_MAX_RESENDS = 3              # resend attempts allowed per channel
 OTP_RESEND_COOLDOWN_SEC = 30     # min gap between sends for one registration
-# After OTP verification, allow time to choose a strong password before the
-# temporary registration is removed by MongoDB's TTL index.
-REGISTER_COMPLETE_TTL_MIN = 10
-OTP_RATE_LIMIT = 5               # sends allowed per identifier (phone/email) …
+# How long an unfinished registration is kept after its last step, then MongoDB's TTL index
+# removes it. Each code has its own, shorter life (otp_service.OTP_TTL_MIN).
+REGISTER_SESSION_TTL_MIN = 60
+OTP_RATE_LIMIT = 10              # sends allowed per identifier (phone/email) …
 OTP_RATE_WINDOW_SEC = 3600       # … within this rolling window
 
 # ── DEV-ONLY OTP bypass ───────────────────────────────────────────────────────
@@ -1644,6 +1650,9 @@ async def _finalize_registration(pending: dict) -> dict:
         'is_online': False,
         'org_admin': is_org_registration and organization_created,
     }
+    if pending.get('terms_version'):
+        doc['terms_version'] = pending['terms_version']
+        doc['terms_accepted_at'] = pending['terms_accepted_at']
     if pending.get('site'):
         doc['site'] = pending['site']
     if pending.get('supervising_pi_id'):
@@ -1867,12 +1876,13 @@ async def _complete_registration(pending: dict) -> dict:
 
 
 @api.post('/auth/register/check-availability')
-async def register_check_availability(body: RegisterAvailabilityIn):
+async def register_check_availability(body: RegisterAvailabilityIn, request: Request):
     """Field-level duplicate check for the registration details screen.
 
     The authoritative checks in ``register_start`` remain in place to protect
     against races between this preview and submission.
     """
+    await _enforce_signup_rate_limit(request, 'signup-check')
     email = normalize_email(body.email)
     phone = normalize_phone(body.phone)
     return {
@@ -1885,8 +1895,27 @@ async def register_check_availability(body: RegisterAvailabilityIn):
     }
 
 
+def _code_fields(channel: str, code: str) -> dict:
+    """A new code starts its own time and its own wrong tries."""
+    return {
+        f'{channel}_otp_hash': pwd_ctx.hash(code),
+        f'{channel}_code_expires_at': now() + timedelta(minutes=otp_service.OTP_TTL_MIN),
+        f'{channel}_attempts': 0,
+    }
+
+
+def _registration_deadline() -> datetime:
+    return now() + timedelta(minutes=REGISTER_SESSION_TTL_MIN)
+
+
 @api.post('/auth/register/start')
-async def register_start(body: RegisterStartIn):
+async def register_start(body: RegisterStartIn, request: Request):
+    await _enforce_signup_rate_limit(request, 'signup-start')
+    full_name = ' '.join(body.full_name.split())
+    if not any(ch.isalpha() for ch in full_name) or len(full_name) > 120:
+        raise HTTPException(400, 'Full name is required')
+    if body.password:
+        _require_strong_password(body.password)
     invitation = None
     if body.invite_token:
         invitation = await _find_invitation_by_code(body.invite_token)
@@ -2047,7 +2076,7 @@ async def register_start(body: RegisterStartIn):
     rid = str(uuid.uuid4())
     doc = {
         'id': rid,
-        'full_name': body.full_name.strip(),
+        'full_name': full_name,
         'role': effective_role,
         'email': email,
         'phone': phone,
@@ -2063,13 +2092,15 @@ async def register_start(body: RegisterStartIn):
         'channels': channels,
         'email_verified': bool(invitation and invitation.get('email')),
         'phone_verified': False,
-        'attempts': 0,
         'send_count': len(channels),
         'resend_counts': {ch: 0 for ch in channels},
         'last_sent_at': now(),
         'created_at': now(),
-        'expires_at': now() + timedelta(minutes=otp_service.OTP_TTL_MIN),
+        'expires_at': now() + timedelta(minutes=REGISTER_SESSION_TTL_MIN),
     }
+    if body.terms_version:
+        doc['terms_version'] = body.terms_version
+        doc['terms_accepted_at'] = now()
     if creates_organization:
         doc['creates_organization'] = True
         doc['organization_type'] = org_type_for_role(registration_entity_role)
@@ -2083,21 +2114,21 @@ async def register_start(body: RegisterStartIn):
         if invitation.get('site'):
             doc['site'] = invitation['site']
 
-    # Generate codes, store ONLY their hashes, then deliver. If a send fails we
-    # raise — nothing is persisted, so the user is never told a code is on its way.
-    codes = {ch: _new_otp(ch) for ch in channels}
-    for ch in channels:
-        doc[f'{ch}_otp_hash'] = pwd_ctx.hash(codes[ch])
-    for ch in channels:
+    # Generate codes, store ONLY their hashes. The SMS goes first: if it cannot be sent nothing else
+    # is sent and nothing is saved. An email that fails after it can be sent again from its own screen.
+    undelivered = []
+    for ch in sorted(channels, key=lambda channel: channel != 'phone'):
         target = email if ch == 'email' else phone
         assert target  # validated present above for every required channel
-        await _deliver_otp(
-            ch,
-            target,
-            codes[ch],
-            user_name=doc['full_name'],
-            purpose='registration',
-        )
+        code = _new_otp(ch)
+        try:
+            await _deliver_otp(ch, target, code, user_name=doc['full_name'], purpose='registration')
+        except HTTPException:
+            if ch == 'phone' or 'phone' not in channels:
+                raise
+            undelivered.append(ch)
+            continue
+        doc.update(_code_fields(ch, code))
 
     await db.pending_registrations.insert_one(doc)
     return {
@@ -2107,6 +2138,7 @@ async def register_start(body: RegisterStartIn):
         'phone': phone,
         'expires_in': otp_service.OTP_TTL_MIN * 60,
         'resend_cooldown': OTP_RESEND_COOLDOWN_SEC,
+        'undelivered': undelivered,
     }
 
 @api.post('/auth/register/verify')
@@ -2116,10 +2148,7 @@ async def register_verify(body: RegisterVerifyIn):
         raise HTTPException(404, 'Registration not found or already completed')
     if pending['expires_at'] < now():
         await db.pending_registrations.delete_one({'id': pending['id']})
-        raise HTTPException(400, 'Your verification code expired. Please restart registration.')
-    if pending.get('attempts', 0) >= OTP_MAX_VERIFY_ATTEMPTS:
-        await db.pending_registrations.delete_one({'id': pending['id']})
-        raise HTTPException(429, 'Too many incorrect attempts. Please restart registration.')
+        raise HTTPException(400, 'Your registration session expired. Please restart registration.')
 
     if not body.email_otp and not body.phone_otp:
         raise HTTPException(400, 'A verification code is required')
@@ -2129,18 +2158,19 @@ async def register_verify(body: RegisterVerifyIn):
     # not required is simply ignored rather than treated as an error, so the
     # phone-verify and email-verify screens can each call this with only
     # their own channel's code.
-    updates = {}
     for ch, supplied in (('email', body.email_otp), ('phone', body.phone_otp)):
         if not supplied or ch not in pending['channels'] or pending.get(f'{ch}_verified'):
             continue
+        if pending.get(f'{ch}_code_expires_at', pending['expires_at']) < now():
+            raise HTTPException(400, 'This code has expired. Request a new code.')
+        if not await _take_attempt(db.pending_registrations, pending['id'], f'{ch}_attempts'):
+            raise HTTPException(429, 'Too many incorrect attempts. Request a new code.')
         if not _otp_matches(supplied, pending.get(f'{ch}_otp_hash')):
-            await db.pending_registrations.update_one({'id': pending['id']}, {'$inc': {'attempts': 1}})
             raise HTTPException(400, f'Incorrect {ch} verification code')
-        updates[f'{ch}_verified'] = True
-
-    if updates:
-        await db.pending_registrations.update_one({'id': pending['id']}, {'$set': updates})
-        pending.update(updates)
+        # Kept at once: a wrong code for the other channel does not undo this one.
+        verified = {f'{ch}_verified': True, 'expires_at': _registration_deadline()}
+        await db.pending_registrations.update_one({'id': pending['id']}, {'$set': verified})
+        pending.update(verified)
 
     if not all(pending.get(f'{ch}_verified') for ch in pending['channels']):
         return {'verified': False, 'channels': pending['channels'],
@@ -2153,10 +2183,7 @@ async def register_verify(body: RegisterVerifyIn):
     if not pending.get('hashed_password'):
         await db.pending_registrations.update_one(
             {'id': pending['id']},
-            {'$set': {
-                'fully_verified': True,
-                'expires_at': now() + timedelta(minutes=REGISTER_COMPLETE_TTL_MIN),
-            }},
+            {'$set': {'fully_verified': True, 'expires_at': _registration_deadline()}},
         )
         return {'verified': True, 'pending_password': True}
 
@@ -2177,6 +2204,7 @@ async def register_complete(body: RegisterCompleteIn):
         raise HTTPException(400, 'Please verify your contact details before setting a password.')
     if not pending.get('security_questions_completed'):
         raise HTTPException(400, 'Please complete your security questions before setting a password.')
+    _require_strong_password(body.password)
     pending['hashed_password'] = pwd_ctx.hash(body.password)
     session = await _complete_registration(pending)
     return {'verified': True, **session}
@@ -2220,6 +2248,7 @@ async def register_security_questions(body: RegisterSecurityQuestionsIn):
             'security_answer_hash': questions[0]['answer_hash'],
             'security_questions': questions,
             'security_questions_completed': True,
+            'expires_at': _registration_deadline(),
         }},
     )
     return {'ok': True}
@@ -2229,6 +2258,9 @@ async def register_resend(body: RegisterResendIn):
     pending = await db.pending_registrations.find_one({'id': body.registration_id})
     if not pending:
         raise HTTPException(404, 'Registration not found or already completed')
+    if pending['expires_at'] < now():
+        await db.pending_registrations.delete_one({'id': pending['id']})
+        raise HTTPException(400, 'Your registration session expired. Please restart registration.')
     if body.channel not in pending['channels']:
         raise HTTPException(400, 'Channel not used for this registration')
 
@@ -2253,9 +2285,9 @@ async def register_resend(body: RegisterResendIn):
     )
     await db.pending_registrations.update_one(
         {'id': pending['id']},
-        {'$set': {f'{body.channel}_otp_hash': pwd_ctx.hash(code),
+        {'$set': {**_code_fields(body.channel, code),
                   'last_sent_at': now(),
-                  'expires_at': now() + timedelta(minutes=otp_service.OTP_TTL_MIN)},
+                  'expires_at': _registration_deadline()},
          '$inc': {'send_count': 1, f'resend_counts.{body.channel}': 1}},
     )
     return {'ok': True, 'resend_cooldown': OTP_RESEND_COOLDOWN_SEC,
@@ -2321,11 +2353,10 @@ async def change_contact_verify(body: ChangeContactVerifyIn, user=Depends(curren
     if pending['expires_at'] < now():
         await db.pending_contact_changes.delete_one({'id': pending['id']})
         raise HTTPException(400, 'Your verification code expired. Please start again.')
-    if pending.get('attempts', 0) >= OTP_MAX_VERIFY_ATTEMPTS:
+    if not await _take_attempt(db.pending_contact_changes, pending['id'], 'attempts'):
         await db.pending_contact_changes.delete_one({'id': pending['id']})
         raise HTTPException(429, 'Too many incorrect attempts. Please start again.')
     if not _otp_matches(body.code, pending.get('otp_hash')):
-        await db.pending_contact_changes.update_one({'id': pending['id']}, {'$inc': {'attempts': 1}})
         raise HTTPException(400, 'Incorrect verification code')
 
     field, value = pending['field'], pending['value']
@@ -2341,7 +2372,7 @@ async def change_contact_verify(body: ChangeContactVerifyIn, user=Depends(curren
     await write_audit(user, 'contact.change', f'Changed {field} to {value}',
                       target_id=user['id'], field=field)
     fresh = await db.users.find_one(
-        {'id': user['id']}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0})
+        {'id': user['id']}, PUBLIC_USER)
     return {'ok': True, 'field': field, 'value': value, 'user': serialize(fresh)}
 
 # ── Trials ───────────────────────────────────────────────────────────────────
@@ -7927,8 +7958,10 @@ async def delete_patient_visit(patient_id: str, instance_id: str,
 # ── Organizations directory ─────────────────────────────────────────────────
 @api.get('/organizations')
 async def list_organizations(type: Optional[str] = None, search: Optional[str] = None,
-                             include_platform_contact: bool = False):
-    """Public directory of known organizations (used by the register screen).
+                             include_platform_contact: bool = False,
+                             user=Depends(optional_current_user)):
+    """Directory of known organizations. Sign-up (no account yet) gets the names that
+    match what was typed and nothing else about them.
 
     Directory searches never include staff contact data. The deprecated
     ``include_platform_contact`` parameter is accepted for client compatibility
@@ -7936,27 +7969,31 @@ async def list_organizations(type: Optional[str] = None, search: Optional[str] =
     endpoint after selecting a specific organization.
     """
     q: Dict = {}
+    if not user and len((search or '').strip()) < 2:
+        return []
     if type:
         q['type'] = type
     if search and search.strip():
         q['name'] = {'$regex': re.escape(search.strip()), '$options': 'i'}
-    organizations = await db.organizations.find(q, {'_id': 0}).sort('name', 1).to_list(200)
-    return organizations
+    if not user:
+        return await db.organizations.find(
+            q, {'_id': 0, 'id': 1, 'name': 1, 'type': 1}).sort('name', 1).to_list(20)
+    return await db.organizations.find(q, {'_id': 0}).sort('name', 1).to_list(200)
 
 
-async def _enforce_places_rate_limit(request: Request):
-    """Limit public Places proxy traffic per client without retaining raw IPs."""
-    raw_client = request.client.host if request.client else "unknown"
+async def _enforce_client_rate(request: Request, kind: str, limit: int, detail: str):
+    """Limit public lookups per caller and minute without keeping raw IPs."""
+    peer = request.client.host if request.client else ''
+    raw_client = audit_trail._ip(dict(request.headers), peer) or peer or 'unknown'
     client_key = hashlib.sha256(raw_client.encode("utf-8")).hexdigest()[:24]
-    key = f"places:{client_key}"
+    key = f"{kind}:{client_key}"
     n = now()
     window_seconds = 60
-    limit = max(10, int(os.environ.get("GOOGLE_PLACES_REQUESTS_PER_MINUTE", "60")))
     try:
         doc = await db.public_api_throttle.find_one({"_id": key})
         if doc and (n - doc["window_start"]).total_seconds() < window_seconds:
             if doc["count"] >= limit:
-                raise HTTPException(429, "Too many address searches. Please wait a moment and try again.")
+                raise HTTPException(429, detail)
             await db.public_api_throttle.update_one({"_id": key}, {"$inc": {"count": 1}})
         else:
             await db.public_api_throttle.replace_one(
@@ -7968,9 +8005,20 @@ async def _enforce_places_rate_limit(request: Request):
     except HTTPException:
         raise
     except Exception as exc:
-        # Address assistance should keep working during a transient throttle-store
-        # issue; Google Cloud's quota remains the hard spending backstop.
-        logging.warning("Places rate-limit store unavailable: %s", exc)
+        # Sign-up should keep working during a transient throttle-store issue;
+        # Google Cloud's quota remains the hard spending backstop for places.
+        logging.warning("Rate-limit store unavailable: %s", exc)
+
+
+async def _enforce_places_rate_limit(request: Request):
+    await _enforce_client_rate(
+        request, 'places', max(10, int(os.environ.get("GOOGLE_PLACES_REQUESTS_PER_MINUTE", "60"))),
+        "Too many address searches. Please wait a moment and try again.")
+
+
+async def _enforce_signup_rate_limit(request: Request, kind: str):
+    """These answers say whether an email or phone has an account, so they cannot be asked in bulk."""
+    await _enforce_client_rate(request, kind, 60, 'Too many requests. Please wait a minute and try again.')
 
 
 @api.get('/public/places/hospitals/autocomplete')
@@ -8430,7 +8478,7 @@ async def create_conversation(body: ConversationIn, user=Depends(current_user)):
         raise HTTPException(422, 'Group chats can have up to 100 members')
     participants = await db.users.find(
         {'id': {'$in': pids}},
-        {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0}
+        PUBLIC_USER
     ).to_list(len(pids))
     if len(participants) != len(pids):
         raise HTTPException(404, 'One or more participants were not found')
@@ -8528,7 +8576,7 @@ async def add_conversation_members(cid: str, body: ConversationMembersIn,
     if not new_ids:
         return serialize(await db.conversations.find_one({'id': cid}, {'_id': 0}))
     candidates = await db.users.find(
-        {'id': {'$in': new_ids}}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0}
+        {'id': {'$in': new_ids}}, PUBLIC_USER
     ).to_list(len(new_ids))
     if len(candidates) != len(new_ids):
         raise HTTPException(404, 'One or more users were not found')
@@ -8730,7 +8778,7 @@ async def _mark_chat_read(conv, uid, boundary=None):
 @api.get('/users')
 async def list_users(user=Depends(require_roles('admin'))):
     """Every account, patients included: platform admins only (2026-12-22; no app screen uses it)."""
-    users = await db.users.find({}, {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0, 'reset_otp': 0}).to_list(500)
+    users = await db.users.find({}, PUBLIC_USER).to_list(500)
     return [u for u in users if u['id'] != user['id']]
 
 TEAM_ROLES = ['pi', 'crc', 'sponsor', 'cro', 'smo', 'site']
@@ -8810,7 +8858,7 @@ async def list_team(user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro', 's
             'status': {'$nin': ['Inactive', 'Removed', 'Suspended']},
             '$or': ors,
         },
-        {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0, 'reset_otp': 0}
+        PUBLIC_USER
     ).to_list(500)
     # Supply the compact team directory with the trials each person is involved
     # in, so the mobile client can reveal them on demand without an extra call.
@@ -8867,7 +8915,7 @@ async def list_team(user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro', 's
 async def _manageable_team_member(user: dict, member_id: str) -> dict:
     member = await db.users.find_one(
         {'id': member_id, 'role': {'$in': TEAM_ROLES}},
-        {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0},
+        PUBLIC_USER,
     )
     if not member:
         raise HTTPException(404, 'Organization member not found')
@@ -8961,7 +9009,7 @@ async def patch_team_member(
     )
     fresh = await db.users.find_one(
         {'id': member_id},
-        {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0},
+        PUBLIC_USER,
     )
     return serialize({
         **_team_member_view(fresh),

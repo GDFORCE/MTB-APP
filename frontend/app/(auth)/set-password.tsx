@@ -9,20 +9,22 @@ import { AuthHeader } from "@/src/components/AuthHeader";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
+import { holdNewSession } from "@/src/features/auth/newSession";
+import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
+import { registrationEnded, restartRegistration, restartRouteFor } from "@/src/features/auth/restartRegistration";
 
 const RULES: { label: string; test: (p: string) => boolean }[] = [
   { label: "8+ characters", test: (p) => p.length >= 8 },
   { label: "Uppercase letter", test: (p) => /[A-Z]/.test(p) },
   { label: "Lowercase letter", test: (p) => /[a-z]/.test(p) },
   { label: "Number", test: (p) => /[0-9]/.test(p) },
-  { label: "Special character", test: (p) => /[!@#$%^&*(),.?":{}|<>]/.test(p) },
+  { label: "Special character", test: (p) => /[^A-Za-z0-9]/.test(p) },
 ];
 
 export default function SetPassword() {
   const router = useRouter();
-  const { registration_id, role, email, phone, channels } = useLocalSearchParams<{
+  const { registration_id, invited, email, phone, channels } = useLocalSearchParams<{
     registration_id: string;
-    role: string;
     invited?: string;
     email?: string;
     phone?: string;
@@ -38,6 +40,7 @@ export default function SetPassword() {
   const [showPw, setShowPw] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [err, setErr] = useState("");
+  const [ended, setEnded] = useState(false);
   const [loading, setLoading] = useState(false);
 
   const metRules = RULES.filter((r) => r.test(password)).length;
@@ -49,17 +52,8 @@ export default function SetPassword() {
   const canContinue = metRules === RULES.length && passwordsMatch && !loading;
 
   const finishRegistration = (data: any) => {
-    router.replace({
-      pathname: "/(auth)/register-success",
-      params: {
-        role: role || "patient",
-        session: JSON.stringify({
-          access_token: data.access_token,
-          refresh_token: data.refresh_token,
-          user: data.user,
-        }),
-      },
-    });
+    holdNewSession({ access_token: data.access_token, refresh_token: data.refresh_token, user: data.user });
+    router.replace("/(auth)/register-success");
   };
 
   // Strength bar fills itself as rules are met (design's animate-fill-bar).
@@ -75,6 +69,7 @@ export default function SetPassword() {
       const data = (await api.post("/auth/register/complete", { registration_id, password })).data;
       finishRegistration(data);
     } catch (e: any) {
+      setEnded(registrationEnded(e));
       setErr(e?.response?.data?.detail || "Could not create your account. Please try again.");
     } finally {
       setLoading(false);
@@ -178,10 +173,10 @@ export default function SetPassword() {
             </View>
           </Rise>
 
-          {err ? <Small color={colors.destructive} style={{ marginTop: 12 }}>{err}</Small> : null}
         </ScrollView>
 
         <View style={s.footer}>
+          <RegistrationNotice message={err} onRestart={ended ? () => restartRegistration(router, channelCount + 2, restartRouteFor(invited)) : undefined} />
           <Springy onPress={createAccount} disabled={!canContinue} style={[s.cta, canContinue ? { backgroundColor: colors.primary } : { backgroundColor: colors.surface }]}>
             <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: canContinue ? colors.primaryFg : colors.mutedFg }}>
               {loading

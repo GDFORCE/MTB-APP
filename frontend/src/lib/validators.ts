@@ -7,11 +7,15 @@
 // (é, ñ, ü, etc.) without pulling in full Unicode property escapes,
 // which older Hermes builds may not support.
 const LATIN_EXTENDED = "À-ſ";
+// Hindi, Bengali, Punjabi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam (one block after
+// another), Urdu, and the invisible joiners these scripts are written with.
+const INDIAN_SCRIPTS = "\\u0900-\\u0DFF\\u0600-\\u06FF\\u200C\\u200D";
+const LETTERS = `a-zA-Z${LATIN_EXTENDED}${INDIAN_SCRIPTS}`;
 
-const NAME_DISALLOWED = new RegExp(`[^a-zA-Z${LATIN_EXTENDED}\\s'.-]`, "g");
-const DESIGNATION_DISALLOWED = new RegExp(`[^a-zA-Z${LATIN_EXTENDED}\\s'.,/&()-]`, "g");
-const ORG_NAME_DISALLOWED = new RegExp(`[^a-zA-Z0-9${LATIN_EXTENDED}\\s'.,&()-]`, "g");
-const ADDRESS_DISALLOWED = new RegExp(`[^a-zA-Z0-9${LATIN_EXTENDED}\\s'.,/#&-]`, "g");
+const NAME_DISALLOWED = new RegExp(`[^${LETTERS}\\s'.-]`, "g");
+const DESIGNATION_DISALLOWED = new RegExp(`[^${LETTERS}\\s'.,/&()-]`, "g");
+const ORG_NAME_DISALLOWED = new RegExp(`[^${LETTERS}0-9\\s'.,&()-]`, "g");
+const ADDRESS_DISALLOWED = new RegExp(`[^${LETTERS}0-9\\s'.,/#&-]`, "g");
 
 /** Person names: letters, spaces, hyphens, apostrophes, periods (initials). No digits. */
 export function sanitizeName(value: string): string {

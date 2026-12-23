@@ -136,7 +136,7 @@ class TestOrganizations:
             assert ORG_HOSPITAL in names
             org = next(o for o in orgs if o['name'] == ORG_HOSPITAL)
             assert org['type'] == 'site'         # pi role maps to a site org
-            assert org['status'] == 'active'
+            assert set(org) == {'id', 'name', 'type'}  # nothing else about it without signing in
             assert '_id' not in org
             uuid.UUID(org['id'])                 # uuid4 string id
         run(flow())

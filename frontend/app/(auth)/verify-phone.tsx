@@ -1,5 +1,6 @@
 import React from "react";
 import { useRouter, useLocalSearchParams } from "expo-router";
+import { restartRouteFor } from "@/src/features/auth/restartRegistration";
 import { OtpVerifyScreen, maskPhone } from "@/src/features/auth/otp-verify";
 
 export default function VerifyPhone() {
@@ -11,6 +12,7 @@ export default function VerifyPhone() {
     phone: string;
     role: string;
     invited?: string;
+    undelivered?: string;
   }>();
   const channels: string[] = (() => { try { return JSON.parse(params.channels || "[]"); } catch { return []; } })();
   const totalSteps = channels.length + 4; // entity-type, register, [verify screen(s)], security-questions, set-password
@@ -21,9 +23,10 @@ export default function VerifyPhone() {
       destination={maskPhone(params.phone || "")}
       registrationId={params.registration_id}
       cooldownSeconds={60}
+      screensToForm={1}
       step={3}
       totalSteps={totalSteps}
-      restartRoute={params.invited === "1" ? "/(auth)/join-invite" : "/(auth)/entity-type"}
+      restartRoute={restartRouteFor(params.invited)}
       onVerified={(data) => {
         const nextParams = {
           registration_id: params.registration_id,
@@ -32,6 +35,7 @@ export default function VerifyPhone() {
           invited: params.invited || "",
           email: params.email || "",
           phone: params.phone || "",
+          undelivered: params.undelivered || "",
         };
         if (data.verified) {
           router.push({ pathname: "/(auth)/security-questions", params: nextParams });

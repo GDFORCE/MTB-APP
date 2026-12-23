@@ -40,6 +40,7 @@ import notify_service
 import otp_service
 import storage as file_storage
 from server import (
+    PUBLIC_USER,
     INVITE_TTL_DAYS,
     ORG_TYPES,
     Role,
@@ -60,7 +61,7 @@ from server import (
 # Router-level guard: EVERY admin route 403s non-admin callers.
 router = APIRouter(prefix='/api/admin', dependencies=[Depends(require_roles('admin'))])
 
-USER_PROJECTION = {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0}
+USER_PROJECTION = PUBLIC_USER
 PASSWORD_RESET_TTL_MIN = 30
 
 

@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 import otp_service
 import trial_access
 from server import (
+    PUBLIC_USER,
     INVITE_TTL_DAYS,
     Role,
     _can_work_on_trial,
@@ -79,7 +80,7 @@ async def org_member_ctx(org_id: str, user=Depends(current_user)) -> dict:
     return {'org': org, 'user': user}
 
 
-USER_PROJECTION = {'_id': 0, 'hashed_password': 0, 'security_answer_hash': 0}
+USER_PROJECTION = PUBLIC_USER
 
 
 def _member_row(u: dict, caller_id: str) -> dict:

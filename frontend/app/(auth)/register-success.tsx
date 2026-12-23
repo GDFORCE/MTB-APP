@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, StyleSheet, Animated, Easing, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Path, Circle, Defs, LinearGradient as SvgGrad, Stop, Line } from "react-native-svg";
 import { Check } from "lucide-react-native";
@@ -10,6 +10,7 @@ import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { useAuth } from "@/src/auth/AuthContext";
+import { holdNewSession, newSession } from "@/src/features/auth/newSession";
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 const ARC_LEN = 300; // >= actual path length; sweeps the stroke in on mount
@@ -17,17 +18,10 @@ const ARC_LEN = 300; // >= actual path length; sweeps the stroke in on mount
 export default function RegisterSuccess() {
   const router = useRouter();
   const { applySession } = useAuth();
-  const { session } = useLocalSearchParams<{ session?: string }>();
   const [opening, setOpening] = useState(false);
   const [sessionError, setSessionError] = useState("");
-  const createdSession = useMemo(() => {
-    try {
-      const parsed = JSON.parse(session || "");
-      return parsed?.access_token && parsed?.refresh_token && parsed?.user ? parsed : null;
-    } catch {
-      return null;
-    }
-  }, [session]);
+  // Empty after a reload: the person then signs in with the new password.
+  const [createdSession] = useState(newSession);
 
   const continueToApp = async () => {
     if (!createdSession) {
@@ -38,6 +32,7 @@ export default function RegisterSuccess() {
     setSessionError("");
     try {
       await applySession(createdSession);
+      holdNewSession(null);
     } catch {
       setSessionError("Your account was created, but automatic sign-in failed. Please sign in normally.");
       setOpening(false);

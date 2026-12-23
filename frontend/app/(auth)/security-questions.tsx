@@ -9,6 +9,8 @@ import { AuthHeader } from "@/src/components/AuthHeader";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
+import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
+import { registrationEnded, restartRegistration, restartRouteFor } from "@/src/features/auth/restartRegistration";
 
 // Every role uses the same ordered catalogue. Each registration chooses one
 // question from each group, giving users variety across personal history,
@@ -82,6 +84,7 @@ export default function SecurityQuestions() {
   const [answers, setAnswers] = useState<string[]>(["", "", ""]);
   const [revealed, setRevealed] = useState<boolean[]>([false, false, false]);
   const [err, setErr] = useState("");
+  const [ended, setEnded] = useState(false);
   const [loading, setLoading] = useState(false);
   const startingRef = useRef(false);
 
@@ -113,6 +116,7 @@ export default function SecurityQuestions() {
         },
       });
     } catch (e: any) {
+      setEnded(registrationEnded(e));
       setErr(e?.response?.data?.detail || "Could not save your security questions. Please try again.");
     } finally {
       startingRef.current = false;
@@ -155,10 +159,10 @@ export default function SecurityQuestions() {
           <Small style={{ textAlign: "center", marginTop: spacing.md, opacity: 0.8, lineHeight: 19 }}>
             Choose answers that don’t change over time and that only you would know.
           </Small>
-          {err ? <Small color={colors.destructive} style={{ marginTop: 12, textAlign: "center" }}>{err}</Small> : null}
         </ScrollView>
 
         <View style={s.footer}>
+          <RegistrationNotice message={err} onRestart={ended ? () => restartRegistration(router, channelCount + 1, restartRouteFor(invited)) : undefined} />
           <Springy onPress={submit} disabled={!allComplete} style={[s.cta, allComplete ? { backgroundColor: colors.primary } : { backgroundColor: colors.surface }]}>
             <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: allComplete ? colors.primaryFg : colors.mutedFg }}>{loading ? "Saving…" : "Continue"}</Text>
           </Springy>

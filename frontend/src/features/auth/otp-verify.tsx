@@ -12,6 +12,7 @@ import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
 import { openKeyboard } from "@/src/lib/openKeyboard";
 import { splitE164 } from "@/src/data/countries";
+import { registrationEnded, restartRegistration } from "@/src/features/auth/restartRegistration";
 
 export const OTP_LEN = 6;
 const MAX_RESEND = 3;
@@ -114,6 +115,8 @@ export function OtpVerifyScreen({
   destination,
   registrationId,
   cooldownSeconds,
+  undelivered = false,
+  screensToForm,
   step,
   totalSteps,
   restartRoute,
@@ -124,6 +127,10 @@ export function OtpVerifyScreen({
   registrationId: string;
   /** Seconds before the "Resend" option appears — 60 for SMS, 120 for email. */
   cooldownSeconds: number;
+  /** The code could not be sent when registration started: it can be sent again at once. */
+  undelivered?: boolean;
+  /** How many screens back the registration form is. */
+  screensToForm: number;
   step: number;
   totalSteps: number;
   restartRoute: "/(auth)/join-invite" | "/(auth)/entity-type";
@@ -134,14 +141,14 @@ export function OtpVerifyScreen({
 
   const inputRef = useRef<TextInput>(null);
   const [otp, setOtp] = useState("");
-  const [timeLeft, setTimeLeft] = useState(cooldownSeconds);
+  const [timeLeft, setTimeLeft] = useState(undelivered ? 0 : cooldownSeconds);
   const [resendCount, setResendCount] = useState(0);
   const [resending, setResending] = useState(false);
   const [resendResult, setResendResult] = useState<string | undefined>();
-  const [serverExpired, setServerExpired] = useState(false);
+  // This code can no longer be used (too many wrong tries, or too old); a new one can.
+  const [codeEnded, setCodeEnded] = useState(false);
   const [registrationMissing, setRegistrationMissing] = useState(false);
-  const [isLocked, setIsLocked] = useState(false);
-  const [err, setErr] = useState("");
+  const [err, setErr] = useState(undelivered ? `The code could not be sent to your ${channel}. Tap Resend to try again.` : "");
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -152,11 +159,24 @@ export function OtpVerifyScreen({
 
   const formatTime = (sec: number) => `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`;
   const cooldownDone = timeLeft <= 0;
-  const canResend = cooldownDone && resendCount < MAX_RESEND && !resending;
+  // A code that ended needs a new one now, not after the wait.
+  const mayResend = cooldownDone || codeEnded;
+  const canResend = mayResend && resendCount < MAX_RESEND && !resending;
   const complete = otp.length === OTP_LEN;
 
+  const noMoreCodes = codeEnded && resendCount >= MAX_RESEND;
+  const blocked = invalid || registrationMissing || noMoreCodes;
+  const blockedTitle = invalid
+    ? "Verification unavailable"
+    : registrationMissing
+      ? "Registration session ended"
+      : "No more codes can be sent";
+  const blockedCopy = invalid
+    ? "No valid verification session was provided. Restart registration so we can securely verify your contact details."
+    : `${registrationMissing ? "This registration was left open too long." : "All the codes for this registration have been used."} Restart registration to get a new code. The details you filled in are kept.`;
+
   const verify = async () => {
-    if (!complete || invalid || isLocked || serverExpired || loading) return;
+    if (!complete || blocked || codeEnded || loading) return;
     setLoading(true); setErr("");
     try {
       const body: any = { registration_id: registrationId };
@@ -170,15 +190,14 @@ export function OtpVerifyScreen({
     } catch (e: any) {
       const detail = String(e?.response?.data?.detail || "");
       const normalized = detail.toLowerCase();
-      if (e?.response?.status === 404 || normalized.includes("registration not found")) {
+      if (registrationEnded(e)) {
         setRegistrationMissing(true);
-        setErr("This verification session is no longer active. Restart registration to get a new code.");
-      } else if (normalized.includes("expired") || normalized.includes("restart registration")) {
-        setServerExpired(true);
-        setErr("This verification code has expired. Restart registration to request a new code.");
-      } else if (e?.response?.status === 429 || normalized.includes("too many incorrect")) {
-        setIsLocked(true);
-        setErr("Too many incorrect attempts. Restart registration to continue.");
+      } else if (e?.response?.status === 429 || normalized.includes("expired")) {
+        setCodeEnded(true);
+        setOtp("");
+        setErr(e?.response?.status === 429
+          ? "Too many incorrect tries with this code. Tap Resend to get a new one."
+          : "This code has expired. Tap Resend to get a new one.");
       } else {
         setErr(detail || "Could not verify the code. Please try again.");
         // A wrong code is emptied, or the full boxes take no new digits.
@@ -204,33 +223,17 @@ export function OtpVerifyScreen({
       setResendResult(`New ${channel} code sent successfully.`);
       setTimeLeft(cooldownSeconds);
       setOtp("");
+      setCodeEnded(false);
+      openKeyboard(inputRef.current);
     } catch (e: any) {
       const detail = String(e?.response?.data?.detail || "Could not resend the code.");
-      const normalized = detail.toLowerCase();
-      if (normalized.includes("resend limit") || normalized.includes("restart registration")) {
-        setResendCount(MAX_RESEND);
-      }
+      if (detail.toLowerCase().includes("resend limit")) setResendCount(MAX_RESEND);
+      else if (registrationEnded(e)) setRegistrationMissing(true);
       setResendResult(detail);
     } finally {
       setResending(false);
     }
   };
-
-  const blocked = invalid || isLocked || serverExpired || registrationMissing;
-  const blockedTitle = invalid
-    ? "Verification unavailable"
-    : registrationMissing
-      ? "Verification session ended"
-      : serverExpired
-        ? "Verification expired"
-        : "Account temporarily locked";
-  const blockedCopy = invalid
-    ? "No valid verification session was provided. Restart registration so we can securely verify your contact details."
-    : registrationMissing
-      ? "This OTP session is no longer active. Restart registration to request a new code."
-      : serverExpired
-        ? "This code is no longer valid. Restart registration to request a fresh one."
-        : "Too many incorrect attempts were made. Restart registration to continue securely.";
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
@@ -252,7 +255,7 @@ export function OtpVerifyScreen({
                 <Text style={{ fontFamily: fonts.heading, fontSize: 18, color: colors.destructive, marginBottom: 6 }}>{blockedTitle}</Text>
                 <Small style={{ textAlign: "center", lineHeight: 20 }}>{blockedCopy}</Small>
                 <Pressable
-                  onPress={() => router.replace(restartRoute)}
+                  onPress={() => restartRegistration(router, screensToForm, restartRoute)}
                   style={({ pressed }) => [s.restartBtn, pressed && { opacity: 0.8 }]}
                 >
                   <Small color={colors.primaryFg} weight="700">Restart registration</Small>
@@ -269,7 +272,7 @@ export function OtpVerifyScreen({
 
               <Rise delay={400}>
                 <View style={s.metaCard}>
-                  {cooldownDone ? (
+                  {mayResend ? (
                     <View style={s.resendItem}>
                       <View style={{ flex: 1 }}>
                         <Small weight="700">Didn't get the code?</Small>
@@ -323,8 +326,8 @@ export function OtpVerifyScreen({
         </ScrollView>
 
         <View style={s.footer}>
-          <Springy onPress={verify} disabled={!complete || blocked} style={[s.cta, !complete || blocked ? { backgroundColor: colors.surface } : { backgroundColor: colors.primary }]}>
-            <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: !complete || blocked ? colors.mutedFg : colors.primaryFg }}>{loading ? "Verifying…" : "Verify OTP"}</Text>
+          <Springy onPress={verify} disabled={!complete || blocked || codeEnded} style={[s.cta, !complete || blocked || codeEnded ? { backgroundColor: colors.surface } : { backgroundColor: colors.primary }]}>
+            <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: !complete || blocked || codeEnded ? colors.mutedFg : colors.primaryFg }}>{loading ? "Verifying…" : "Verify OTP"}</Text>
           </Springy>
         </View>
       </KeyboardAvoidingView>

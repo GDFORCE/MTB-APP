@@ -4,6 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Check, ClipboardCheck, ShieldCheck, Building2, Mail, ChevronDown } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { AuthHeader } from "@/src/components/AuthHeader";
@@ -325,7 +326,6 @@ export default function Register() {
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const [availabilityErrors, setAvailabilityErrors] = useState<RegistrationErrors>({});
-  const [checkingAvailability, setCheckingAvailability] = useState(false);
   const [smoHospitals, setSmoHospitals] = useState<SmoHospital[]>([
     { name: "", address: "", type: "" },
   ]);
@@ -450,11 +450,9 @@ export default function Register() {
     const phone = validation.errors.phone ? "" : validation.normalized.phone;
     if (!email && !phone) {
       setAvailabilityErrors({});
-      setCheckingAvailability(false);
       return;
     }
     let ignore = false;
-    setCheckingAvailability(true);
     setAvailabilityErrors({});
     const timer = setTimeout(async () => {
       try {
@@ -470,8 +468,6 @@ export default function Register() {
       } catch {
         // The authoritative submission check remains the fallback if this
         // convenience request is interrupted by a temporary network error.
-      } finally {
-        if (!ignore) setCheckingAvailability(false);
       }
     }, 450);
     return () => { ignore = true; clearTimeout(timer); };
@@ -487,7 +483,15 @@ export default function Register() {
     && !fld.departmentOther?.trim();
   // "cardiology" is the Cardiology already in the list: that one is used and nothing goes to the admin.
   const listedDepartment = fld.department === OTHER_DEPARTMENT ? sameDepartment(fld.departmentOther || "", departmentOptions) : undefined;
-  const canContinue = declarationAccepted && termsAccepted && validation.valid && smoHospitalsValid && !customDepartmentMissing && !checkingAvailability && !availabilityErrors.email && !availabilityErrors.phone;
+  // Everything still in the way of Continue, in words, so that pressing it always gets an answer.
+  const problems = [
+    ...Object.values({ ...validation.errors, ...availabilityErrors }),
+    !smoHospitalsValid && "Complete the name, location and type of every hospital.",
+    customDepartmentMissing && "Department is required.",
+    !termsAccepted && "Please accept the Terms & Conditions to continue.",
+    !declarationAccepted && "Please accept the declaration to continue.",
+  ].filter((problem): problem is string => !!problem);
+  const canContinue = problems.length === 0;
   const fieldError = (key: keyof RegistrationErrors) =>
     availabilityErrors[key] || (submitted || touched[key] ? validation.errors[key] : undefined);
   const normalizeOrgName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
@@ -551,6 +555,7 @@ export default function Register() {
         profile,
         invite_token: payload.inviteToken,
         security_questions: [],
+        terms_version: TERMS_VERSION,
       });
       router.push({
         pathname: "/(auth)/verify-phone",
@@ -561,6 +566,7 @@ export default function Register() {
           phone: data.phone || "",
           role: effectiveRole,
           invited: isInvite ? "1" : "",
+          undelivered: (data.undelivered || []).join(","),
         },
       });
     } catch (error: any) {
@@ -597,7 +603,10 @@ export default function Register() {
     setSubmitted(true);
     setErr("");
     setOrgContactError("");
-    if (!canContinue || checkingOrg) return;
+    if (!canContinue) {
+      if (!declarationAccepted) setShowDeclaration(true);
+      return;
+    }
     if (isPatient || isInvite) { proceed(); return; }
     setShowOrgSuggestions(false);
     const q = (fld.orgName || "").trim();
@@ -642,11 +651,25 @@ export default function Register() {
     setGoogleOrgLookupError("");
     setShowOrgSuggestions(true);
   };
-  const pickOrg = (o: Org) => {
-    setFld((s) => ({ ...s, orgName: o.name, orgAddress: o.address || s.orgAddress }));
-    setTouched((current) => ({ ...current, orgName: true, orgAddress: true }));
+  // An organization already on MTB cannot be registered again: say so as soon as it is picked.
+  const pickOrg = async (o: Org) => {
+    setFld((s) => ({ ...s, orgName: o.name }));
+    setTouched((current) => ({ ...current, orgName: true }));
     setExistingOrgMatch(o);
     setShowOrgSuggestions(false);
+    setCheckingOrg(true);
+    try {
+      const { data } = await api.get("/organizations/registration-check", { params: { name: o.name } });
+      const existing = await existingOrganizationFromCheck(data);
+      if (existing) {
+        setExistingOrgMatch(existing);
+        setOrgCheck("exists");
+      }
+    } catch {
+      // Checked again on Continue.
+    } finally {
+      setCheckingOrg(false);
+    }
   };
   const pickGoogleOrg = async (prediction: GooglePlacePrediction) => {
     setGoogleOrgLookupError("");
@@ -853,7 +876,7 @@ export default function Register() {
                           )}
                           {variant !== "site" && orgMatches.length > 0 && <Text style={f.suggestGroupLabel}>Already on MTB</Text>}
                           {variant !== "site" && orgMatches.map((o) => (
-                            <Pressable key={`mtb-${o.id}`} onPress={() => pickOrg(o)} style={f.suggestRow}>
+                            <Pressable key={`mtb-${o.id}`} onPress={() => void pickOrg(o)} style={f.suggestRow}>
                               <View style={f.suggestIcon}><Building2 size={15} color={colors.primary} /></View>
                               <View style={{ flex: 1 }}>
                                 <Body weight="700" style={{ fontSize: 14 }}>{o.name}</Body>
@@ -990,17 +1013,21 @@ export default function Register() {
               <Small color={colors.destructive} style={f.fieldError}>Please accept the Terms &amp; Conditions to continue.</Small>
             ) : null}
 
-            {err ? <Small color={colors.destructive} style={{ marginTop: 8 }}>{err}</Small> : null}
           </Rise>
         </ScrollView>
 
         {/* Footer */}
         <View style={f.footer}>
-          <Springy testID="register-submit-button" onPress={handleContinue} disabled={!canContinue || checkingOrg || startingVerification} style={[f.cta, canContinue ? { backgroundColor: colors.primary } : { backgroundColor: colors.surface }]}>
+          <RegistrationNotice
+            message={submitted && problems.length
+              ? `${problems[0]}${problems.length > 1 ? ` (and ${problems.length - 1} more above)` : ""}`
+              : err}
+          />
+          <Springy testID="register-submit-button" onPress={handleContinue} disabled={checkingOrg || startingVerification} style={[f.cta, { backgroundColor: colors.primary }]}>
             {checkingOrg || startingVerification ? (
               <ActivityIndicator color={colors.primaryFg} />
             ) : (
-              <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: canContinue ? colors.primaryFg : colors.mutedFg }}>Continue</Text>
+              <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: colors.primaryFg }}>Continue</Text>
             )}
           </Springy>
         </View>
