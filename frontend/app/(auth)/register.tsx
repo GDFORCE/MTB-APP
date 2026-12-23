@@ -5,6 +5,7 @@ import { useRouter, useLocalSearchParams } from "expo-router";
 import { Check, ClipboardCheck, ShieldCheck, Building2, Mail, ChevronDown } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
+import { codeExpiry } from "@/src/features/auth/otp-verify";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { AuthHeader } from "@/src/components/AuthHeader";
@@ -617,6 +618,7 @@ export default function Register() {
           role: effectiveRole,
           invited: isInvite ? "1" : "",
           undelivered: (data.undelivered || []).join(","),
+          code_expires_at: codeExpiry(data.expires_in),
         },
       });
     } catch (error: any) {

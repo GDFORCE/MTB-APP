@@ -1,7 +1,7 @@
 import React from "react";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { restartRouteFor } from "@/src/features/auth/restartRegistration";
-import { OtpVerifyScreen, maskPhone } from "@/src/features/auth/otp-verify";
+import { OtpVerifyScreen, codeExpiry, maskPhone } from "@/src/features/auth/otp-verify";
 
 export default function VerifyPhone() {
   const router = useRouter();
@@ -13,6 +13,7 @@ export default function VerifyPhone() {
     role: string;
     invited?: string;
     undelivered?: string;
+    code_expires_at?: string;
   }>();
   const channels: string[] = (() => { try { return JSON.parse(params.channels || "[]"); } catch { return []; } })();
   const totalSteps = channels.length + 4; // entity-type, register, [verify screen(s)], security-questions, set-password
@@ -23,6 +24,7 @@ export default function VerifyPhone() {
       destination={maskPhone(params.phone || "")}
       registrationId={params.registration_id}
       cooldownSeconds={60}
+      codeExpiresAt={Number(params.code_expires_at) || 0}
       screensToForm={1}
       step={3}
       totalSteps={totalSteps}
@@ -36,6 +38,7 @@ export default function VerifyPhone() {
           email: params.email || "",
           phone: params.phone || "",
           undelivered: params.undelivered || "",
+          code_expires_at: codeExpiry(data.code_expires_in?.email),
         };
         if (data.verified) {
           router.push({ pathname: "/(auth)/security-questions", params: nextParams });

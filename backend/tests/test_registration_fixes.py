@@ -297,3 +297,19 @@ def test_invites_new_users_and_organizations_refuse_an_impossible_email():
                 assert r.status_code == 200 and r.json()['email'] == saved, r.text
             assert not await server.db.invitations.find_one({'invited_by': {'$in': [admin['id'], pi['id']]}})
     run(flow())
+
+
+def test_the_app_is_told_how_long_each_code_still_works(codes):
+    async def flow():
+        async with client() as cli:
+            r, _ = await start(cli)
+            rid, full = r.json()['registration_id'], server.otp_service.OTP_TTL_MIN * 60
+            assert r.json()['expires_in'] == full
+            # The email code went out with the phone code: its time runs while the phone is being verified.
+            await server.db.pending_registrations.update_one({'id': rid}, {'$set': {
+                'email_code_expires_at': server.now() + timedelta(seconds=100)}})
+            left = (await verify(cli, rid, 'phone', codes['phone'])).json()['code_expires_in']
+            assert list(left) == ['email'] and 90 <= left['email'] <= 100
+            assert (await resend(cli, rid, 'email')).json()['expires_in'] == full
+            assert (await verify(cli, rid, 'email', codes['email'])).status_code == 200
+    run(flow())

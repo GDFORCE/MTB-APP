@@ -13,6 +13,7 @@ export default function VerifyEmail() {
     role: string;
     invited?: string;
     undelivered?: string;
+    code_expires_at?: string;
   }>();
   const channels: string[] = (() => { try { return JSON.parse(params.channels || "[]"); } catch { return []; } })();
   const totalSteps = channels.length + 4;
@@ -23,6 +24,7 @@ export default function VerifyEmail() {
       destination={maskEmail(params.email || "")}
       registrationId={params.registration_id}
       cooldownSeconds={120}
+      codeExpiresAt={Number(params.code_expires_at) || 0}
       undelivered={params.undelivered === "email"}
       screensToForm={channels.length || 1}
       step={channels.length + 2}

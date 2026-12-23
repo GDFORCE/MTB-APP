@@ -2221,7 +2221,10 @@ async def register_verify(body: RegisterVerifyIn):
         pending.update(verified)
 
     if not all(pending.get(f'{ch}_verified') for ch in pending['channels']):
-        return {'verified': False, 'channels': pending['channels'],
+        # The other code was sent at the start too, so part of its time is already used.
+        left = {ch: max(0, int((pending[f'{ch}_code_expires_at'] - now()).total_seconds())) for ch in pending['channels']
+                if not pending.get(f'{ch}_verified') and pending.get(f'{ch}_code_expires_at')}
+        return {'verified': False, 'channels': pending['channels'], 'code_expires_in': left,
                 'email_verified': pending.get('email_verified', False),
                 'phone_verified': pending.get('phone_verified', False)}
 
@@ -2340,7 +2343,7 @@ async def register_resend(body: RegisterResendIn):
     )
     return {'ok': True, 'resend_cooldown': OTP_RESEND_COOLDOWN_SEC,
             'resend_count': int(resend_counts.get(body.channel, 0)) + 1,
-            'resend_limit': OTP_MAX_RESENDS}
+            'resend_limit': OTP_MAX_RESENDS, 'expires_in': otp_service.OTP_TTL_MIN * 60}
 
 # ── Contact change (email / phone) with OTP verification ─────────────────────
 # Reuses the registration OTP machinery (_deliver_otp / _otp_matches /
