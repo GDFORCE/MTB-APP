@@ -1240,7 +1240,7 @@ async def start_login_support(
     if not user:
         return response
 
-    code = DEV_OTP_CODE if DEV_OTP_MODE and not _channel_configured('email') else otp_service.generate_code()
+    code = _new_otp('email', 'login_support')
     n = now()
     await db.prelogin_support_requests.update_many(
         {'user_id': user['id'], 'status': 'pending'},
@@ -1364,7 +1364,7 @@ async def forgot(body: ForgotIn):
             previous_count = 0
     if previous_count >= OTP_MAX_RESENDS + 1:
         raise HTTPException(429, 'Maximum resend attempts reached. Please try again later.')
-    code = DEV_OTP_CODE if DEV_OTP_MODE and not _channel_configured(channel) else otp_service.generate_code()
+    code = _new_otp(channel, 'password_recovery')
     await _deliver_otp(
         channel,
         target,
@@ -1516,23 +1516,30 @@ OTP_RATE_WINDOW_SEC = 3600       # … within this rolling window
 # ⚠️  MUST be OFF in production (leaves signup wide open otherwise).
 DEV_OTP_MODE = os.environ.get('DEV_OTP_MODE', '').strip().lower() in ('1', 'true', 'yes', 'on')
 DEV_OTP_CODE = os.environ.get('DEV_OTP_CODE', '000000').strip()
+# Owner, 2026-12-23: testers may sign up from their own laptop into the shared online database.
+DEV_OTP_SHARED_DB = os.environ.get('DEV_OTP_SHARED_DB', '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 def _channel_configured(channel: str) -> bool:
     if channel == 'email':
         return bool(os.environ.get('BREVO_API_KEY') and os.environ.get('BREVO_FROM_EMAIL'))
     return bool(os.environ.get('MSG91_AUTHKEY') and os.environ.get('MSG91_TEMPLATE_ID'))
 
-def _new_otp(channel: str) -> str:
-    """A random code, or DEV_OTP_CODE for a channel that cannot send on a developer's own machine.
+def _test_code_allowed(channel: str, purpose: str = 'registration') -> bool:
+    """Whether DEV_OTP_CODE stands in for a code this channel cannot send. Never on Render.
 
-    The fixed code needs a database on this machine as well as DEV_OTP_MODE: backend/.env has the
-    mode on, and the same file is used to run against the shared Atlas database.
+    With a database on this machine: always. With a shared one: only when DEV_OTP_SHARED_DB says so,
+    and never to get into an account that already exists there (password reset, login support).
     """
+    if not DEV_OTP_MODE or ON_RENDER or _channel_configured(channel):
+        return False
     servers = MONGO_URL.split('://', 1)[-1].split('/', 1)[0].rsplit('@', 1)[-1].split(',')
-    local = not ON_RENDER and all(re.fullmatch(r'(localhost|127\.0\.0\.1)(:\d+)?', name) for name in servers)
-    if DEV_OTP_MODE and local and not _channel_configured(channel):
-        return DEV_OTP_CODE
-    return otp_service.generate_code()
+    if all(re.fullmatch(r'(localhost|127\.0\.0\.1)(:\d+)?', name) for name in servers):
+        return True
+    return DEV_OTP_SHARED_DB and purpose in ('registration', 'contact_change')
+
+
+def _new_otp(channel: str, purpose: str = 'registration') -> str:
+    return DEV_OTP_CODE if _test_code_allowed(channel, purpose) else otp_service.generate_code()
 
 
 def required_channels(role: str) -> List[str]:
@@ -1577,9 +1584,9 @@ async def _deliver_otp(
 ):
     """Send a code, mapping provider failures to clean HTTP errors. Blocking
     provider I/O runs in a threadpool so it never stalls the event loop."""
-    # DEV-ONLY: don't try to send on a channel with no provider; the fixed dev
-    # code will be accepted at verify time instead.
-    if DEV_OTP_MODE and not _channel_configured(channel):
+    # DEV-ONLY: don't try to send on a channel with no provider when the fixed
+    # test code is what was saved. Otherwise sending fails and says so.
+    if _test_code_allowed(channel, purpose):
         logging.warning('[DEV_OTP_MODE] Skipped real %s OTP to %s — enter dev code "%s" in the app.', channel, target, DEV_OTP_CODE)
         return
     try:
@@ -1595,7 +1602,8 @@ async def _deliver_otp(
             await run_in_threadpool(otp_service.send_sms, target, code)
     except otp_service.OTPConfigError:
         logging.error('OTP channel %s is not configured', channel)
-        raise HTTPException(503, f'{channel.capitalize()} verification is temporarily unavailable.')
+        name = 'Email' if channel == 'email' else 'SMS'
+        raise HTTPException(503, f'{name} is not set up on this server, so no code could be sent.')
     except otp_service.OTPDeliveryError:
         raise HTTPException(502, f'We could not send the {channel} code. Please try again.')
 
@@ -2346,7 +2354,7 @@ async def change_contact_start(body: ChangeContactStartIn, user=Depends(current_
     # Single pending change per user — a new start supersedes the old one.
     await db.pending_contact_changes.delete_many({'user_id': user['id']})
 
-    code = _new_otp(field)
+    code = _new_otp(field, 'contact_change')
     doc = {
         'id': str(uuid.uuid4()),
         'user_id': user['id'],

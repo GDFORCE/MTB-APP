@@ -7,7 +7,7 @@ Clinical-trials platform: Expo/React Native frontend (`frontend/`) + FastAPI/Mon
 
 ## Policy
 
-- Never enable `DEV_OTP_MODE` outside local dev — it accepts a fixed OTP for any unconfigured channel, leaving signup open. (`backend/server.py:1318`)
+- Never enable `DEV_OTP_MODE` outside local dev — it accepts a fixed OTP for any unconfigured channel, leaving signup open. (`backend/server.py`, `_test_code_allowed`: works with a database on the same machine; with a shared one only when `DEV_OTP_SHARED_DB=true` (owner, 2026-12-23, testers' laptops), for sign-up and contact changes only; never on Render, never for password reset or login support there.)
 - Never flip `UCTSM_AUTHORITATIVE` (off by default, `backend/.env.example:111`) without confirming per-trial parity first — it activates a middleware (`server.py:10380–10400`) that returns HTTP 410 on every legacy schedule-authoring route, and both code paths are live simultaneously today.
 - Never migrate `sponsor/visit-schedule.tsx`, `clinical/schedule-review.tsx`, or `clinical/trial-summary.tsx` to read from the UCTSM engine without checking `MTB_IMPLEMENTATION_HANDOFF.txt` (section C3/D-4) first — they carry legacy visit-comment/task/edit features the engine has no equivalent for. Zero UCTSM imports in any of the three today.
 

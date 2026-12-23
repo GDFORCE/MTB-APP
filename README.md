@@ -30,7 +30,8 @@ copy .env.example .env        # Windows   (Mac/Linux: cp .env.example .env)
 ```
 Open `backend/.env` and fill in at least `MONGO_URL`, `JWT_SECRET`,
 `JWT_REFRESH_SECRET` (see comments in the file). Keep `DEV_OTP_MODE=true`
-for testing — signup OTPs are then the fixed `DEV_OTP_CODE`.
+for testing — signup OTPs are then the fixed `DEV_OTP_CODE`. With the shared online
+database this also needs `DEV_OTP_SHARED_DB=true` (testers' laptops only).
 
 Start it (bound to all interfaces so the phone can reach it):
 ```
