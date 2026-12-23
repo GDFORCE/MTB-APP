@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
-import { View, Text, TextInput, StyleSheet, ScrollView, Pressable, KeyboardAvoidingView, Platform, Animated, Easing } from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { View, Text, TextInput, StyleSheet, ScrollView, Pressable, KeyboardAvoidingView, Platform, Animated, Easing, Keyboard, BackHandler } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import { BlurView } from "expo-blur";
 import { LinearGradient } from "expo-linear-gradient";
-import { Mail, Smartphone, Clock, ShieldOff, Check } from "lucide-react-native";
+import { Mail, Smartphone, Clock, Check, CircleHelp } from "lucide-react-native";
 import { colors, spacing, radii, fonts, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, Small } from "@/src/components/ui";
 import { AuthHeader } from "@/src/components/AuthHeader";
@@ -106,6 +107,39 @@ function CooldownTrack({ timeLeft, total }: { timeLeft: number; total: number })
   );
 }
 
+function SupportLink({ onPress }: { onPress: () => void }) {
+  return (
+    <Pressable testID="code-contact-support" onPress={onPress} accessibilityRole="link" hitSlop={8} style={({ pressed }) => [s.support, pressed && { opacity: 0.6 }]}>
+      <CircleHelp size={15} color={colors.primary} />
+      <Small color={colors.primary} weight="700">Contact Support</Small>
+    </Pressable>
+  );
+}
+
+/** Why no code can be used now, on a small card over the blurred screen. Drawn in the page, not in a
+ *  Modal: Android can only blur what is in the same window. */
+function BlockedPopup({ title, message, countdown, action, onAction, onSupport, onBack }: { title: string; message: string; countdown?: string; action: string; onAction: () => void; onSupport?: () => void; onBack: () => void }) {
+  useEffect(() => {
+    Keyboard.dismiss();
+    const back = BackHandler.addEventListener("hardwareBackPress", () => { onBack(); return true; });
+    return () => back.remove();
+  }, [onBack]);
+  return (
+    <View testID="code-blocked" style={[StyleSheet.absoluteFill, s.popupLayer]} accessibilityViewIsModal>
+      <BlurView intensity={35} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />
+      <View style={s.popup}>
+        <Text style={s.popupTitle}>{title}</Text>
+        <Small style={{ textAlign: "center", lineHeight: 20 }}>{message}</Small>
+        {!!countdown && <Text style={s.popupTime}>{countdown}</Text>}
+        <Pressable accessibilityRole="button" onPress={onAction} style={({ pressed }) => [s.popupAction, pressed && { opacity: 0.8 }]}>
+          <Small color={colors.primaryFg} weight="700">{action}</Small>
+        </Pressable>
+        {onSupport && <SupportLink onPress={onSupport} />}
+      </View>
+    </View>
+  );
+}
+
 export type OtpVerifyResult = { verified: boolean; [key: string]: any };
 
 export function OtpVerifyScreen({
@@ -148,8 +182,10 @@ export function OtpVerifyScreen({
   const [resendResult, setResendResult] = useState<{ ok: boolean; text: string } | undefined>();
   // This code can no longer be used (too many wrong tries, or too old); a new one can.
   const [codeEnded, setCodeEnded] = useState(false);
-  const [expiresAt, setExpiresAt] = useState(codeExpiresAt);
-  const [secondsLeft, setSecondsLeft] = useState(() => Math.max(0, Math.ceil((codeExpiresAt - Date.now()) / 1000)));
+  const [expiresAt, setExpiresAt] = useState(undelivered ? 0 : codeExpiresAt);
+  // After the last resend: when a new code can be asked for again.
+  const [waitUntil, setWaitUntil] = useState(0);
+  const [clock, setClock] = useState(() => Date.now());
   const [registrationMissing, setRegistrationMissing] = useState(false);
   const [err, setErr] = useState(undelivered ? `The code could not be sent to your ${channel}. Tap Resend to try again.` : "");
   const [loading, setLoading] = useState(false);
@@ -161,35 +197,45 @@ export function OtpVerifyScreen({
   }, [timeLeft]);
 
   // Read from the clock each second, so it is still right after the app was in the background.
+  const secondsTo = (time: number) => Math.max(0, Math.ceil((time - clock) / 1000));
+  const secondsLeft = secondsTo(expiresAt);
+  const waitLeft = secondsTo(waitUntil);
+  const running = (!!expiresAt && !codeEnded) || !!waitUntil;
   useEffect(() => {
-    if (!expiresAt || codeEnded) return;
+    if (!running) return;
     const tick = () => {
-      const left = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-      setSecondsLeft(left);
-      if (!left) { setCodeEnded(true); setOtp(""); setErr(EXPIRED); }
+      const time = Date.now();
+      setClock(time);
+      if (waitUntil && time >= waitUntil) { setWaitUntil(0); setResendCount(0); setResendResult(undefined); }
+      if (expiresAt && !codeEnded && time >= expiresAt) { setCodeEnded(true); setOtp(""); setErr(EXPIRED); }
     };
     tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
-  }, [expiresAt, codeEnded]);
+  }, [running, expiresAt, codeEnded, waitUntil]);
 
+  const goBack = useCallback(() => router.back(), [router]);
+  // Opened on top, so coming back finds the same screen and countdown.
+  const contactSupport = () => router.push("/(auth)/help-support");
   const formatTime = (sec: number) => `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`;
   const cooldownDone = timeLeft <= 0;
   // A code that ended needs a new one now, not after the wait.
   const mayResend = cooldownDone || codeEnded;
-  const canResend = mayResend && resendCount < MAX_RESEND && !resending;
+  const canResend = mayResend && !waitUntil && !resending;
   const complete = otp.length === OTP_LEN;
 
-  const noMoreCodes = codeEnded && resendCount >= MAX_RESEND;
+  const noMoreCodes = codeEnded && !!waitUntil;
   const blocked = invalid || registrationMissing || noMoreCodes;
   const blockedTitle = invalid
     ? "Verification unavailable"
     : registrationMissing
       ? "Registration session ended"
-      : "No more codes can be sent";
+      : "Maximum resend limit reached";
   const blockedCopy = invalid
-    ? "No valid verification session was provided. Restart registration so we can securely verify your contact details."
-    : `${registrationMissing ? "This registration was left open too long." : "All the codes for this registration have been used."} Restart registration to get a new code. The details you filled in are kept.`;
+    ? "Please start registration again so we can verify your contact details."
+    : registrationMissing
+      ? "This registration was left open too long. Restart to get a new code. The details you filled in are kept."
+      : `You have used all ${MAX_RESEND} resends. You can ask for a new code in`;
 
   const verify = async () => {
     if (!complete || blocked || codeEnded || loading) return;
@@ -203,6 +249,7 @@ export function OtpVerifyScreen({
       // below. There is no partial-success shape to check here.
       const { data } = await api.post("/auth/register/verify", body);
       setExpiresAt(0); // used: coming back to this screen must not show it as expired
+      setWaitUntil(0);
       onVerified(data);
     } catch (e: any) {
       const detail = String(e?.response?.data?.detail || "");
@@ -237,6 +284,7 @@ export function OtpVerifyScreen({
       });
       const nextCount = Number(data?.resend_count || resendCount + 1);
       setResendCount(nextCount);
+      setWaitUntil(Number(codeExpiry(data?.resend_wait || undefined)) || 0);
       setResendResult({ ok: true, text: `New code sent to your ${channel}.` });
       setTimeLeft(cooldownSeconds);
       setOtp("");
@@ -245,8 +293,9 @@ export function OtpVerifyScreen({
       openKeyboard(inputRef.current);
     } catch (e: any) {
       const detail = String(e?.response?.data?.detail || "Could not resend the code.");
-      if (detail.toLowerCase().includes("resend limit")) setResendCount(MAX_RESEND);
-      else if (registrationEnded(e)) setRegistrationMissing(true);
+      const wait = Number(e?.response?.headers?.["retry-after"]);
+      if (wait > 0) { setResendCount(MAX_RESEND); setWaitUntil(Date.now() + wait * 1000); return; }
+      if (registrationEnded(e)) setRegistrationMissing(true);
       setResendResult({ ok: false, text: detail });
     } finally {
       setResending(false);
@@ -258,94 +307,84 @@ export function OtpVerifyScreen({
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
         <AuthHeader
           eyebrow={`Step ${step} of ${totalSteps}`}
-          title={blocked ? blockedTitle : channel === "phone" ? "Verify your phone number" : "Verify your email"}
-          subtitle={blocked ? undefined : `Enter the code we sent to ${destination} — this keeps your account secure.`}
-          onBack={() => router.back()}
+          title={channel === "phone" ? "Verify your phone number" : "Verify your email"}
+          subtitle={invalid ? undefined : `Enter the code we sent to ${destination} — this keeps your account secure.`}
+          onBack={goBack}
           step={step}
           totalSteps={totalSteps}
         />
 
         <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-          {blocked ? (
-            <Rise delay={120}>
-              <View style={s.lockCard}>
-                <View style={s.lockIcon}><ShieldOff size={28} color={colors.destructive} /></View>
-                <Text style={{ fontFamily: fonts.heading, fontSize: 18, color: colors.destructive, marginBottom: 6 }}>{blockedTitle}</Text>
-                <Small style={{ textAlign: "center", lineHeight: 20 }}>{blockedCopy}</Small>
-                <Pressable
-                  onPress={() => restartRegistration(router, screensToForm, restartRoute)}
-                  style={({ pressed }) => [s.restartBtn, pressed && { opacity: 0.8 }]}
-                >
-                  <Small color={colors.primaryFg} weight="700">Restart registration</Small>
-                </Pressable>
-              </View>
-            </Rise>
-          ) : (
-            <>
-              <Rise delay={200}>
-                <View style={s.otpPanel}>
-                  <OtpCells inputRef={inputRef} channel={channel} destination={destination} value={otp} onChange={(code) => { setOtp(code); setErr(""); }} />
-                  {!!expiresAt && !codeEnded && (
-                    <View style={s.expiry}>
-                      <Clock size={14} color={secondsLeft <= 60 ? colors.destructive : colors.mutedFg} />
-                      <Small color={secondsLeft <= 60 ? colors.destructive : colors.mutedFg}>Code expires in</Small>
-                      <Text style={[s.expiryTime, secondsLeft <= 60 && { color: colors.destructive }]}>{formatTime(secondsLeft)}</Text>
-                    </View>
-                  )}
+          <Rise delay={200}>
+            <View style={s.otpPanel}>
+              <OtpCells inputRef={inputRef} channel={channel} destination={destination} value={otp} onChange={(code) => { setOtp(code); setErr(""); }} />
+              {!!expiresAt && !codeEnded && (
+                <View style={s.expiry}>
+                  <Clock size={14} color={secondsLeft <= 60 ? colors.destructive : colors.mutedFg} />
+                  <Small color={secondsLeft <= 60 ? colors.destructive : colors.mutedFg}>Code expires in</Small>
+                  <Text style={[s.expiryTime, secondsLeft <= 60 && { color: colors.destructive }]}>{formatTime(secondsLeft)}</Text>
                 </View>
-              </Rise>
+              )}
+            </View>
+          </Rise>
 
-              <Rise delay={400}>
-                <View style={s.metaCard}>
-                  {mayResend ? (
-                    <View style={s.resendItem}>
-                      <View style={{ flex: 1 }}>
-                        <Small weight="700">Didn't get the code?</Small>
-                        <Small color={colors.mutedFg}>{resendCount}/{MAX_RESEND} resends used</Small>
-                      </View>
-                      <Pressable
-                        onPress={resend}
-                        disabled={!canResend}
-                        hitSlop={8}
-                        style={[s.resendBtn, canResend && s.resendBtnActive]}
-                      >
-                        <Small style={{
-                          fontFamily: fonts.bold,
-                          fontSize: 13,
-                          color: canResend ? colors.primary : colors.mutedFg + "80",
-                        }}>
-                          {resending
-                            ? "Sending…"
-                            : resendCount >= MAX_RESEND
-                              ? "Limit reached"
-                              : "Resend"}
-                        </Small>
-                      </Pressable>
+          <Rise delay={400}>
+            <View style={s.metaCard}>
+              {waitUntil ? (
+                <>
+                  <View style={s.metaHead}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <Clock size={15} color={colors.mutedFg} />
+                      <Eyebrow color={colors.mutedFg}>New code available in</Eyebrow>
                     </View>
-                  ) : (
-                    <>
-                      <View style={s.metaHead}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          <Clock size={15} color={colors.mutedFg} />
-                          <Eyebrow color={colors.mutedFg}>Resend available in</Eyebrow>
-                        </View>
-                        <Text style={s.countdown}>{formatTime(timeLeft)}</Text>
-                      </View>
-                      <CooldownTrack timeLeft={timeLeft} total={cooldownSeconds} />
-                    </>
-                  )}
-                  {!!resendResult && (
-                    <View style={s.resendResult}>
-                      {resendResult.ok && <Check size={14} color={colors.success} strokeWidth={3} />}
-                      <Small color={resendResult.ok ? colors.success : colors.destructive} style={{ flex: 1 }}>{resendResult.text}</Small>
-                    </View>
-                  )}
+                    <Text style={s.countdown}>{formatTime(waitLeft)}</Text>
+                  </View>
+                  <Small>{`Maximum resend limit reached: you have used all ${MAX_RESEND} resends.${codeEnded ? "" : " The last code we sent still works."}`}</Small>
+                  <SupportLink onPress={contactSupport} />
+                </>
+              ) : mayResend ? (
+                <View style={s.resendItem}>
+                  <View style={{ flex: 1 }}>
+                    <Small weight="700">Didn't get the code?</Small>
+                    <Small color={colors.mutedFg}>{resendCount}/{MAX_RESEND} resends used</Small>
+                  </View>
+                  <Pressable
+                    onPress={resend}
+                    disabled={!canResend}
+                    hitSlop={8}
+                    style={[s.resendBtn, canResend && s.resendBtnActive]}
+                  >
+                    <Small style={{
+                      fontFamily: fonts.bold,
+                      fontSize: 13,
+                      color: canResend ? colors.primary : colors.mutedFg + "80",
+                    }}>
+                      {resending ? "Sending…" : "Resend"}
+                    </Small>
+                  </Pressable>
                 </View>
-              </Rise>
+              ) : (
+                <>
+                  <View style={s.metaHead}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <Clock size={15} color={colors.mutedFg} />
+                      <Eyebrow color={colors.mutedFg}>Resend available in</Eyebrow>
+                    </View>
+                    <Text style={s.countdown}>{formatTime(timeLeft)}</Text>
+                  </View>
+                  <CooldownTrack timeLeft={timeLeft} total={cooldownSeconds} />
+                </>
+              )}
+              {!!resendResult && (
+                <View style={s.resendResult}>
+                  {resendResult.ok && <Check size={14} color={colors.success} strokeWidth={3} />}
+                  <Small color={resendResult.ok ? colors.success : colors.destructive} style={{ flex: 1 }}>{resendResult.text}</Small>
+                </View>
+              )}
+            </View>
+          </Rise>
 
-              {err ? <Small color={colors.destructive} style={{ marginTop: 14, textAlign: "center" }}>{err}</Small> : null}
-            </>
-          )}
+          {err ? <Small color={colors.destructive} style={{ marginTop: 14, textAlign: "center" }}>{err}</Small> : null}
         </ScrollView>
 
         <View style={s.footer}>
@@ -354,6 +393,17 @@ export function OtpVerifyScreen({
           </Springy>
         </View>
       </KeyboardAvoidingView>
+      {blocked && (
+        <BlockedPopup
+          title={blockedTitle}
+          message={blockedCopy}
+          countdown={noMoreCodes && !registrationMissing ? formatTime(waitLeft) : undefined}
+          action={noMoreCodes && !registrationMissing ? `Change ${channel === "phone" ? "phone number" : "email"}` : "Restart registration"}
+          onAction={() => restartRegistration(router, screensToForm, restartRoute)}
+          onSupport={noMoreCodes && !registrationMissing ? contactSupport : undefined}
+          onBack={goBack}
+        />
+      )}
     </SafeAreaView>
   );
 }
@@ -383,9 +433,12 @@ const s = StyleSheet.create({
   resendResult: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 12 },
   resendBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: radii.pill, alignItems: "center" },
   resendBtnActive: { backgroundColor: colors.secondary },
-  lockCard: { borderRadius: radii.xl, borderWidth: 1, borderColor: colors.destructive + "40", backgroundColor: colors.destructive + "0D", padding: spacing.lg, alignItems: "center" },
-  lockIcon: { width: 56, height: 56, borderRadius: 999, backgroundColor: colors.destructive + "1A", alignItems: "center", justifyContent: "center", marginBottom: 16 },
-  restartBtn: { marginTop: 18, minHeight: 42, paddingHorizontal: 20, borderRadius: radii.pill, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
+  support: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 14 },
+  popupLayer: { zIndex: 20, elevation: 20, alignItems: "center", justifyContent: "center", padding: 28 },
+  popup: { width: "100%", maxWidth: 340, borderRadius: radii.xl, backgroundColor: colors.card, padding: 22, alignItems: "center", shadowColor: colors.foreground, shadowOpacity: 0.25, shadowRadius: 30, shadowOffset: { width: 0, height: 14 }, elevation: 14 },
+  popupTitle: { fontFamily: fonts.heading, fontSize: 18, color: colors.foreground, textAlign: "center", marginBottom: 6 },
+  popupTime: { marginTop: 8, fontFamily: fonts.mono, fontSize: 28, color: colors.foreground, fontVariant: ["tabular-nums"] },
+  popupAction: { marginTop: 18, minHeight: 42, paddingHorizontal: 20, borderRadius: radii.pill, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
   footer: { paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.background },
   cta: { paddingVertical: 15, borderRadius: radii.pill, alignItems: "center", justifyContent: "center" },
 });

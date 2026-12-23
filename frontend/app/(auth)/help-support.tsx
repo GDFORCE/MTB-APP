@@ -100,7 +100,7 @@ export default function HelpSupport() {
           onPress={() => router.back()}
           hitSlop={12}
           accessibilityRole="button"
-          accessibilityLabel="Back to forgot password"
+          accessibilityLabel="Back"
           style={s.back}
         >
           <ChevronLeft size={22} color={colors.primaryFg} />

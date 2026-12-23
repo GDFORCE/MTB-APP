@@ -313,3 +313,28 @@ def test_the_app_is_told_how_long_each_code_still_works(codes):
             assert (await resend(cli, rid, 'email')).json()['expires_in'] == full
             assert (await verify(cli, rid, 'email', codes['email'])).status_code == 200
     run(flow())
+
+
+def test_after_the_last_resend_there_is_a_wait_and_then_new_resends(codes):
+    async def flow():
+        async with client() as cli:
+            r, body = await start(cli)
+            rid, key = r.json()['registration_id'], {'_id': f"resend-wait:{body['phone']}"}
+            waits = [(await resend(cli, rid, 'phone')).json()['resend_wait'] for _ in range(3)]
+            assert waits == [0, 0, server.OTP_RESEND_WAIT_SEC]
+            blocked = await resend(cli, rid, 'phone')
+            assert blocked.status_code == 429 and 'Please try again in 15 minute' in blocked.json()['detail']
+            assert 0 < int(blocked.headers['Retry-After']) <= server.OTP_RESEND_WAIT_SEC
+            # Starting again with the same phone does not skip the wait; the email can still be sent.
+            assert (await start(cli, phone=body['phone'], email='other-' + body['email']))[0].status_code == 429
+            assert (await resend(cli, rid, 'email')).status_code == 200
+            await server.db.otp_throttle.update_one(key, {'$set': {'expires_at': server.now() - timedelta(seconds=1)}})
+            again = await resend(cli, rid, 'phone')
+            assert again.status_code == 200 and again.json()['resend_count'] == 1 and again.json()['resend_wait'] == 0
+            # The last code works during the wait, and using it ends the wait.
+            for _ in range(2):
+                assert (await resend(cli, rid, 'phone')).status_code == 200
+            assert await server.db.otp_throttle.find_one(key)
+            assert (await verify(cli, rid, 'phone', codes['phone'])).status_code == 200
+            assert not await server.db.otp_throttle.find_one(key)
+    run(flow())

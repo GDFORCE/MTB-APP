@@ -1513,7 +1513,8 @@ async def complete_password_reset_link(body: PasswordResetLinkIn):
 
 # ── Registration with OTP verification ───────────────────────────────────────
 OTP_MAX_VERIFY_ATTEMPTS = 6      # wrong-code attempts before the pending is locked
-OTP_MAX_RESENDS = 3              # resend attempts allowed per channel
+OTP_MAX_RESENDS = 3              # resend attempts allowed per channel, then …
+OTP_RESEND_WAIT_SEC = 15 * 60    # … this long a wait before more can be asked for
 OTP_RESEND_COOLDOWN_SEC = 30     # min gap between sends for one registration
 # How long an unfinished registration is kept after its last step, then MongoDB's TTL index
 # removes it. Each code has its own, shorter life (otp_service.OTP_TTL_MIN).
@@ -1586,6 +1587,14 @@ async def _enforce_rate_limit(identifier: str):
             {'_id': key, 'count': 1, 'window_start': n, 'expires_at': n + timedelta(seconds=OTP_RATE_WINDOW_SEC)},
             upsert=True,
         )
+
+async def _enforce_resend_wait(target: str):
+    """After the last resend no code goes to this phone or email for a while, also not by starting sign-up again."""
+    doc = await db.otp_throttle.find_one({'_id': f'resend-wait:{target.lower()}'})
+    left = int((doc['expires_at'] - now()).total_seconds()) if doc else 0
+    if left > 0:
+        raise HTTPException(429, f'Maximum resend limit reached. Please try again in {left // 60 + 1} minute(s).',
+                            headers={'Retry-After': str(left)})
 
 async def _deliver_otp(
     channel: str,
@@ -2102,6 +2111,8 @@ async def register_start(body: RegisterStartIn, request: Request):
                 409, 'The organization attached to this invitation is unavailable')
 
     # Throttle per identifier before we generate or send anything.
+    for target in filter(None, (phone, email)):
+        await _enforce_resend_wait(target)
     if phone:
         await _enforce_rate_limit(phone)
     if email:
@@ -2218,6 +2229,7 @@ async def register_verify(body: RegisterVerifyIn):
         # Kept at once: a wrong code for the other channel does not undo this one.
         verified = {f'{ch}_verified': True, 'expires_at': _registration_deadline()}
         await db.pending_registrations.update_one({'id': pending['id']}, {'$set': verified})
+        await db.otp_throttle.delete_one({'_id': f"resend-wait:{pending[ch].lower()}"})
         pending.update(verified)
 
     if not all(pending.get(f'{ch}_verified') for ch in pending['channels']):
@@ -2319,11 +2331,10 @@ async def register_resend(body: RegisterResendIn):
     if last_sent and (now() - last_sent).total_seconds() < OTP_RESEND_COOLDOWN_SEC:
         wait = OTP_RESEND_COOLDOWN_SEC - int((now() - last_sent).total_seconds())
         raise HTTPException(429, f'Please wait {wait}s before requesting another code.')
-    resend_counts = pending.get('resend_counts') or {}
-    if int(resend_counts.get(body.channel, 0)) >= OTP_MAX_RESENDS:
-        raise HTTPException(429, 'Resend limit reached. Please restart registration.')
-
     target = pending['email'] if body.channel == 'email' else pending['phone']
+    await _enforce_resend_wait(target)
+    used = int((pending.get('resend_counts') or {}).get(body.channel, 0))
+    used = 1 if used >= OTP_MAX_RESENDS else used + 1  # the wait is over: a new set of resends
     await _enforce_rate_limit(target)
 
     code = _new_otp(body.channel)
@@ -2338,11 +2349,16 @@ async def register_resend(body: RegisterResendIn):
         {'id': pending['id']},
         {'$set': {**_code_fields(body.channel, code),
                   'last_sent_at': now(),
-                  'expires_at': _registration_deadline()},
-         '$inc': {'send_count': 1, f'resend_counts.{body.channel}': 1}},
+                  'expires_at': _registration_deadline(),
+                  f'resend_counts.{body.channel}': used},
+         '$inc': {'send_count': 1}},
     )
+    wait = OTP_RESEND_WAIT_SEC if used >= OTP_MAX_RESENDS else 0
+    if wait:
+        await db.otp_throttle.update_one({'_id': f'resend-wait:{target.lower()}'}, {
+            '$set': {'expires_at': now() + timedelta(seconds=wait)}}, upsert=True)
     return {'ok': True, 'resend_cooldown': OTP_RESEND_COOLDOWN_SEC,
-            'resend_count': int(resend_counts.get(body.channel, 0)) + 1,
+            'resend_count': used, 'resend_wait': wait,
             'resend_limit': OTP_MAX_RESENDS, 'expires_in': otp_service.OTP_TTL_MIN * 60}
 
 # ── Contact change (email / phone) with OTP verification ─────────────────────
@@ -12514,7 +12530,7 @@ app.include_router(audit_trail.create_router(
     current_user, db=db, find_org=find_organization_by_name, owned_trials=trial_access.owned_trials,
     can_access_patient=_can_access_patient, require_patient=_require_patient, audit=write_audit))
 app.add_middleware(audit_trail.ClientInfoMiddleware)
-app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"], expose_headers=["Retry-After"])
 from app.observability.install import install as install_observability  # noqa: E402
 
 
