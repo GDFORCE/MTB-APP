@@ -242,3 +242,21 @@ def test_smo_role_and_department_per_hospital(codes):
             assert [h.get('department') for h in saved['hospitals']] == [None, 'Cardiology', f'{typed} Unit', f'{typed} Unit']
             assert saved['department'] == 'Cardiology' and saved['hospitals'][2]['department_is_custom'] is False
     run(flow())
+
+
+@pytest.mark.parametrize('email', [
+    '.rahul@gmail.com', 'rahul.@gmail.com', 'rahul..sharma@gmail.com', 'rahul@gmail.com.',
+    *(f'ra{c}hul@gmail.com' for c in ' ,<>()[]":;\\@'),
+    'rahul@gmail.123', 'ra\u200bhul@gmail.com', 'rahul😀@gmail.com', 'ra’hul@gmail.com', 'a' * 65 + '@gmail.com'])
+def test_an_email_that_cannot_exist_is_refused(codes, email):
+    async def flow():
+        user = {'id': str(uuid.uuid4()), 'full_name': 'Asha Rao', 'role': 'pi', 'email': f'{uuid.uuid4().hex}@example.com'}
+        await server.db.users.insert_one(dict(user))
+        token = server.make_token(user['id'], 'pi', 'access')
+        async with client() as cli:
+            assert (await start(cli, email=email))[0].status_code in (400, 422)
+            r = await cli.post('/api/auth/change-contact/start', json={'field': 'email', 'value': email},
+                               headers={'Authorization': f'Bearer {token}'})
+            assert r.status_code == 400 and 'valid email' in r.json()['detail']
+        await server.db.users.delete_one({'id': user['id']})
+    run(flow())

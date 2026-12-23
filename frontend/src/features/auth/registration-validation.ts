@@ -1,3 +1,4 @@
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { DEFAULT_COUNTRY_CODE, getCountry } from "@/src/data/countries";
 
 export type RegistrationVariant = "sponsor" | "site" | "smo" | "patient";
@@ -11,10 +12,8 @@ export type RegistrationValidation = {
   age: number | null;
 };
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
 export function normalizeEmail(value = "") {
-  return value.trim().toLowerCase();
+  return cleanEmail(value);
 }
 
 // Length rules we are confident about. Everything else falls back to the generic
@@ -111,8 +110,8 @@ export function validateRegistration(
 
   if (!normalized.email) {
     errors.email = "Email ID is required.";
-  } else if (!EMAIL_RE.test(normalized.email)) {
-    errors.email = "Enter a valid email address.";
+  } else if (emailProblem(normalized.email)) {
+    errors.email = emailProblem(normalized.email);
   }
 
   let age: number | null = null;

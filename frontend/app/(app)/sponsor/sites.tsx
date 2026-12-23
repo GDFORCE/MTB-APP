@@ -34,6 +34,7 @@ import {
   X,
 } from "lucide-react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useOrgContext } from "@/src/components/org-admin-kit";
@@ -524,8 +525,8 @@ export default function SponsorSitesScreen() {
     if (!selectedTrialId) { setFormError("Select the trial this site will run."); return; }
     if (!siteName.trim()) { setFormError("Enter the site or hospital name."); return; }
     if (!piName.trim()) { setFormError("Enter the principal investigator's name."); return; }
-    if (!piEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(piEmail.trim())) {
-      setFormError("Enter a valid PI email address.");
+    if (emailProblem(piEmail)) {
+      setFormError(piEmail.trim() ? emailProblem(piEmail) : "Enter a valid PI email address.");
       return;
     }
     const target = targetEnrollment.trim() ? Number(targetEnrollment) : undefined;
@@ -543,7 +544,7 @@ export default function SponsorSitesScreen() {
         hospital_type: hospitalType,
         department: department.trim(),
         pi_name: piName.trim(),
-        pi_email: piEmail.trim().toLowerCase(),
+        pi_email: cleanEmail(piEmail),
         pi_phone: piPhone.trim(),
         target_enrollment: target,
         access_type: accessType,
@@ -558,7 +559,7 @@ export default function SponsorSitesScreen() {
   };
 
   const changePiEmail = (value: string) => {
-    const normalizedEmail = value.trim().toLowerCase();
+    const normalizedEmail = cleanEmail(value);
     if (matchedPiEmail && normalizedEmail !== matchedPiEmail) {
       setPiName("");
       setDepartment("");
@@ -570,8 +571,8 @@ export default function SponsorSitesScreen() {
   };
 
   const lookupPi = async () => {
-    const email = piEmail.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
+    const email = cleanEmail(piEmail);
+    if (emailProblem(email)) return;
     setPiLookupStatus("checking");
     try {
       const response = await api.get("/sponsor/pi-lookup", { params: { email } });
@@ -597,7 +598,7 @@ export default function SponsorSitesScreen() {
     selectedTrialId
     && siteName.trim()
     && piName.trim()
-    && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(piEmail.trim()),
+    && !emailProblem(piEmail),
   );
 
   if (selected) return <SiteDetail site={selected} onBack={() => setSelected(null)} />;

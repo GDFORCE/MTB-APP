@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Clipboard from "expo-clipboard";
 import { Check, Copy, Pencil, RefreshCw, Users } from "lucide-react-native";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { fonts } from "@/src/theme/tokens";
@@ -176,8 +177,8 @@ export default function AddPatient() {
   const selectedPi = pis.find((pi) => pi.id === piId);
   const suggestedInitials = initialsFromName(fullName);
   const phoneDigits = phone.replace(/\D/g, "");
-  const normalizedEmail = email.trim().toLowerCase();
-  const optionalEmailValid = !normalizedEmail || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalizedEmail);
+  const normalizedEmail = cleanEmail(email);
+  const optionalEmailProblem = normalizedEmail ? emailProblem(normalizedEmail) : "";
 
   // What each step still needs (null = ready to continue).
   const trialNeeds = !trialId ? "Choose a trial"
@@ -191,7 +192,7 @@ export default function AddPatient() {
     : !parseDate(dob) ? "Enter the date of birth as DD/MM/YYYY"
     : subjectDuplicate ? "Use a different subject number" : null;
   const contactNeeds = phoneDigits.length !== 10 ? "Enter a 10-digit phone number"
-    : !optionalEmailValid ? "Enter a valid email or leave it blank"
+    : optionalEmailProblem ? `${optionalEmailProblem} You can also leave it blank.`
     : emailDuplicate ? "Use a different email" : null;
   const scheduleNeeds = pgPreviewError ? pgPreviewError : !pgPreview ? "Working out the schedule…" : null;
   const canSubmit = !trialNeeds && !patientNeeds && !contactNeeds && !scheduleNeeds && !!pg && !pg.problem && !saving;
@@ -209,7 +210,7 @@ export default function AddPatient() {
 
   const checkAvailability = async (field: "subject" | "email") => {
     if (!trialId) return;
-    const value = field === "subject" ? subjectId.trim() : email.trim().toLowerCase();
+    const value = field === "subject" ? subjectId.trim() : cleanEmail(email);
     if (!value) return;
     try {
       const response = await api.get("/patients/invite/check-availability", {

@@ -11,6 +11,7 @@ import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { useAuth } from "@/src/auth/AuthContext";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
 import { changePassword as changeAccountPassword } from "@/src/auth/changePassword";
 import { syncMedicineAlarms } from "@/src/notifications";
@@ -295,9 +296,8 @@ export default function Profile() {
     if (!GENDERS.includes(prof.gender)) return "Select your gender.";
     const phoneDigits = prof.phone.replace(/\D/g, "");
     if (phoneDigits && phoneDigits.length !== 10) return "Enter a valid 10-digit phone number.";
-    const email = prof.email.trim().toLowerCase();
-    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return "Enter a valid email address.";
-    return "";
+    const email = cleanEmail(prof.email);
+    return email ? emailProblem(email) : "";
   };
 
   const saveProfile = async () => {
@@ -310,7 +310,7 @@ export default function Profile() {
     setProfileFeedback(null);
     setSavingProfile(true);
     try {
-      const newEmail = prof.email.trim().toLowerCase();
+      const newEmail = cleanEmail(prof.email);
       const newPhone = prof.phone ? "+91" + prof.phone.replace(/\D/g, "") : "";
       // Non-contact fields save immediately; email/phone changes require OTP.
       await api.patch("/auth/me", {

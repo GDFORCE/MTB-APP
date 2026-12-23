@@ -623,7 +623,9 @@ export default function Register() {
         },
       });
     } catch (error: any) {
-      setErr(error?.response?.data?.detail || "Could not start verification. Please try again.");
+      // A refused field comes back as a list, which cannot be shown as it is.
+      const detail = error?.response?.data?.detail;
+      setErr(typeof detail === "string" ? detail : "Could not start verification. Please check your details and try again.");
     } finally {
       setStartingVerification(false);
     }

@@ -15,9 +15,9 @@ from starlette.concurrency import run_in_threadpool
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
-import os, re, json, logging, uuid, asyncio, hashlib, secrets, time
+import os, re, json, logging, uuid, asyncio, hashlib, secrets, time, unicodedata
 from pathlib import Path
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, validate_email
 from typing import Any, List, Optional, Dict, Literal
 from datetime import datetime, date, timezone, timedelta
 from passlib.context import CryptContext
@@ -81,6 +81,19 @@ def iso(d): return d.isoformat() if isinstance(d, datetime) else d
 def normalize_email(value: Optional[str]) -> Optional[str]:
     clean = str(value or '').strip().lower()
     return clean or None
+
+
+def _real_email(value: str) -> str:
+    """A newly typed email, checked as the app does (`frontend/src/lib/email.ts`).
+    The library alone lets an emoji, a curly quote or a very long name through."""
+    try:
+        email = validate_email(value)[1].lower()
+    except ValueError:
+        email = ''
+    if not email or len(email.split('@')[0]) > 64 or any(
+            unicodedata.category(ch)[0] not in 'LMN' and ch not in "@.!#$%&'*+/=?^_`{|}~-" for ch in value.strip()):
+        raise HTTPException(400, 'Please enter a valid email address.')
+    return email
 
 
 # Calling codes are 1-4 digits and several are shared, so we only need the set of
@@ -2033,6 +2046,8 @@ async def register_start(body: RegisterStartIn, request: Request):
             raise HTTPException(400, 'Email must match the invitation')
         email = invited_email or email
         organization = (invitation.get('org') or '').strip()
+    elif email:
+        email = _real_email(email)
 
     profile = normalize_registration_profile(effective_role, body.profile)
     if effective_role == 'pi':
@@ -2332,7 +2347,6 @@ async def register_resend(body: RegisterResendIn):
 # _enforce_rate_limit / DEV_OTP_MODE). A single pending change per user lives in
 # `pending_contact_changes`; a new /start replaces any earlier one, and rows
 # auto-expire via the TTL index on `expires_at` (see _ensure_indexes).
-_EMAIL_RE = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
 
 async def _contact_value_taken(field: str, value: str, user_id: str) -> bool:
     return bool(await db.users.find_one({field: value, 'id': {'$ne': user_id}}))
@@ -2342,9 +2356,7 @@ async def change_contact_start(body: ChangeContactStartIn, user=Depends(current_
     field = body.field
     value = (body.value or '').strip()
     if field == 'email':
-        value = value.lower()
-        if not _EMAIL_RE.match(value):
-            raise HTTPException(400, 'Please enter a valid email address.')
+        value = _real_email(value)
     elif not value:
         raise HTTPException(400, 'Please enter a valid phone number.')
     if await _contact_value_taken(field, value, user['id']):

@@ -5,6 +5,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { ArrowLeft, CheckCircle2, Eye, EyeOff, HelpCircle, Mail, Phone, RotateCw } from "lucide-react-native";
 import { colors, fonts, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Button, Card } from "@/src/components/ui";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
 import { CodeInput } from "@/src/components/CodeInput";
 import { openKeyboard } from "@/src/lib/openKeyboard";
@@ -63,11 +64,11 @@ export default function ForgotPassword() {
     return () => clearTimeout(timer);
   }, [resends, resendReady, step]);
 
-  const normalizedEmail = email.trim().toLowerCase();
+  const normalizedEmail = cleanEmail(email);
   // Accept any country: a typed "+<code>" picks the country, a bare number is Indian.
   const typedPhone = splitE164(email);
   const normalizedPhone = normalizePhone(typedPhone.national, typedPhone.country.code);
-  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
+  const emailValid = !emailProblem(normalizedEmail);
   const contactValid = email.includes("@") ? emailValid : !!normalizedPhone;
   const otpValid = /^\d{6}$/.test(otp);
   const rules = {
