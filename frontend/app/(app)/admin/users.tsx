@@ -30,6 +30,7 @@ import { useLocalSearchParams } from "expo-router";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
@@ -409,13 +410,14 @@ function AddUserSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => { if (open) { setForm(EMPTY_USER_FORM); setErr(null); } }, [open]);
 
-  const valid = form.full_name.trim().length > 0 && /\S+@\S+\.\S+/.test(form.email);
+  const valid = form.full_name.trim().length > 0 && cleanEmail(form.email).length > 0;
   const submit = async () => {
     if (!valid) { setErr("A valid name and email are required"); return; }
+    if (emailProblem(form.email)) { setErr(emailProblem(form.email)); return; }
     setSaving(true); setErr(null);
     try {
       const res = await api.post("/admin/users", {
-        email: form.email.trim(), full_name: form.full_name.trim(), role: form.role,
+        email: cleanEmail(form.email), full_name: form.full_name.trim(), role: form.role,
         phone: form.phone.trim(), organization: form.organization.trim(), send_invite: form.send_invite,
       });
       const maskedTo = res.data?.password_setup?.email;
@@ -433,7 +435,7 @@ function AddUserSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
     <Sheet open={open} onClose={onClose} title="Add user">
       <View style={{ gap: 12 }}>
         <FormField label="Full name"><Input value={form.full_name} onChangeText={(v) => setForm({ ...form, full_name: sanitizeName(v) })} placeholder="Jane Doe" /></FormField>
-        <FormField label="Email"><Input value={form.email} onChangeText={(v) => setForm({ ...form, email: v })} placeholder="jane@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
+        <FormField label="Email"><Input value={form.email} onChangeText={(v) => { setForm({ ...form, email: v }); setErr(null); }} placeholder="jane@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
         <FormField label="Phone"><Input value={form.phone} onChangeText={(v) => setForm({ ...form, phone: sanitizeDigits(v, 10) })} placeholder="+91-XXXXXXXXXX" keyboardType="phone-pad" /></FormField>
         <FormField label="Role">
           <View style={st.chipWrap}>

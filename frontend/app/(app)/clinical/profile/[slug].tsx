@@ -24,6 +24,7 @@ import * as PhoneNotifications from "expo-notifications";
 import { ReportPopup, type ReportTrial } from "@/src/features/clinical/components/ReportPopup";
 import { LegalDocuments } from "@/src/features/clinical/components/LegalDocuments";
 import { HelpSupport, type HelpView } from "@/src/features/clinical/components/HelpSupport";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeName } from "@/src/lib/validators";
 
 // ── Password strength rules (mirrors patient profile) ─────────────────────────
@@ -106,6 +107,7 @@ function EditProfile() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [emailError, setEmailError] = useState("");
 
   type OtpItem = { field: "email" | "phone"; value: string };
   const [otp, setOtp] = useState<{ open: boolean; field: "email" | "phone"; value: string; code: string; step: "sending" | "code"; error: string; busy: boolean }>(
@@ -221,13 +223,16 @@ function EditProfile() {
 
   // The status belongs to the saved value, so it is hidden while a different one is being typed.
   const savedPhoneShown = !!loaded.phone && prof.phone.replace(/\D/g, "") === loaded.phone.replace(/^\+91\s?/, "").replace(/\D/g, "");
-  const savedEmailShown = !!loaded.email && prof.email.trim().toLowerCase() === loaded.email.trim().toLowerCase();
+  const savedEmailShown = !!loaded.email && cleanEmail(prof.email) === loaded.email.trim().toLowerCase();
 
   const save = async () => {
+    const newEmail = cleanEmail(prof.email);
+    const loadedEmail = (loaded.email || "").trim().toLowerCase();
+    const problem = newEmail && newEmail !== loadedEmail ? emailProblem(newEmail) : "";
+    setEmailError(problem);
+    if (problem) return;
     setSaving(true); setSaveError("");
     try {
-      const newEmail = prof.email.trim().toLowerCase();
-      const loadedEmail = (loaded.email || "").trim().toLowerCase();
       const newPhoneDigits = prof.phone.replace(/\D/g, "");
       const loadedPhoneDigits = (loaded.phone || "").replace(/^\+91\s?/, "").replace(/\D/g, "");
       const newPhone = newPhoneDigits ? "+91" + newPhoneDigits : "";
@@ -299,7 +304,8 @@ function EditProfile() {
                 {savedPhoneShown && <ContactStatus testID="verify-phone" verified={verified.phone} onVerify={() => verifySaved("phone")} />}
               </Field>
               <Field label="Email ID">
-                <TextInput testID="edit-email" value={prof.email} onChangeText={v => setProf({ ...prof, email: v })} keyboardType="email-address" autoCapitalize="none" style={p.editInput} />
+                <TextInput testID="edit-email" value={prof.email} onChangeText={v => { setProf({ ...prof, email: v }); setEmailError(""); }} keyboardType="email-address" autoCapitalize="none" style={p.editInput} />
+                {emailError ? <Small color={colors.destructive} style={{ marginTop: 6 }}>{emailError}</Small> : null}
                 {savedEmailShown && <ContactStatus testID="verify-email" verified={verified.email} onVerify={() => verifySaved("email")} />}
               </Field>
               <View style={p.otpNote}><ShieldCheck size={14} color={colors.warning} /><Small color={colors.mutedFg} style={{ flex: 1, lineHeight: 17 }}>Changing phone or email requires OTP verification before it is saved.</Small></View>

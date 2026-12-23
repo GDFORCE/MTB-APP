@@ -260,3 +260,35 @@ def test_an_email_that_cannot_exist_is_refused(codes, email):
             assert r.status_code == 400 and 'valid email' in r.json()['detail']
         await server.db.users.delete_one({'id': user['id']})
     run(flow())
+
+
+def test_invites_new_users_and_organizations_refuse_an_impossible_email():
+    async def flow():
+        n = uuid.uuid4().hex[:8]
+        admin = {'id': str(uuid.uuid4()), 'full_name': 'Platform Admin', 'role': 'admin', 'email': f'admin-{n}@example.com'}
+        pi = {'id': str(uuid.uuid4()), 'full_name': 'Dr Rao', 'role': 'pi', 'email': f'pi-{n}@example.com', 'org_admin': True}
+        org = {'id': str(uuid.uuid4()), 'name': f'Email Org {n}', 'type': 'sponsor', 'email': 'old address', 'status': 'active'}
+        await server.db.users.insert_many([dict(admin), dict(pi)])
+        await server.db.organizations.insert_one(dict(org))
+
+        def auth(user):
+            return {'Authorization': f"Bearer {server.make_token(user['id'], user['role'], 'access')}"}
+        async with client() as cli:
+            for email in ('ra😀hul@gmail.com', 'ra’hul@gmail.com', 'a' * 65 + '@gmail.com'):
+                for user, method, path, body in (
+                        (admin, 'POST', '/api/admin/users', {'full_name': 'New User', 'role': 'crc'}),
+                        (admin, 'POST', '/api/admin/invitations', {'role': 'crc'}),
+                        (admin, 'POST', '/api/admin/organizations', {'name': f'Another {n}', 'type': 'site'}),
+                        (admin, 'PATCH', f"/api/admin/organizations/{org['id']}", {}),
+                        (admin, 'POST', f"/api/org/{org['id']}/members/invite", {'role': 'crc'}),
+                        (pi, 'POST', '/api/invitations', {'role': 'patient'}),
+                        (pi, 'POST', '/api/patients/invite', {'full_name': 'Asha', 'phone': '+919876543210', 'trial_id': 't'})):
+                    r = await cli.request(method, path, json={**body, 'email': email}, headers=auth(user))
+                    assert r.status_code == 400 and 'valid email' in str(r.json()['detail']), (path, email, r.text)
+            path = f"/api/admin/organizations/{org['id']}"
+            # An older email that was never checked does not block other changes; a good one is saved, and it can be cleared.
+            for sent, saved in (('old address', 'old address'), ('Office@Hospital.in', 'office@hospital.in'), ('', '')):
+                r = await cli.patch(path, json={'address': 'Hyderabad', 'email': sent}, headers=auth(admin))
+                assert r.status_code == 200 and r.json()['email'] == saved, r.text
+            assert not await server.db.invitations.find_one({'invited_by': {'$in': [admin['id'], pi['id']]}})
+    run(flow())

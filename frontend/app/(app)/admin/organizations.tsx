@@ -29,6 +29,7 @@ import { useLocalSearchParams } from "expo-router";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeAddress, sanitizeDigits, sanitizeOrgName } from "@/src/lib/validators";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
@@ -508,10 +509,13 @@ function OrgFormSheet({ open, org, onClose, onSaved }: {
   const valid = form.name.trim().length > 0;
   const submit = async () => {
     if (!valid) { setErr("An organization name is required"); return; }
+    // An email saved before this check does not stop the other details from being changed.
+    const email = form.email === org?.email ? form.email : cleanEmail(form.email);
+    if (email && email !== org?.email && emailProblem(email)) { setErr(emailProblem(email)); return; }
     setSaving(true); setErr(null);
     const payload = {
       name: form.name.trim(), type: form.type, address: form.address.trim(),
-      contact: form.contact.trim(), email: form.email.trim(), website: form.website.trim(),
+      contact: form.contact.trim(), email, website: form.website.trim(),
     };
     try {
       if (org) {
@@ -541,7 +545,7 @@ function OrgFormSheet({ open, org, onClose, onSaved }: {
         </FormField>
         <FormField label="Address"><Input value={form.address} onChangeText={(v) => setForm({ ...form, address: sanitizeAddress(v) })} placeholder="Street, city, region" /></FormField>
         <FormField label="Contact"><Input value={form.contact} onChangeText={(v) => setForm({ ...form, contact: sanitizeDigits(v, 10) })} placeholder="+91-XXXXXXXXXX" keyboardType="phone-pad" /></FormField>
-        <FormField label="Email"><Input value={form.email} onChangeText={(v) => setForm({ ...form, email: v })} placeholder="contact@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
+        <FormField label="Email"><Input value={form.email} onChangeText={(v) => { setForm({ ...form, email: v }); setErr(null); }} placeholder="contact@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
         <FormField label="Website"><Input value={form.website} onChangeText={(v) => setForm({ ...form, website: v })} placeholder="www.org.com" autoCapitalize="none" /></FormField>
         {err && <RNText style={st.errText}>{err}</RNText>}
         <SheetActions cancelLabel="Cancel" onCancel={onClose} confirmLabel="Save" onConfirm={submit} disabled={!valid} loading={saving} />

@@ -14,6 +14,7 @@ import { useRouter } from "expo-router";
 import { ArrowLeft, CheckCircle2, LifeBuoy, RotateCw } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { CodeInput } from "@/src/components/CodeInput";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { openKeyboard } from "@/src/lib/openKeyboard";
 import { Body, Button, Eyebrow, H1, Small } from "@/src/components/ui";
 import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
@@ -75,17 +76,18 @@ export default function LoginSupport() {
     return () => clearTimeout(timer);
   }, [resends, resendReady, step]);
 
-  const detailsValid = /^\S+@\S+\.\S+$/.test(email.trim())
+  const detailsValid = cleanEmail(email).length > 0
     && subject.trim().length >= 3
     && description.trim().length >= 10;
 
   const startRequest = async (isResend = false) => {
     if (!detailsValid || loading) return;
+    if (emailProblem(email)) { setError(emailProblem(email)); return; }
     setLoading(true);
     setError("");
     try {
       const response = await api.post("/auth/support/start", {
-        email: email.trim().toLowerCase(),
+        email: cleanEmail(email),
         subject: subject.trim(),
         description: description.trim(),
       });
@@ -156,7 +158,7 @@ export default function LoginSupport() {
                 <TextInput
                   testID="login-support-email"
                   value={email}
-                  onChangeText={setEmail}
+                  onChangeText={(value) => { setEmail(value); setError(""); }}
                   placeholder="name@example.com"
                   placeholderTextColor={colors.mutedFg}
                   autoCapitalize="none"
@@ -203,7 +205,7 @@ export default function LoginSupport() {
               <Eyebrow color={colors.accent} style={s.verifyEyebrow}>VERIFY YOUR IDENTITY</Eyebrow>
               <H1>Check your messages</H1>
               <Small style={s.verifyCopy}>
-                If this is a registered account, we sent a six-digit code to {maskEmail(email.trim())}.
+                If this is a registered account, we sent a six-digit code to {maskEmail(cleanEmail(email))}.
               </Small>
 
               <View style={s.otpRow}>

@@ -32,6 +32,7 @@ import { useRouter } from "expo-router";
 import { colors as C, dawnGradient, fonts } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
 
 const W = { w10: "rgba(255,255,255,0.10)", w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w60: "rgba(255,255,255,0.60)", w70: "rgba(255,255,255,0.70)", w75: "rgba(255,255,255,0.75)" };
@@ -909,12 +910,13 @@ function InviteMemberSheet({ config, onClose, onSend }: { config: InviteConfig; 
   const [site, setSite] = useState(config.sites?.[0] ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const valid = /\S+@\S+\.\S+/.test(email);
+  const valid = cleanEmail(email).length > 0;
 
   const submit = async () => {
     if (!valid) { setErr("A valid email is required"); return; }
+    if (emailProblem(email)) { setErr(emailProblem(email)); return; }
     setBusy(true); setErr(null);
-    try { await onSend({ email: email.trim().toLowerCase(), full_name: name.trim(), designation: designation.trim(), role, site: config.sites ? site : undefined }); }
+    try { await onSend({ email: cleanEmail(email), full_name: name.trim(), designation: designation.trim(), role, site: config.sites ? site : undefined }); }
     catch (e) { setErr(errMsg(e, "Couldn't send the invite")); }
     finally { setBusy(false); }
   };
@@ -924,7 +926,7 @@ function InviteMemberSheet({ config, onClose, onSend }: { config: InviteConfig; 
       <View style={{ gap: 12 }}>
         <Field label="Full name"><KitInput value={name} onChangeText={(v: string) => setName(sanitizeName(v))} placeholder="Enter member's name" /></Field>
         <Field label="Designation"><KitInput value={designation} onChangeText={(v: string) => setDesignation(sanitizeDesignation(v))} placeholder="e.g. Research Associate" /></Field>
-        <Field label="Email ID" required><KitInput value={email} onChangeText={setEmail} placeholder="member@example.com" keyboardType="email-address" autoCapitalize="none" /></Field>
+        <Field label="Email ID" required><KitInput value={email} onChangeText={(v: string) => { setEmail(v); setErr(null); }} placeholder="member@example.com" keyboardType="email-address" autoCapitalize="none" /></Field>
         <Field label="Role">
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
             {config.roles.map((r) => (

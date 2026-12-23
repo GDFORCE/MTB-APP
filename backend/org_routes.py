@@ -29,6 +29,7 @@ from server import (
     _can_work_on_trial,
     _invitation_status,
     _invite_link,
+    _real_email,
     new_invite_code,
     current_user,
     db,
@@ -157,7 +158,7 @@ async def org_members(ctx=Depends(org_admin_ctx)):
 @router.post('/{org_id}/members/invite')
 async def org_invite_member(body: OrgInviteIn, ctx=Depends(org_admin_ctx)):
     org, user = ctx['org'], ctx['user']
-    email = body.email.lower()
+    email = _real_email(body.email)
     allowed_roles = ORG_TEAM_ROLES.get((org.get('type') or '').lower(), set())
     if body.role not in allowed_roles:
         raise HTTPException(

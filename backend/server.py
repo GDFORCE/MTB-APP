@@ -7574,7 +7574,7 @@ async def check_patient_invitation_availability(
 @api.post('/patients/invite', dependencies=[Depends(require_roles('pi', 'crc', 'smo', 'site'))])
 async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(current_user)):
     """Invite a patient to register, then enrol them only after acceptance."""
-    email = normalize_email(body.email)
+    email = _real_email(body.email) if body.email else None
     phone = normalize_phone(body.phone)
     if not phone:
         raise HTTPException(400, 'Phone number is required')
@@ -10645,10 +10645,11 @@ async def create_invitation(body: InvitationIn, user=Depends(current_user)):
             403, 'Organization Admin access is required to invite members')
     if not body.email and not body.phone:
         raise HTTPException(400, 'Email or phone required')
+    email = _real_email(body.email) if body.email else ''
     token = new_invite_code()
     doc = {
         'id': str(uuid.uuid4()), 'token': token,
-        'email': (body.email or '').lower(), 'phone': body.phone or '',
+        'email': email, 'phone': body.phone or '',
         'full_name': body.full_name or '', 'designation': body.designation or '',
         'role': invite_role,
         'trial_id': body.trial_id, 'invited_by': user['id'],

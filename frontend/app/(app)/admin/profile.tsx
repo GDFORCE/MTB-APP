@@ -30,6 +30,7 @@ import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useAdminDrawer } from "./_layout";
 import { Loading, ErrorCard, Toast, Input, SheetActions, st } from "./users";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeName } from "@/src/lib/validators";
 
 type Me = {
@@ -344,11 +345,13 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
     return () => clearTimeout(timer);
   }, [stage, resendCount, resendReady]);
 
+  const contact = field === "email" ? cleanEmail(value) : value.trim();
   const start = async () => {
     if (!field || !value.trim()) return;
+    if (field === "email" && emailProblem(value)) { setErr(emailProblem(value)); return; }
     setBusy(true); setErr(null);
     try {
-      await api.post("/auth/change-contact/start", { field, value: value.trim() });
+      await api.post("/auth/change-contact/start", { field, value: contact });
       setResendCount(0);
       setResendSeconds(RESEND_COOLDOWN_SEC[field]);
       setStage("verify");
@@ -360,7 +363,7 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
     if (!field || resendSeconds > 0 || resendCount >= MAX_CONTACT_RESENDS || busy) return;
     setBusy(true); setErr(null); setCode("");
     try {
-      await api.post("/auth/change-contact/start", { field, value: value.trim() });
+      await api.post("/auth/change-contact/start", { field, value: contact });
       setResendCount(c => c + 1);
       setResendSeconds(RESEND_COOLDOWN_SEC[field]);
     } catch (e) {
@@ -387,7 +390,7 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
             <>
               <View style={{ gap: 6 }}>
                 <RNText style={st.fieldLabel}>New {field}</RNText>
-                <Input value={value} onChangeText={setValue} autoCapitalize="none"
+                <Input value={value} onChangeText={(v) => { setValue(v); setErr(null); }} autoCapitalize="none"
                   keyboardType={field === "email" ? "email-address" : "phone-pad"}
                   placeholder={field === "email" ? "new@email.com" : "+91-XXXXXXXXXX"} />
               </View>
@@ -396,7 +399,7 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
             </>
           ) : (
             <>
-              <RNText style={pf.sheetHint}>A verification code was sent to {value}. Enter it below to confirm.</RNText>
+              <RNText style={pf.sheetHint}>A verification code was sent to {contact}. Enter it below to confirm.</RNText>
               <View style={{ gap: 6 }}>
                 <RNText style={st.fieldLabel}>Verification code</RNText>
                 <Input value={code} onChangeText={setCode} keyboardType="number-pad" placeholder="6-digit code" />

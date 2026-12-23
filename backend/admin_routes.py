@@ -48,6 +48,7 @@ from server import (
     _invite_link,
     new_invite_code,
     _parse_ymd,
+    _real_email,
     current_user,
     db,
     iso,
@@ -231,7 +232,7 @@ async def admin_export_users(admin=Depends(current_user)):
 
 @router.post('/users')
 async def admin_create_user(body: AdminUserCreate, admin=Depends(current_user)):
-    email = body.email.lower()
+    email = _real_email(body.email)
     if await db.users.find_one({'email': email}):
         raise HTTPException(400, 'Email already registered')
     inaccessible_password = secrets.token_urlsafe(48)
@@ -482,13 +483,14 @@ async def admin_reject_name_request(request_id: str, body: NameRequestRejectIn,
 
 @router.post('/organizations')
 async def admin_create_org(body: OrgCreate, admin=Depends(current_user)):
+    email = _real_email(body.email) if (body.email or '').strip() else ''
     name = body.name.strip()
     if await db.organizations.find_one({'name': name}):
         raise HTTPException(400, 'An organization with this name already exists')
     doc = {
         'id': str(uuid.uuid4()), 'name': name, 'type': body.type,
         'address': body.address or '', 'contact': body.contact or '',
-        'email': body.email or '', 'website': body.website or '',
+        'email': email, 'website': body.website or '',
         'status': 'active', 'created_at': now(), 'created_by': admin['id'],
     }
     await db.organizations.insert_one(doc)
@@ -503,6 +505,9 @@ async def admin_patch_org(org_id: str, body: OrgPatch, admin=Depends(current_use
     updates = {k: v for k, v in body.model_dump(exclude_none=True).items()}
     if not updates:
         return org
+    # An email saved before this check does not stop the other details from being changed.
+    if updates.get('email') and updates['email'] != org.get('email'):
+        updates['email'] = _real_email(updates['email'])
     new_name = updates.get('name', '').strip() if 'name' in updates else None
     if new_name and new_name != org['name']:
         if await db.organizations.find_one({'name': new_name, 'id': {'$ne': org_id}}):
@@ -670,10 +675,11 @@ async def admin_list_invitations(status: Optional[str] = None):
 async def admin_create_invitation(body: AdminInvitationIn, admin=Depends(current_user)):
     if not body.email and not body.phone:
         raise HTTPException(400, 'Email or phone required')
+    email = _real_email(body.email) if body.email else ''
     token = new_invite_code()
     doc = {
         'id': str(uuid.uuid4()), 'token': token,
-        'email': (body.email or '').lower(), 'phone': body.phone or '',
+        'email': email, 'phone': body.phone or '',
         'full_name': body.full_name or '', 'designation': body.designation or '',
         'role': body.role, 'entityType': body.entityType or '',
         'trial_id': body.trial_id, 'invited_by': admin['id'],

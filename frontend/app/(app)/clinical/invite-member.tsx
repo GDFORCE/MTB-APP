@@ -14,6 +14,7 @@ import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useOrgContext } from "@/src/components/org-admin-kit";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
 
 type InviteRole = "pi" | "crc" | "sponsor" | "cro";
@@ -57,10 +58,10 @@ export default function InviteMember() {
   } | null>(null);
 
   const send = async () => {
-    const normalizedEmail = email.trim().toLocaleLowerCase();
+    const normalizedEmail = cleanEmail(email);
     const normalizedPhone = phone.trim();
-    if (!/\S+@\S+\.\S+/.test(normalizedEmail)) {
-      setError("Enter a valid email address for the organization member.");
+    if (emailProblem(normalizedEmail)) {
+      setError(normalizedEmail ? emailProblem(normalizedEmail) : "Enter a valid email address for the organization member.");
       return;
     }
     if (!isOrgAdmin) {
