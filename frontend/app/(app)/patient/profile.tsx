@@ -112,6 +112,7 @@ export default function Profile() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileLoadError, setProfileLoadError] = useState("");
+  const [emailError, setEmailError] = useState("");
   const [profileFeedback, setProfileFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Password change
@@ -296,8 +297,7 @@ export default function Profile() {
     if (!GENDERS.includes(prof.gender)) return "Select your gender.";
     const phoneDigits = prof.phone.replace(/\D/g, "");
     if (phoneDigits && phoneDigits.length !== 10) return "Enter a valid 10-digit phone number.";
-    const email = cleanEmail(prof.email);
-    return email ? emailProblem(email) : "";
+    return "";
   };
 
   const saveProfile = async () => {
@@ -307,10 +307,13 @@ export default function Profile() {
       setProfileFeedback({ type: "error", message: validation });
       return;
     }
+    const newEmail = cleanEmail(prof.email);
+    const problem = newEmail && newEmail !== loaded.email ? emailProblem(newEmail) : "";
+    setEmailError(problem);
     setProfileFeedback(null);
+    if (problem) return;
     setSavingProfile(true);
     try {
-      const newEmail = cleanEmail(prof.email);
       const newPhone = prof.phone ? "+91" + prof.phone.replace(/\D/g, "") : "";
       // Non-contact fields save immediately; email/phone changes require OTP.
       await api.patch("/auth/me", {
@@ -582,7 +585,8 @@ export default function Profile() {
                   <View style={p.warn}><AlertTriangle size={14} color={colors.warning} /><Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Changing this notifies your research team and requires OTP verification.</Small></View>
                 </Field>
                 <Field label="Email ID">
-                  <TextInput value={prof.email} onChangeText={v => { setProf({ ...prof, email: v }); setProfileFeedback(null); }} keyboardType="email-address" autoCapitalize="none" style={p.input} />
+                  <TextInput value={prof.email} onChangeText={v => { setProf({ ...prof, email: v }); setEmailError(""); setProfileFeedback(null); }} keyboardType="email-address" autoCapitalize="none" style={p.input} />
+                  {emailError ? <Small color={colors.destructive} style={{ marginTop: 6 }}>{emailError}</Small> : null}
                   <View style={p.warn}><AlertTriangle size={14} color={colors.warning} /><Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Changing this notifies your research team and requires OTP verification.</Small></View>
                 </Field>
               </View>

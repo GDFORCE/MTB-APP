@@ -367,6 +367,7 @@ export default function SponsorSitesScreen() {
   const [piName, setPiName] = useState("");
   const [department, setDepartment] = useState("");
   const [piEmail, setPiEmail] = useState("");
+  const [piEmailError, setPiEmailError] = useState("");
   const [piPhone, setPiPhone] = useState("");
   const [piLookupStatus, setPiLookupStatus] = useState<PiLookupStatus>("idle");
   const [matchedPiEmail, setMatchedPiEmail] = useState("");
@@ -526,7 +527,9 @@ export default function SponsorSitesScreen() {
     if (!siteName.trim()) { setFormError("Enter the site or hospital name."); return; }
     if (!piName.trim()) { setFormError("Enter the principal investigator's name."); return; }
     if (emailProblem(piEmail)) {
-      setFormError(piEmail.trim() ? emailProblem(piEmail) : "Enter a valid PI email address.");
+      const problem = piEmail.trim() ? emailProblem(piEmail) : "Enter a valid PI email address.";
+      setPiEmailError(problem);
+      setFormError(problem);
       return;
     }
     const target = targetEnrollment.trim() ? Number(targetEnrollment) : undefined;
@@ -567,12 +570,13 @@ export default function SponsorSitesScreen() {
       setMatchedPiEmail("");
     }
     setPiEmail(value);
+    setPiEmailError(""); setFormError("");
     setPiLookupStatus("idle");
   };
 
   const lookupPi = async () => {
     const email = cleanEmail(piEmail);
-    if (emailProblem(email)) return;
+    if (emailProblem(email)) { setPiEmailError(email ? emailProblem(email) : ""); return; }
     setPiLookupStatus("checking");
     try {
       const response = await api.get("/sponsor/pi-lookup", { params: { email } });
@@ -598,7 +602,7 @@ export default function SponsorSitesScreen() {
     selectedTrialId
     && siteName.trim()
     && piName.trim()
-    && !emailProblem(piEmail),
+    && cleanEmail(piEmail),
   );
 
   if (selected) return <SiteDetail site={selected} onBack={() => setSelected(null)} />;
@@ -962,6 +966,7 @@ export default function SponsorSitesScreen() {
                     keyboardType="email-address"
                     autoCapitalize="none"
                   />
+                  {!!piEmailError && <Text style={styles.formError}>{piEmailError}</Text>}
                   {piLookupStatus !== "idle" && (
                     <View style={[
                       styles.piLookupMessage,

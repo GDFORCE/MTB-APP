@@ -189,7 +189,7 @@ export default function ForgotPassword() {
                   style={s.input}
                 />
               </View>
-              {!!email && !contactValid && <Small color={colors.destructive} style={s.inlineError}>Enter a valid email or 10-digit Indian phone number.</Small>}
+              {!!email && !contactValid && <Small color={colors.destructive} style={s.inlineError}>{email.includes("@") ? emailProblem(email) : "Enter a valid email or 10-digit Indian phone number."}</Small>}
             </Card>
             {!!err && <Small color={colors.destructive} style={s.error}>{err}</Small>}
             <View style={s.bottom}>

@@ -270,6 +270,10 @@ def test_invites_new_users_and_organizations_refuse_an_impossible_email():
         org = {'id': str(uuid.uuid4()), 'name': f'Email Org {n}', 'type': 'sponsor', 'email': 'old address', 'status': 'active'}
         await server.db.users.insert_many([dict(admin), dict(pi)])
         await server.db.organizations.insert_one(dict(org))
+        sponsor = {'id': str(uuid.uuid4()), 'full_name': 'Sponsor', 'role': 'sponsor', 'email': f'sponsor-{n}@example.com',
+                   'org_admin': True, 'organization': org['name']}
+        await server.db.users.insert_one(dict(sponsor))
+        await server.db.trials.insert_one({'id': f'trial-{n}', 'title': 'T', 'sponsor_name': org['name'], 'created_by': sponsor['id']})
 
         def auth(user):
             return {'Authorization': f"Bearer {server.make_token(user['id'], user['role'], 'access')}"}
@@ -281,6 +285,7 @@ def test_invites_new_users_and_organizations_refuse_an_impossible_email():
                         (admin, 'POST', '/api/admin/organizations', {'name': f'Another {n}', 'type': 'site'}),
                         (admin, 'PATCH', f"/api/admin/organizations/{org['id']}", {}),
                         (admin, 'POST', f"/api/org/{org['id']}/members/invite", {'role': 'crc'}),
+                        (sponsor, 'POST', f'/api/sponsor/trials/trial-{n}/sites', {'name': 'Site', 'pi_name': 'Dr Rao', 'pi_email': email}),
                         (pi, 'POST', '/api/invitations', {'role': 'patient'}),
                         (pi, 'POST', '/api/patients/invite', {'full_name': 'Asha', 'phone': '+919876543210', 'trial_id': 't'})):
                     r = await cli.request(method, path, json={**body, 'email': email}, headers=auth(user))

@@ -4062,8 +4062,9 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
         raise HTTPException(400, 'Your organization could not be resolved')
 
     site_name = body.name.strip()
+    pi_email = _real_email(body.pi_email)
     registered_pi = await db.users.find_one(
-        {'email': str(body.pi_email).lower(), 'role': 'pi'},
+        {'email': pi_email, 'role': 'pi'},
         {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'phone': 1,
          'organization': 1, 'profile.department': 1},
     )
@@ -4077,7 +4078,7 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
         'department': ((registered_pi or {}).get('profile') or {}).get('department')
                       or (body.department or '').strip(),
         'pi_name': (registered_pi or {}).get('full_name') or body.pi_name.strip(),
-        'pi_email': str(body.pi_email).lower(),
+        'pi_email': pi_email,
         'pi_phone': (registered_pi or {}).get('phone') or (body.pi_phone or '').strip(),
         'access_type': body.access_type,
         'status': 'active',
@@ -4111,7 +4112,7 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
     # "Save & Share with PI": persist an invitation alongside the site
     # assignment. Reuse a still-pending invite rather than sending duplicates.
     invitation = await db.invitations.find_one({
-        'email': str(body.pi_email).lower(), 'trial_id': trial_id,
+        'email': pi_email, 'trial_id': trial_id,
         'role': 'pi',
         'status': {'$in': ['pending', 'accepted']} if registered_pi else 'pending',
     }, {'_id': 0})
@@ -4130,7 +4131,7 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
         token = uuid.uuid4().hex
         invitation = {
             'id': str(uuid.uuid4()), 'token': token,
-            'email': str(body.pi_email).lower(), 'phone': body.pi_phone or '',
+            'email': pi_email, 'phone': body.pi_phone or '',
             'full_name': body.pi_name.strip(), 'role': 'pi',
             'trial_id': trial_id, 'invited_by': user['id'],
             'org': site_name, 'organization': site_name,
