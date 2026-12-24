@@ -1,4 +1,5 @@
 """Who gets in, who is kept out, and who used to be stuck (sign-up and invitation test, 23 December 2026)."""
+import asyncio
 import sys
 import uuid
 from datetime import timedelta
@@ -160,6 +161,17 @@ def test_wrong_passwords_are_stopped(codes):
                        for i in range(server.LOGIN_TRIES + 1)]
             assert answers == [401] * server.LOGIN_TRIES + [429]
             assert (await cli.post('/api/auth/login', json={'email': email, 'password': PASSWORD})).status_code == 429
+    run(flow())
+
+
+def test_signing_in_twice_at_the_same_moment_is_not_a_wrong_password(codes):
+    async def flow():
+        async with client() as cli:
+            who = await join(cli, codes)
+            for _ in range(5):
+                answers = await asyncio.gather(*(cli.post('/api/auth/login', json={
+                    'email': who['user']['email'], 'password': PASSWORD}) for _ in range(6)))
+                assert [r.status_code for r in answers] == [200] * 6, [r.text for r in answers if r.status_code != 200]
     run(flow())
 
 

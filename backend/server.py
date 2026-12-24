@@ -1065,16 +1065,22 @@ async def _take_login_try(identifier: str, request: Request) -> None:
     for throttle_id, limit in ((f'{key}:{_client_key(request)}', LOGIN_TRIES), (key, LOGIN_TRIES_EVERYWHERE)):
         n = now()
         await db.otp_throttle.delete_one({'_id': throttle_id, 'expires_at': {'$lte': n}})
-        try:
-            await db.otp_throttle.update_one(
-                {'_id': throttle_id, 'count': {'$lt': limit}},
-                {'$inc': {'count': 1}, '$set': {'expires_at': n + timedelta(seconds=LOGIN_WAIT_SEC)}}, upsert=True)
-        except DuplicateKeyError:   # the row is there and full
-            row = await db.otp_throttle.find_one({'_id': throttle_id}) or {}
-            left = max(1, int((row.get('expires_at', n) - n).total_seconds()))
-            raise HTTPException(
-                429, f'Too many wrong passwords. Try again in {left // 60 + 1} minute(s), or tap Forgot password.',
-                headers={'Retry-After': str(left)})
+        for _ in range(limit):
+            try:
+                await db.otp_throttle.update_one(
+                    {'_id': throttle_id, 'count': {'$lt': limit}},
+                    {'$inc': {'count': 1}, '$set': {'expires_at': n + timedelta(seconds=LOGIN_WAIT_SEC)}}, upsert=True)
+                break
+            except DuplicateKeyError:
+                row = await db.otp_throttle.find_one({'_id': throttle_id}) or {}
+                if row.get('count', 0) < limit:
+                    continue   # not full: another sign-in made or cleared the row at this same moment
+                left = max(1, int((row.get('expires_at', n) - n).total_seconds()))
+                raise HTTPException(
+                    429, f'Too many wrong passwords. Try again in {left // 60 + 1} minute(s), or tap Forgot password.',
+                    headers={'Retry-After': str(left)})
+        else:
+            raise HTTPException(429, 'Too many sign-ins at once. Try again.', headers={'Retry-After': '1'})
 
 
 async def _clear_login_tries(*identifiers: Optional[str]) -> None:

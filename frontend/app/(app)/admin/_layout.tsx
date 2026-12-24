@@ -53,7 +53,7 @@ export const ADMIN_NAV: AdminNavItem[] = [
   { id: "notification-monitoring", label: "Notifications", icon: BellRing, href: "/(app)/admin/notification-monitoring" as Href, group: "Operations" },
   { id: "audit-logs", label: "Audit Logs", icon: ScrollText, href: "/(app)/admin/audit-logs" as Href, group: "Governance" },
   { id: "terms", label: "Terms & Privacy", icon: FileText, href: "/(app)/admin/terms" as Href, group: "Governance" },
-  { id: "delegation", label: "Delegation", icon: Share2, href: "/(app)/admin/delegation" as Href, group: "Governance" },
+  { id: "delegation", label: "Trial requests", icon: Share2, href: "/(app)/admin/delegation" as Href, group: "Governance" },
   { id: "emergency-access", label: "Emergency Access", icon: KeyRound, href: "/(app)/admin/emergency-access" as Href, group: "Governance" },
   { id: "messages", label: "Messages", icon: MessageSquare, href: "/(app)/admin/messages" as Href, group: "More" },
   { id: "invitations", label: "Invitations", icon: Mail, href: "/(app)/admin/invitations" as Href, group: "More" },
@@ -78,7 +78,7 @@ const PAGE_TITLES: Record<string, string> = {
   "master-data": "Master Data", tickets: "Support Tickets", alerts: "System Alerts",
   "notification-monitoring": "Notification Monitoring", "audit-logs": "Audit Logs",
   trials: "Trial Management", terms: "Terms & Privacy", reports: "Reports",
-  delegation: "Delegation", "emergency-access": "Emergency Access",
+  delegation: "Trial requests", "emergency-access": "Emergency Access",
   messages: "Messages", profile: "My Profile",
 };
 
