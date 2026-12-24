@@ -1,4 +1,7 @@
-"""Who may view a trial that was shared with them, and what tells them about it.
+"""Who may view a trial they do not run themselves, and what tells them about it.
+
+An administrator (PI/CRC) opens every trial in which people of their organization have patients, without asking: view
+only, and only their own organization's patients (``where_own_people_work``). Everything else needs a share.
 
 Two kinds of share, both view only - they never let anyone edit the trial, add patients, upload files or open a
 patient's record:
@@ -24,8 +27,28 @@ def org_name(user: dict) -> str:
     return (user.get("organization") or "").strip()
 
 
+def patients_of(member_ids: List[str]) -> dict:
+    """Query: the patients these people treat or enrolled."""
+    return {"$or": [{key: {"$in": list(member_ids)}} for key in ("pi_id", "crc_id", "created_by")]}
+
+
+async def own_patients(db: Any, user: dict) -> dict:
+    """Query: the patients of the people in ``user``'s organization."""
+    return patients_of(await db.users.distinct("id", {"organization": org_name(user), "role": {"$ne": "patient"}}))
+
+
+async def where_own_people_work(db: Any, user: dict, trial_id: Optional[str] = None) -> List[str]:
+    """The trials in which people of this administrator's organization have patients. Administrative site and SMO
+    users already work on theirs (``server._can_work_on_trial``)."""
+    if not (org_name(user) and user.get("org_admin") and user.get("role") in ("pi", "crc")):
+        return []
+    one = {"trial_id": trial_id} if trial_id else {}
+    return [t for t in await db.patients.distinct("trial_id", {**await own_patients(db, user), **one}) if t]
+
+
 async def shared_with(db: Any, user: dict, trial_id: Optional[str] = None) -> dict:
-    """{trial id: the name for "Shared by ..."} of the trials ``user`` may view through a share (or of just one)."""
+    """{trial id: the name for "Shared by ..."} of the trials ``user`` may view without working on them (or of just
+    one). The name is empty when nobody shared it: the administrator's own people have patients there."""
     org, one = org_name(user), {"trial_id": trial_id} if trial_id else {}
     staff = user.get("role") in ("pi", "crc")
     if not org or not (staff or user.get("role") in ORG_ROLES):
@@ -35,7 +58,8 @@ async def shared_with(db: Any, user: dict, trial_id: Optional[str] = None) -> di
         organization = await db.organizations.find_one({"name": org}, {"_id": 0, "id": 1})
         grants = await db.org_trial_access.find({"org_id": organization["id"], "granted": True, **one},
                                                 {"_id": 0}).to_list(2000) if organization else []
-        shared = {g["trial_id"]: g.get("owner_org_name") or "another organization" for g in grants}
+        shared = {t: "" for t in await where_own_people_work(db, user, trial_id)}
+        shared.update({g["trial_id"]: g.get("owner_org_name") or "another organization" for g in grants})
     if staff:
         rows = await db.trial_shares.find({"user_id": user["id"], "organization": org, **one}, {"_id": 0}).to_list(2000)
         shared.update({r["trial_id"]: r.get("shared_by_name") or org for r in rows})
@@ -43,21 +67,21 @@ async def shared_with(db: Any, user: dict, trial_id: Optional[str] = None) -> di
 
 
 async def shared_by(db: Any, user: dict, trial_id: Optional[str]) -> Optional[str]:
-    """Who shared this trial with ``user``; None when nobody did."""
+    """Who shared this trial with ``user``; empty when their own people have patients there; None when it is closed."""
     return (await shared_with(db, user, trial_id)).get(trial_id) if trial_id else None
 
 
 async def owner_orgs(db: Any, trials: List[dict]) -> dict:
     """{trial id: the organization that decides who may open it}: the recorded owner, else the sponsor when it is an
     organization in the app, else the organization of the person who added the trial."""
-    names = {(t.get("sponsor_name") or "").strip() for t in trials} - {""}
+    names = {sponsor_of(t) for t in trials} - {""}
     creators = {row["id"]: org_name(row) for row in await db.users.find(
         {"id": {"$in": [t.get("created_by") for t in trials]}}, {"_id": 0, "id": 1, "organization": 1}).to_list(5000)}
     organizations = await db.organizations.find(
         {"$or": [{"id": {"$in": [t.get("owning_organization_id") for t in trials if t.get("owning_organization_id")]}},
                  {"name": {"$in": list(names | set(creators.values()) - {""})}}]}, {"_id": 0}).to_list(5000)
     by_id, by_name = {o["id"]: o for o in organizations}, {o["name"]: o for o in organizations}
-    return {t["id"]: by_id.get(t.get("owning_organization_id")) or by_name.get((t.get("sponsor_name") or "").strip())
+    return {t["id"]: by_id.get(t.get("owning_organization_id")) or by_name.get(sponsor_of(t))
             or by_name.get(creators.get(t.get("created_by"), "")) for t in trials}
 
 
@@ -65,8 +89,8 @@ async def owned_trials(db: Any, org: dict) -> List[dict]:
     """The trials whose access this organization decides."""
     members = await db.users.distinct("id", {"organization": org["name"]})
     trials = await db.trials.find(
-        {"$or": [{"owning_organization_id": org["id"]}, {"sponsor_name": org["name"]}, {"created_by": {"$in": members}}]},
-        {"_id": 0, "id": 1, "title": 1, "protocol_id": 1, "sponsor_name": 1, "created_by": 1, "created_at": 1,
+        {"$or": [{"owning_organization_id": org["id"]}, sponsored_by(org["name"]), {"created_by": {"$in": members}}]},
+        {"_id": 0, "id": 1, "title": 1, "protocol_id": 1, "sponsor_name": 1, "sponsor_unconfirmed": 1, "created_by": 1, "created_at": 1,
          "owning_organization_id": 1, "archived": 1}).sort("created_at", -1).to_list(2000)
     owners = await owner_orgs(db, trials)
     return [t for t in trials if (owners[t["id"]] or {}).get("id") == org["id"]]
@@ -75,6 +99,29 @@ async def owned_trials(db: Any, org: dict) -> List[dict]:
 async def org_admins(db: Any, name: str) -> List[dict]:
     return await db.users.find({"organization": name, "org_admin": True, "status": {"$nin": list(INACTIVE)}},
                                {"_id": 0, "id": 1}).to_list(100)
+
+
+def sponsored_by(name: str) -> dict:
+    """Query: the trials of this sponsor. A sponsor's name that somebody else typed, before an organization of that
+    name signed up, proves nothing: the hospital that added the trial decides (``unconfirm_sponsor``)."""
+    return {"sponsor_name": name, "sponsor_unconfirmed": {"$ne": True}}
+
+
+def is_sponsor(name: str, trial: dict) -> bool:
+    return bool(name) and sponsor_of(trial) == name
+
+
+def sponsor_of(trial: dict) -> str:
+    return "" if trial.get("sponsor_unconfirmed") else (trial.get("sponsor_name") or "").strip()
+
+
+async def unconfirm_sponsor(db: Any, organization: dict, same_name: Any) -> None:
+    """An organization just signed itself up: trials that already named it stay with whoever added them. It can ask to
+    see them like any other organization."""
+    names = [n for n in await db.trials.distinct("sponsor_name") if n and same_name(n) == same_name(organization["name"])]
+    members = await db.users.distinct("id", {"organization": {"$in": names + [organization["name"]]}})
+    await db.trials.update_many({"sponsor_name": {"$in": names}, "created_by": {"$nin": members}},
+                                {"$set": {"sponsor_unconfirmed": True}})
 
 
 def label(trial: dict) -> str:

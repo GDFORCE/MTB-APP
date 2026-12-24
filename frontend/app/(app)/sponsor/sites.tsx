@@ -47,7 +47,7 @@ import type {
   SponsorTrial,
 } from "@/src/features/sponsor/types";
 import type { PickedAsset } from "@/src/lib/upload";
-import { sanitizeAddress, sanitizeDesignation, sanitizeDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
+import { indianMobileDigits, sanitizeAddress, sanitizeDesignation, sanitizeDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
 import { colors, dawnGradient, fonts, shadows } from "@/src/theme/tokens";
 
 type SiteAccess = "full" | "restricted" | "view_only";
@@ -88,6 +88,7 @@ const statusTone = (value: string) => {
   const status = value.toLowerCase();
   if (status === "active") return { bg: "rgba(30,122,70,0.14)", fg: colors.success };
   if (status === "completed") return { bg: "rgba(45,108,181,0.14)", fg: colors.info };
+  if (status === "invited") return { bg: "rgba(178,106,0,0.16)", fg: colors.warning };
   if (status === "terminated") return { bg: "rgba(194,48,48,0.12)", fg: colors.destructive };
   return { bg: colors.surface, fg: colors.mutedFg };
 };
@@ -588,7 +589,7 @@ export default function SponsorSitesScreen() {
       const pi = response.data.pi || {};
       setPiName(pi.full_name || "");
       setDepartment(pi.department || "");
-      setPiPhone(pi.phone || "");
+      setPiPhone(indianMobileDigits(pi.phone || ""));
       setSiteName((current) => current.trim() ? current : (pi.organization || ""));
       setMatchedPiEmail(email);
       setPiLookupStatus("found");
@@ -645,7 +646,7 @@ export default function SponsorSitesScreen() {
 
       <View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-          {["All", "Active", "Completed", "Terminated"].map((value) => {
+          {["All", "Active", "Invited", "Completed", "Terminated"].map((value) => {
             const count = value === "All" ? sites.length : sites.filter((site) => site.status.toLowerCase() === value.toLowerCase()).length;
             const active = filter === value;
             return (
@@ -987,7 +988,7 @@ export default function SponsorSitesScreen() {
                   )}
                   <FormField label="PI NAME *" value={piName} onChangeText={(v: string) => setPiName(sanitizeName(v))} placeholder="Dr. First Last" />
                   <FormField label="DEPARTMENT" value={department} onChangeText={(v: string) => setDepartment(sanitizeDesignation(v))} placeholder="Endocrinology" />
-                  <FormField label="PI PHONE" value={piPhone} onChangeText={(v: string) => setPiPhone(sanitizeDigits(v, 10))} placeholder="+91 98765 43210" keyboardType="phone-pad" />
+                  <FormField label="PI PHONE" value={piPhone} onChangeText={(v: string) => setPiPhone(indianMobileDigits(v))} placeholder="+91 98765 43210" keyboardType="phone-pad" />
                   <FormField
                     label="TARGET ALLOCATION"
                     value={targetEnrollment}

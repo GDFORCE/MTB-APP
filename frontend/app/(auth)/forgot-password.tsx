@@ -73,7 +73,7 @@ export default function ForgotPassword() {
   const contactValid = email.includes("@") ? emailValid : !!normalizedPhone;
   const otpValid = /^\d{6}$/.test(otp);
   const rules = {
-    length: newPw.length >= 8,
+    length: Array.from(newPw).length >= 8,
     upper: /[A-Z]/.test(newPw),
     lower: /[a-z]/.test(newPw),
     number: /\d/.test(newPw),

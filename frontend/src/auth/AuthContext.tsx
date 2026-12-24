@@ -13,7 +13,6 @@ interface Ctx {
   user: User | null;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<User>;
-  signUp: (data: any) => Promise<User>;
   applySession: (data: Session) => Promise<User>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
@@ -72,15 +71,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     keepOffline(r.data.user);
     return r.data.user;
   };
-  const signUp = async (data: any) => {
-    const r = await api.post('/auth/register', data);
-    await forgetOffline();
-    await tokenStore.set('access_token', r.data.access_token);
-    await tokenStore.set('refresh_token', r.data.refresh_token);
-    setUser(r.data.user);
-    keepOffline(r.data.user);
-    return r.data.user;
-  };
   // Persist tokens + user from a server session payload (used by OTP-verified registration).
   const applySession = async (data: Session) => {
     await forgetOffline();
@@ -92,7 +82,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
   const signOut = async () => {
     const refreshToken = await tokenStore.get('refresh_token');
-    // This phone stops receiving the account's pushes (and its medicine alarms) before the session ends.
+    // This phone stops receiving the account's pushes before the session ends.
     await unregisterPush().catch(() => undefined);
     try {
       if (refreshToken) await api.post('/auth/logout', { refresh_token: refreshToken });
@@ -106,5 +96,5 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  return <AuthCtx.Provider value={{ user, loading, signIn, signUp, applySession, signOut, refresh }}>{children}</AuthCtx.Provider>;
+  return <AuthCtx.Provider value={{ user, loading, signIn, applySession, signOut, refresh }}>{children}</AuthCtx.Provider>;
 }

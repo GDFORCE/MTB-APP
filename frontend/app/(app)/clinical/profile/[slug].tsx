@@ -17,6 +17,8 @@ import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { useAuth } from "@/src/auth/AuthContext";
 import { changePassword } from "@/src/auth/changePassword";
+import { errorText } from "@/src/api/errorText";
+import { CurrentPasswordInput } from "@/src/components/CurrentPasswordInput";
 import { registerForPush } from "@/src/notifications";
 import { api } from "@/src/api/client";
 import { downloadFile } from "@/src/lib/downloadFile";
@@ -29,7 +31,7 @@ import { sanitizeName } from "@/src/lib/validators";
 
 // ── Password strength rules (mirrors patient profile) ─────────────────────────
 const passwordRules = [
-  { label: "8 or more characters", test: (p: string) => p.length >= 8 },
+  { label: "8 or more characters", test: (p: string) => Array.from(p).length >= 8 },
   { label: "A capital letter (A-Z)", test: (p: string) => /[A-Z]/.test(p) },
   { label: "A small letter (a-z)", test: (p: string) => /[a-z]/.test(p) },
   { label: "A number (0-9)", test: (p: string) => /[0-9]/.test(p) },
@@ -110,9 +112,10 @@ function EditProfile() {
   const [emailError, setEmailError] = useState("");
 
   type OtpItem = { field: "email" | "phone"; value: string };
-  const [otp, setOtp] = useState<{ open: boolean; field: "email" | "phone"; value: string; code: string; step: "sending" | "code"; error: string; busy: boolean }>(
+  const [otp, setOtp] = useState<{ open: boolean; field: "email" | "phone"; value: string; code: string; step: "password" | "sending" | "code" | "failed"; error: string; busy: boolean }>(
     { open: false, field: "email", value: "", code: "", step: "sending", error: "", busy: false });
   const [otpQueue, setOtpQueue] = useState<OtpItem[]>([]);
+  const [contactPassword, setContactPassword] = useState("");
   const [resendSeconds, setResendSeconds] = useState(0);
   const [resendCount, setResendCount] = useState(0);
   const [showResendCount, setShowResendCount] = useState(false);
@@ -169,7 +172,9 @@ function EditProfile() {
     if (!queue.length) { router.back(); return; }
     setVerifyOnly(false);
     setOtpQueue(queue);
-    startContact(queue[0]);
+    // A new email or phone can take over the account, so the password is asked first.
+    setContactPassword("");
+    setOtp({ open: true, field: queue[0].field, value: queue[0].value, code: "", step: "password", error: "", busy: false });
   };
   const verifySaved = (field: "email" | "phone") => {
     const saved = loaded[field].trim();
@@ -183,22 +188,23 @@ function EditProfile() {
     setResendCount(0);
     setResendSeconds(RESEND_COOLDOWN_SEC[item.field]);
     try {
-      await api.post("/auth/change-contact/start", { field: item.field, value: item.value });
+      await api.post("/auth/change-contact/start", { field: item.field, value: item.value, current_password: contactPassword || undefined });
       setOtp(o => ({ ...o, step: "code", busy: false }));
     } catch (e: any) {
-      setOtp(o => ({ ...o, step: "code", busy: false, error: e?.response?.data?.detail || "Could not send the verification code." }));
+      // No code was sent, so no code is asked for.
+      setOtp(o => ({ ...o, step: contactPassword ? "password" : "failed", busy: false, error: errorText(e, "Could not send the verification code.") }));
     }
   };
   const resendContact = async () => {
     if (resendSeconds > 0 || resendCount >= MAX_CONTACT_RESENDS || otp.busy) return;
     setOtp(o => ({ ...o, code: "", error: "", busy: true }));
     try {
-      await api.post("/auth/change-contact/start", { field: otp.field, value: otp.value });
+      await api.post("/auth/change-contact/start", { field: otp.field, value: otp.value, current_password: contactPassword || undefined });
       setResendCount(c => c + 1);
       setResendSeconds(RESEND_COOLDOWN_SEC[otp.field]);
       setOtp(o => ({ ...o, busy: false }));
     } catch (e: any) {
-      setOtp(o => ({ ...o, busy: false, error: e?.response?.data?.detail || "Could not resend the verification code." }));
+      setOtp(o => ({ ...o, busy: false, error: errorText(e, "Could not resend the verification code.") }));
     }
   };
   const verifyContact = async () => {
@@ -214,12 +220,16 @@ function EditProfile() {
       const rest = otpQueue.slice(1);
       setOtpQueue(rest);
       if (rest.length) startContact(rest[0]);
-      else { setOtp(o => ({ ...o, open: false, busy: false })); if (!verifyOnly) router.back(); }
+      else { setContactPassword(""); setOtp(o => ({ ...o, open: false, busy: false })); if (!verifyOnly) router.back(); }
     } catch (e: any) {
-      setOtp(o => ({ ...o, busy: false, error: e?.response?.data?.detail || "Incorrect code. Please try again." }));
+      setOtp(o => ({ ...o, busy: false, error: errorText(e, "Incorrect code. Please try again.") }));
     }
   };
-  const cancelOtp = () => { setOtp(o => ({ ...o, open: false })); setOtpQueue([]); setResendSeconds(0); setResendCount(0); };
+  const asksCode = otp.step === "code" || otp.step === "sending";
+  const dialogReady = !otp.busy && (asksCode ? otp.code.length === 6 : otp.step === "failed" || contactPassword.length > 0);
+  const dialogLabel = otp.step === "sending" ? "Sending…" : asksCode ? (otp.busy ? "Verifying…" : "Verify") : otp.step === "failed" ? "Try again" : "Send code";
+  const dialogAction = () => asksCode ? verifyContact() : startContact(otpQueue[0]);
+  const cancelOtp = () => { setContactPassword(""); setOtp(o => ({ ...o, open: false })); setOtpQueue([]); setResendSeconds(0); setResendCount(0); };
 
   // The status belongs to the saved value, so it is hidden while a different one is being typed.
   const savedPhoneShown = !!loaded.phone && prof.phone.replace(/\D/g, "") === loaded.phone.replace(/^\+91\s?/, "").replace(/\D/g, "");
@@ -350,17 +360,27 @@ function EditProfile() {
               <View style={[p.iconCircle, { backgroundColor: colors.primary + "1A", marginBottom: 12 }]}>
                 {otp.field === "email" ? <Mail size={22} color={colors.primary} /> : <Phone size={22} color={colors.primary} />}
               </View>
-              <Text style={{ fontFamily: fonts.heading, fontSize: 18, color: colors.foreground, marginBottom: 6 }}>Verify your {otp.field === "email" ? "email" : "phone"}</Text>
+              <Text style={{ fontFamily: fonts.heading, fontSize: 18, color: colors.foreground, marginBottom: 6 }}>{otp.step === "password" ? "Change" : "Verify"} your {otp.field === "email" ? "email" : "phone"}</Text>
               <Small style={{ marginBottom: 16, lineHeight: 20 }}>
-                {otp.step === "sending" ? "Sending a verification code…" : `Enter the 6-digit code sent to ${otp.value}.`}
+                {otp.step === "sending" ? "Sending a verification code…"
+                  : otp.step === "code" ? `Enter the 6-digit code sent to ${otp.value}.`
+                  : otp.step === "failed" ? "The code was not sent."
+                  : `Enter your password to change your ${otp.field === "email" ? "email" : "phone number"} to ${otp.value}.`}
               </Small>
-              <TextInput
-                value={otp.code}
-                onChangeText={v => setOtp(o => ({ ...o, code: v.replace(/\D/g, "").slice(0, 6), error: "" }))}
-                keyboardType="number-pad" placeholder="000000" placeholderTextColor={colors.mutedFg + "99"}
-                editable={otp.step === "code" && !otp.busy}
-                style={[p.input, { textAlign: "center", letterSpacing: 8, fontSize: 20, marginBottom: 10 }]}
-              />
+              {(otp.step === "sending" || otp.step === "code") && (
+                <TextInput
+                  value={otp.code}
+                  onChangeText={v => setOtp(o => ({ ...o, code: v.replace(/\D/g, "").slice(0, 6), error: "" }))}
+                  keyboardType="number-pad" placeholder="000000" placeholderTextColor={colors.mutedFg + "99"}
+                  editable={otp.step === "code" && !otp.busy}
+                  style={[p.input, { textAlign: "center", letterSpacing: 8, fontSize: 20, marginBottom: 10 }]}
+                />
+              )}
+              {otp.step === "password" && (
+                <CurrentPasswordInput value={contactPassword} disabled={otp.busy}
+                  onChange={v => { setContactPassword(v); setOtp(o => ({ ...o, error: "" })); }}
+                  onSubmit={() => { if (contactPassword) startContact(otpQueue[0]); }} />
+              )}
               {otp.error ? <Small color={colors.destructive} style={{ marginBottom: 10 }}>{otp.error}</Small> : null}
               {otp.step === "code" && (
                 <>
@@ -382,8 +402,8 @@ function EditProfile() {
               )}
               <View style={{ flexDirection: "row", gap: 12 }}>
                 <Springy onPress={cancelOtp} style={[p.dialogBtn, { borderWidth: 1, borderColor: colors.border }]}><Small weight="700" color={colors.foreground}>Cancel</Small></Springy>
-                <Springy onPress={verifyContact} disabled={otp.busy || otp.code.length < 6} style={[p.dialogBtn, { backgroundColor: (otp.busy || otp.code.length < 6) ? colors.surface : colors.primaryDeep }]}>
-                  <Small weight="700" color={(otp.busy || otp.code.length < 6) ? colors.mutedFg : colors.primaryFg}>{otp.busy ? "Verifying…" : "Verify"}</Small>
+                <Springy onPress={dialogAction} disabled={!dialogReady} style={[p.dialogBtn, { backgroundColor: dialogReady ? colors.primaryDeep : colors.surface }]}>
+                  <Small weight="700" color={dialogReady ? colors.primaryFg : colors.mutedFg}>{dialogLabel}</Small>
                 </Springy>
               </View>
             </View>

@@ -117,7 +117,7 @@ TITLES = {
     "protocol.identity_review": "Protocol check reviewed", "report.generate": "Report created",
     "report.download": "Report downloaded", "file.upload": "File uploaded", "file.delete": "File deleted",
     "organization.create": "Organization added", "organization.owner_backfill": "Organization admin set",
-    "org.member_invite": "Member invited", "org.member_remove": "Member removed", "org.member_make_admin": "Member made admin",
+    "org.member_invite": "Member invited", "org.member_remove": "Member deactivated", "org.member_make_admin": "Member made admin",
     "org.member_assign_site": "Member given a site", "team.member_update": "Member details changed",
     "team.member_remove": "Member removed", "org.site_add": "Hospital added", "org.site_remove": "Hospital removed",
     "org.ownership_transfer_start": "Ownership transfer started", "org.ownership_transfer_accept": "Ownership accepted",

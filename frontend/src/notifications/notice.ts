@@ -30,7 +30,7 @@ const LABELS: [RegExp, string][] = [
   [/\/clinical\/action-board$/, "Open Needs Attention"], [/\/clinical\/team-calendar$/, "Open Team Calendar"], [/\/clinical\/patients$/, "Open Patients"],
   [/\/clinical\/my-trials$/, "Open My Trials"], [/\/clinical\/trial-summary$/, "Open the trial"], [/\/add-trial$/, "Open the protocol"],
   [/trial-access-requests/, "Open Trial Access"], [/\/ownership-transfer$/, "Open the request"], [/\/patient\/visit-detail$/, "Open the visit"],
-  [/\/patient\/my-visits$/, "Open My Visits"], [/\/patient\/my-trial$/, "Open My Trial"], [/\/admin\/tickets$|\/profile/, "Open the support request"],
+  [/\/patient\/my-trial$/, "Open My Trial"], [/\/admin\/tickets$|\/profile/, "Open the support request"],
   [/\/remote-audit\/queries\//, "Open the query"], [/\/remote-audit\/capas\//, "Open the CAPA"], [/\/remote-audit\/virtual-sessions\//, "Open the session"],
   [/\/remote-audit\//, "Open the audit"], [/\/conversation|\/chat$/, "Open the chat"], [/\/schedule-review$/, "Open the schedule"],
 ];
@@ -45,14 +45,15 @@ export function targetOf(n: Notice, role?: string): Target | null {
     return { pathname, params, label: LABELS.find(([route]) => route.test(pathname))?.[1] || "Open" };
   };
   // Notices made since 2026-12-21 name their screen; the older ones are worked out from their kind.
-  if (n.route) return to(n.route, n.params || {});
+  // My Visits was joined into My Trial on 2026-12-23; notices sent before still name it.
+  if (n.route) return to(n.route.replace(/\/patient\/my-visits$/, "/patient/my-trial"), n.params || {});
   if (n.kind === "trial_access_request") return to("/(app)/org-admin/trial-access-requests", { tab: "others" });
   if (n.kind === "ownership_transfer") return to("/(app)/ownership-transfer");
   if (n.kind === "message") return to("/(app)/chat");
   if (!["reminder", "result", "schedule"].includes(n.kind || "")) return null;
   if (role === "patient") {
     const key = String(n.logical_key || "");
-    return key.startsWith("brief:") ? to("/(app)/patient/visit-detail", { id: key.slice(6) }) : to("/(app)/patient/my-visits");
+    return key.startsWith("brief:") ? to("/(app)/patient/visit-detail", { id: key.slice(6) }) : to("/(app)/patient/my-trial");
   }
   if (role === "pi" || role === "crc") return to("/(app)/clinical/action-board");
   return role === "admin" ? null : to("/(app)/clinical/schedule-review");

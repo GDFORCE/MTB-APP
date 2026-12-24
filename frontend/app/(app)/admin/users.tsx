@@ -2,7 +2,7 @@
 //
 // Live, admin-gated endpoints (backend/admin_routes.py · USERS):
 //   list ........... GET   /admin/users            (patients pseudonymized server-side)
-//   create ......... POST  /admin/users            {email, full_name, role, phone, organization, send_invite}
+//   create ......... POST  /admin/users            {email, full_name, role, phone, organization}
 //   status ......... PATCH /admin/users/{id}/status {status: Active|Suspended, reason?}
 //   unlock ......... POST  /admin/users/{id}/unlock {identity_checks[≥2], reason(≥10), force_password_reset}
 //   reset pw ....... POST  /admin/users/{id}/reset-password  → emails a single-use
@@ -31,7 +31,7 @@ import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
-import { sanitizeDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
+import { indianMobileDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 
@@ -43,7 +43,7 @@ type AdminUser = {
   lock_info?: LockInfo;
 };
 const EMPTY_USER_FORM = {
-  full_name: "", email: "", phone: "", role: "site", organization: "", send_invite: true,
+  full_name: "", email: "", phone: "", role: "site", organization: "",
 };
 
 const ROLE_FILTERS: { key: string; label: string }[] = [
@@ -414,16 +414,16 @@ function AddUserSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
   const submit = async () => {
     if (!valid) { setErr("A valid name and email are required"); return; }
     if (emailProblem(form.email)) { setErr(emailProblem(form.email)); return; }
+    if (form.phone && form.phone.length !== 10) { setErr("Enter all 10 digits of the phone number"); return; }
     setSaving(true); setErr(null);
     try {
       const res = await api.post("/admin/users", {
         email: cleanEmail(form.email), full_name: form.full_name.trim(), role: form.role,
-        phone: form.phone.trim(), organization: form.organization.trim(), send_invite: form.send_invite,
+        phone: form.phone.trim(), organization: form.organization.trim(),
       });
       const maskedTo = res.data?.password_setup?.email;
       onCreated(
-        `${form.full_name.trim()} added · password setup link sent${maskedTo ? ` to ${maskedTo}` : ""}` +
-        (form.send_invite ? " · invite sent" : ""),
+        `${form.full_name.trim()} added · password setup link sent${maskedTo ? ` to ${maskedTo}` : ""}`,
       );
       onClose();
     } catch (e) {
@@ -436,7 +436,7 @@ function AddUserSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
       <View style={{ gap: 12 }}>
         <FormField label="Full name"><Input value={form.full_name} onChangeText={(v) => setForm({ ...form, full_name: sanitizeName(v) })} placeholder="Jane Doe" /></FormField>
         <FormField label="Email"><Input value={form.email} onChangeText={(v) => { setForm({ ...form, email: v }); setErr(null); }} placeholder="jane@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
-        <FormField label="Phone"><Input value={form.phone} onChangeText={(v) => setForm({ ...form, phone: sanitizeDigits(v, 10) })} placeholder="+91-XXXXXXXXXX" keyboardType="phone-pad" /></FormField>
+        <FormField label="Phone"><Input value={form.phone} onChangeText={(v) => setForm({ ...form, phone: indianMobileDigits(v) })} placeholder="10-digit mobile number" keyboardType="phone-pad" /></FormField>
         <FormField label="Role">
           <View style={st.chipWrap}>
             {CREATE_ROLES.map((r) => (
@@ -447,10 +447,7 @@ function AddUserSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
           </View>
         </FormField>
         <FormField label="Organization"><Input value={form.organization} onChangeText={(v) => setForm({ ...form, organization: sanitizeOrgName(v) })} placeholder="Join existing or create new" /></FormField>
-        <Pressable onPress={() => setForm({ ...form, send_invite: !form.send_invite })} style={st.switchRow}>
-          <RNText style={st.switchLabel}>Send onboarding invitation</RNText>
-          <Switch value={form.send_invite} onValueChange={(v) => setForm({ ...form, send_invite: v })} trackColor={{ true: C.primary, false: C.border }} thumbColor={C.white} />
-        </Pressable>
+        <RNText style={st.formNote}>They get one email with a link to set their password. They need no invitation code.</RNText>
         {err && <RNText style={st.errText}>{err}</RNText>}
         <SheetActions cancelLabel="Cancel" onCancel={onClose} confirmLabel="Save" onConfirm={submit} disabled={!valid} loading={saving} />
       </View>
@@ -529,7 +526,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
     <Modal visible={open} transparent animationType="slide" onRequestClose={onClose}>
       <View style={st.sheetOverlay}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ maxHeight: "88%" }}>
           <View style={st.sheet}>
             <View style={st.sheetHeader}>
               <RNText style={st.sheetTitle}>{title}</RNText>
@@ -680,7 +677,7 @@ export const st = StyleSheet.create({
 
   // Sheet
   sheetOverlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.45)", justifyContent: "flex-end" },
-  sheet: { backgroundColor: C.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 16, maxHeight: "88%" },
+  sheet: { backgroundColor: C.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 16, flexShrink: 1 },
   sheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 },
   sheetTitle: { fontFamily: fonts.display, fontSize: 20, color: C.foreground },
   sheetClose: { width: 34, height: 34, borderRadius: 17, backgroundColor: C.surface, alignItems: "center", justifyContent: "center" },
@@ -706,6 +703,7 @@ export const st = StyleSheet.create({
   checkbox: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: C.border, alignItems: "center", justifyContent: "center", backgroundColor: C.card },
   checkMark: { color: C.primaryFg, fontFamily: fonts.bold, fontSize: 13 },
   checkLabel: { flex: 1, fontFamily: fonts.regular, fontSize: 13, color: C.foreground },
+  formNote: { fontFamily: fonts.regular, fontSize: 12, lineHeight: 17, color: C.mutedFg },
   errText: { fontFamily: fonts.medium, fontSize: 12, color: C.destructive },
 
   cancelBtn: { paddingVertical: 14, borderRadius: 999, backgroundColor: C.surface, alignItems: "center", justifyContent: "center" },

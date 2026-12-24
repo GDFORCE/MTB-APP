@@ -203,6 +203,8 @@ export function programVisitRows(view: ProgramPatientInput) {
       program: true, id: `${e.visit}#${e.n ?? 1}`, trial_id: view.patient.trial_id, visit_number: ++n,
       name: (e.name || e.visit) + ((e.n ?? 1) > 1 ? ` (${e.n})` : ""),
       status: done ? "completed" : e.status === "cancelled" ? "cancelled" : e.status === "missed" ? "missed" : "scheduled",
+      // from the first day it may take place until the site records it as done or missed
+      due: e.status === "planned" && (e.earliest || date) <= view.schedule.asOf,
       scheduled_date: date, target_date: e.date ?? null, window_start: e.earliest ?? null, window_end: e.latest ?? null,
       completed_at: done ? e.date ?? null : null, protocol_id: view.protocol?.id ?? null, phase: null, visit_type: null,
       projected: false, preparation: [] as string[],

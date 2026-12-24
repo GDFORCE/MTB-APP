@@ -19,7 +19,6 @@ import {
   Mail,
   MapPin,
   Phone,
-  Pill,
   RefreshCw,
   ShieldAlert,
   UserRound,
@@ -29,10 +28,11 @@ import { api } from "@/src/api/client";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Card, Eyebrow, Small } from "@/src/components/ui";
+import { visitDays, visitStatus } from "@/src/features/patient/visitStatus";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";
 import { colors, dawnGradient, radii, shadows, spacing } from "@/src/theme/tokens";
 
-type Section = "overview" | "schedule" | "medication" | "risks" | "contacts" | "faq";
+type Section = "overview" | "schedule" | "risks" | "contacts" | "faq";
 type Contact = {
   id?: string;
   full_name?: string;
@@ -42,22 +42,11 @@ type Contact = {
   email?: string;
   organization?: string;
 };
-type Medication = {
-  id: string;
-  name?: string;
-  dosage?: string;
-  route?: string;
-  schedule?: { time?: string; label?: string }[];
-  start_date?: string;
-  end_date?: string | null;
-  active?: boolean;
-};
 type Faq = { q: string; a: string };
 
 const SECTION_META: { id: Section; label: string; icon: typeof CalendarDays }[] = [
   { id: "overview", label: "Overview", icon: Building2 },
   { id: "schedule", label: "Visit Schedule", icon: CalendarDays },
-  { id: "medication", label: "Medication", icon: Pill },
   { id: "risks", label: "Risks & Side Effects", icon: AlertCircle },
   { id: "contacts", label: "Contacts", icon: Phone },
   { id: "faq", label: "FAQ", icon: CircleHelp },
@@ -126,7 +115,6 @@ export default function AboutTrial() {
   const [section, setSection] = useState<Section>("overview");
   const [trial, setTrial] = useState<any | null>(null);
   const [visits, setVisits] = useState<any[]>([]);
-  const [medications, setMedications] = useState<Medication[]>([]);
   const [recipients, setRecipients] = useState<Contact[]>([]);
   const [faq, setFaq] = useState<Faq[]>([]);
   const [care, setCare] = useState<any>({});
@@ -143,11 +131,10 @@ export default function AboutTrial() {
     const results = await Promise.allSettled([
       fetchMyVisits(),
       api.get("/trials"),
-      api.get("/medications"),
       api.get("/messaging/recipients"),
       api.get("/faq"),
     ]);
-    const [visitResult, trialResult, medicationResult, recipientResult, faqResult] = results;
+    const [visitResult, trialResult, recipientResult, faqResult] = results;
 
     if (visitResult.status === "rejected" || trialResult.status === "rejected") {
       setVisits([]);
@@ -178,12 +165,6 @@ export default function AboutTrial() {
     ) || {});
 
     const missing: string[] = [];
-    if (medicationResult.status === "fulfilled") {
-      setMedications(Array.isArray(medicationResult.value.data) ? medicationResult.value.data : []);
-    } else {
-      setMedications([]);
-      missing.push("Medication information is temporarily unavailable.");
-    }
     if (recipientResult.status === "fulfilled") {
       setRecipients(Array.isArray(recipientResult.value.data) ? recipientResult.value.data : []);
     } else {
@@ -218,10 +199,6 @@ export default function AboutTrial() {
     ),
     [visits],
   );
-  const activeMedications = useMemo(
-    () => medications.filter((medication) => medication.active !== false),
-    [medications],
-  );
   const piContact = useMemo<Contact | null>(() => {
     if (text(care.pi_name) || text(care.pi_phone) || text(care.pi_email)) {
       return {
@@ -246,9 +223,6 @@ export default function AboutTrial() {
   const emergencyInstructions = text(trial?.emergency_contact?.instructions);
   const protocol = text(trial?.protocol_id) || "Your study";
   const duration = text(trial?.duration) || scheduleDuration(sortedVisits);
-  const medicationSummary = text(trial?.drug) || Array.from(new Set(
-    activeMedications.map((medication) => text(medication.name)).filter(Boolean),
-  )).join(", ");
   const recruitment = text(trial?.recruitment_status) || text(trial?.status);
 
   const renderOverview = () => (
@@ -287,7 +261,7 @@ export default function AboutTrial() {
         {[
           ["Phase", text(trial?.phase)],
           ["Condition", text(trial?.condition)],
-          ["Study medication", medicationSummary],
+          ["Study medication", text(trial?.drug)],
           ["Recruitment", recruitment],
           ["Site", text(care.site)],
         ].map(([label, value], index) => (
@@ -331,6 +305,7 @@ export default function AboutTrial() {
           : home
             ? "Home visit"
             : text(visit.location) || text(visit.site) || "Location pending";
+        const days = visitDays(visit) || formatVisitTiming(visit, "");
         return (
           <View key={visit.id || `${visit.visit_number}-${index}`} style={s.timelineRow}>
             <View style={s.timelineRail}>
@@ -344,12 +319,10 @@ export default function AboutTrial() {
             <Card style={s.visitCard}>
               <View style={s.between}>
                 <Body weight="700" style={s.flex}>{text(visit.name) || `Visit ${index + 1}`}</Body>
-                <Small weight="700" color={visit.status === "completed" ? colors.success : colors.primary}>
-                  {text(visit.status) || "Scheduled"}
-                </Small>
+                <Small weight="700" color={visitStatus(visit).color}>{visitStatus(visit).label}</Small>
               </View>
               <Small style={s.rowGap}>{formatDate(visit.scheduled_date)}</Small>
-              <Small style={s.rowGap} color={colors.mutedFg}>{formatVisitTiming(visit)}</Small>
+              {!!days && <Small style={s.rowGap} color={colors.mutedFg}>{days}</Small>}
               <View style={[s.inline, s.rowGap]}>
                 {remote ? <Phone size={13} color={colors.mutedFg} /> : <MapPin size={13} color={colors.mutedFg} />}
                 <Small>{rawType ? `${rawType} · ${location}` : location}</Small>
@@ -358,44 +331,6 @@ export default function AboutTrial() {
           </View>
         );
       })}
-    </View>
-  );
-
-  const renderMedication = () => (
-    <View style={s.sectionStack}>
-      <View>
-        <Eyebrow style={s.sectionHeading}>Current study medication</Eyebrow>
-        <Small>Only prescriptions assigned to your patient record are shown.</Small>
-      </View>
-      {activeMedications.length === 0 ? (
-        <Card style={s.emptyCard}>
-          <Pill size={24} color={colors.mutedFg} />
-          <Body weight="700">No medication assigned</Body>
-          <Small style={s.center}>Your care team has not assigned an active medication schedule.</Small>
-        </Card>
-      ) : activeMedications.map((medication) => (
-        <Card key={medication.id}>
-          <View style={s.contactTitle}>
-            <View style={s.iconCircle}><Pill size={19} color={colors.primary} /></View>
-            <View style={s.flex}>
-              <Body weight="700">{text(medication.name) || "Medication"}</Body>
-              <Small>{text(medication.dosage) || "Dose not provided"}</Small>
-            </View>
-          </View>
-          <View style={[s.medDetails, s.divider]}>
-            <Small>Route: {text(medication.route) || "Not provided"}</Small>
-            <Small>
-              Schedule: {(medication.schedule || []).map((slot) =>
-                [text(slot.label), formatTime(slot.time)].filter(Boolean).join(" ")
-              ).filter(Boolean).join(" · ") || "Not provided"}
-            </Small>
-            <Small>
-              Period: {medication.start_date ? formatDate(medication.start_date) : "Start date pending"}
-              {medication.end_date ? ` – ${formatDate(medication.end_date)}` : " – ongoing"}
-            </Small>
-          </View>
-        </Card>
-      ))}
     </View>
   );
 
@@ -577,7 +512,6 @@ export default function AboutTrial() {
             )}
             {section === "overview" && renderOverview()}
             {section === "schedule" && renderSchedule()}
-            {section === "medication" && renderMedication()}
             {section === "risks" && renderRisks()}
             {section === "contacts" && renderContacts()}
             {section === "faq" && renderFaq()}
@@ -688,7 +622,6 @@ const s = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: colors.secondary,
   },
-  medDetails: { marginTop: 12, paddingTop: 12, gap: 5 },
   warningCard: {
     flexDirection: "row",
     alignItems: "flex-start",

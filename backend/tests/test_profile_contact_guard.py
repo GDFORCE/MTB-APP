@@ -33,7 +33,10 @@ class Users:
 def users(monkeypatch):
     table = Users({'id': 'u1', 'role': 'pi', 'full_name': 'Old Name', 'email': 'pi@example.com',
                    'phone': '+919000000001', 'email_verified': True, 'phone_verified': True})
-    monkeypatch.setattr(server, 'db', SimpleNamespace(users=table))
+    async def written(_row):
+        return None
+    monkeypatch.setattr(server, 'db', SimpleNamespace(
+        users=table, audit_logs=SimpleNamespace(insert_one=written)))
     return table
 
 

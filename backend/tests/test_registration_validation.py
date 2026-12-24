@@ -455,7 +455,7 @@ def test_email_invitee_verifies_phone_only(monkeypatch):
             )
             assert pending == {
                 'channels': ['phone'],
-                'email_verified': True,
+                'email_verified': False,   # whoever holds the code is not proof of the inbox
                 'phone_verified': False,
             }
 
@@ -668,7 +668,7 @@ def test_custom_department_is_queued_when_site_registration_completes():
     async def flow():
         nonlocal created_user_id
         try:
-            session = await server._complete_registration({
+            session = await server._create_account({
                 'id': str(uuid.uuid4()),
                 'full_name': 'Custom Department PI',
                 'role': 'pi',

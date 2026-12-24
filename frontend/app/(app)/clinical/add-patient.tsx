@@ -9,7 +9,7 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { fonts } from "@/src/theme/tokens";
 import { FlowButton, FlowScreen, flowStyles as f } from "@/src/features/common/FlowScreen";
 import { FOCUS as G } from "@/src/features/common/focus";
-import { sanitizeName } from "@/src/lib/validators";
+import { indianMobileDigits, sanitizeName } from "@/src/lib/validators";
 import { ProgramEnrol } from "@/src/features/brief/RecordEnrol";
 import { errorText as programErrorText } from "@/src/features/brief/recordApi";
 import { getBriefEnrolment, previewBrief, type BriefEnrolment } from "@/src/features/brief/api";
@@ -102,7 +102,8 @@ export default function AddPatient() {
   const [error, setError] = useState<string | null>(null);
   const [subjectDuplicate, setSubjectDuplicate] = useState<string | null>(null);
   const [emailDuplicate, setEmailDuplicate] = useState<string | null>(null);
-  const [sent, setSent] = useState<{ code: string; byEmail: boolean; name: string } | null>(null);
+  const [sent, setSent] = useState<{ code: string; byEmail: boolean; bySms: boolean; name: string } | null>(null);
+  const [smsOn, setSmsOn] = useState(false);   // this server can text the invitation to the patient
   const [copied, setCopied] = useState(false);
 
   const go = (next: Step) => { setError(null); setStep(next); scrollRef.current?.scrollTo({ y: 0, animated: false }); };
@@ -227,6 +228,14 @@ export default function AddPatient() {
     }
   };
 
+  useEffect(() => {
+    if (!trialId) return;
+    let open = true;
+    api.get("/patients/invite/check-availability", { params: { trial_id: trialId } })
+      .then((r) => { if (open) setSmsOn(r.data?.sms === true); }).catch(() => undefined);
+    return () => { open = false; };
+  }, [trialId]);
+
   const submit = async () => {
     if (!canSubmit || !trialId || !pg) return;
     setError(null);
@@ -247,7 +256,7 @@ export default function AddPatient() {
         avatar_initials: initials || suggestedInitials || undefined,
         enrolled_date: new Date().toISOString().slice(0, 10),
       });
-      setSent({ code: String(response.data?.token || ""), byEmail: !!normalizedEmail, name: fullName.trim() });
+      setSent({ code: String(response.data?.token || ""), byEmail: !!normalizedEmail, bySms: response.data?.sms_sent === true, name: fullName.trim() });
       setCopied(false);
       go("sent");
     } catch (e: any) {
@@ -365,14 +374,16 @@ export default function AddPatient() {
     </FlowScreen>}
 
     {step === "contact" && <FlowScreen {...common} eyebrow="Contact" heading="How do we reach them?"
-      sub="The invitation goes to this phone number, and to the email if you add one."
+      sub={smsOn
+        ? "We send the invitation code to this phone by SMS, and to the email if you add one. The patient joins with this phone number."
+        : "The patient joins with this phone number. Nothing is sent to it: you get a code to share. If you add an email, the invitation is emailed."}
       footer={footer(contactNeeds, "Continue", () => go("schedule"), "contact-continue")}>
       <View style={s.fields}>
         <Field label="Phone">
           <View style={s.pair}>
             <View style={s.prefix}><Text style={s.prefixText}>+91</Text></View>
-            <TextInput testID="phone" value={phone} onChangeText={(value) => setPhone(value.replace(/\D/g, "").slice(0, 10))}
-              placeholder="10-digit mobile number" placeholderTextColor={G.muted} keyboardType="phone-pad" maxLength={10} style={[f.input, { flex: 1 }]} />
+            <TextInput testID="phone" value={phone} onChangeText={(value) => setPhone(indianMobileDigits(value))}
+              placeholder="10-digit mobile number" placeholderTextColor={G.muted} keyboardType="phone-pad" style={[f.input, { flex: 1 }]} />
           </View>
         </Field>
         <Field label="Email (optional)">
@@ -423,16 +434,17 @@ export default function AddPatient() {
       ] : []} />
     </FlowScreen>}
 
-    {step === "sent" && sent && <FlowScreen title="Add patient" eyebrow="Invitation sent"
+    {step === "sent" && sent && <FlowScreen title="Add patient" eyebrow={sent.bySms || sent.byEmail ? "Invitation sent" : "Invitation ready"}
       heading={`${sent.name || "The patient"} is invited`}
-      sub={sent.byEmail
-        ? "They'll get an email invitation. Their account and visit schedule are created after they accept and register."
-        : "Share this code with the patient. They verify their phone number when they join."}
+      sub={`${sent.bySms && sent.byEmail ? "We sent this code to the patient by SMS and email."
+        : sent.bySms ? "We sent this code to the patient by SMS."
+        : `${smsOn ? "The SMS could not be sent. " : ""}${sent.byEmail ? "We sent this code to the patient by email." : "Share this code with the patient."}`
+      } They join with the phone number you entered. If they already use the app, the study is waiting on their Home screen.`}
       footer={<>
         <FlowButton label="Add another patient" onPress={addAnother} />
         <FlowButton label="Done" variant="secondary" onPress={() => router.back()} />
       </>}>
-      {!sent.byEmail && !!sent.code && <View style={s.codeCard}>
+      {!!sent.code && <View style={s.codeCard}>
         <Text style={f.hint}>Invitation code</Text>
         <Text testID="invite-code" selectable style={s.code}>{sent.code}</Text>
         <Pressable accessibilityRole="button" onPress={() => void Clipboard.setStringAsync(sent.code).then(() => setCopied(true))} style={s.copy}>

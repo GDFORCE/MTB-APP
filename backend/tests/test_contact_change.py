@@ -90,7 +90,7 @@ class TestChangeContactHappyPath:
             phone = _new_phone()
             async with make_client() as cli:
                 r = await cli.post('/api/auth/change-contact/start', headers=headers,
-                                   json={'field': 'phone', 'value': phone})
+                                   json={'field': 'phone', 'value': phone, 'current_password': PASSWORD})
                 assert r.status_code == 200, r.text
                 assert r.json()['field'] == 'phone'
                 v = await cli.post('/api/auth/change-contact/verify', headers=headers,
@@ -107,7 +107,7 @@ class TestChangeContactHappyPath:
             email = _new_email()
             async with make_client() as cli:
                 r = await cli.post('/api/auth/change-contact/start', headers=headers,
-                                   json={'field': 'email', 'value': email})
+                                   json={'field': 'email', 'value': email, 'current_password': PASSWORD})
                 assert r.status_code == 200, r.text
                 v = await cli.post('/api/auth/change-contact/verify', headers=headers,
                                    json={'code': DEV_CODE})
@@ -122,7 +122,7 @@ class TestChangeContactValidation:
             _, headers = await _register()
             async with make_client() as cli:
                 r = await cli.post('/api/auth/change-contact/start', headers=headers,
-                                   json={'field': 'email', 'value': 'not-an-email'})
+                                   json={'field': 'email', 'value': 'not-an-email', 'current_password': PASSWORD})
             assert r.status_code == 400, r.text
         run(flow())
 
@@ -131,7 +131,7 @@ class TestChangeContactValidation:
             _, headers = await _register()
             async with make_client() as cli:
                 r = await cli.post('/api/auth/change-contact/start', headers=headers,
-                                   json={'field': 'phone', 'value': '   '})
+                                   json={'field': 'phone', 'value': '   ', 'current_password': PASSWORD})
             assert r.status_code == 400, r.text
         run(flow())
 
@@ -139,7 +139,7 @@ class TestChangeContactValidation:
         async def flow():
             async with make_client() as cli:
                 r = await cli.post('/api/auth/change-contact/start',
-                                   json={'field': 'email', 'value': _new_email()})
+                                   json={'field': 'email', 'value': _new_email(), 'current_password': PASSWORD})
             assert r.status_code == 401
         run(flow())
 
@@ -150,7 +150,7 @@ class TestChangeContactWrongCode:
             user, headers = await _register()
             async with make_client() as cli:
                 r = await cli.post('/api/auth/change-contact/start', headers=headers,
-                                   json={'field': 'phone', 'value': _new_phone()})
+                                   json={'field': 'phone', 'value': _new_phone(), 'current_password': PASSWORD})
                 assert r.status_code == 200, r.text
                 v = await cli.post('/api/auth/change-contact/verify', headers=headers,
                                    json={'code': '123456'})
@@ -167,7 +167,7 @@ class TestChangeContactDuplicate:
             _, headers = await _register()
             async with make_client() as cli:
                 r = await cli.post('/api/auth/change-contact/start', headers=headers,
-                                   json={'field': 'email', 'value': other['email']})
+                                   json={'field': 'email', 'value': other['email'], 'current_password': PASSWORD})
             assert r.status_code == 409, r.text
         run(flow())
 
@@ -179,9 +179,9 @@ class TestChangeContactReplace:
             first, second = _new_phone(), _new_phone()
             async with make_client() as cli:
                 await cli.post('/api/auth/change-contact/start', headers=headers,
-                               json={'field': 'phone', 'value': first})
+                               json={'field': 'phone', 'value': first, 'current_password': PASSWORD})
                 await cli.post('/api/auth/change-contact/start', headers=headers,
-                               json={'field': 'phone', 'value': second})
+                               json={'field': 'phone', 'value': second, 'current_password': PASSWORD})
             pendings = await server.db.pending_contact_changes.find(
                 {'user_id': user['id']}).to_list(10)
             assert len(pendings) == 1
@@ -195,7 +195,7 @@ class TestChangeContactAudit:
             user, headers = await _register()
             async with make_client() as cli:
                 await cli.post('/api/auth/change-contact/start', headers=headers,
-                               json={'field': 'phone', 'value': _new_phone()})
+                               json={'field': 'phone', 'value': _new_phone(), 'current_password': PASSWORD})
                 v = await cli.post('/api/auth/change-contact/verify', headers=headers,
                                    json={'code': DEV_CODE})
                 assert v.status_code == 200, v.text

@@ -13,8 +13,9 @@ import { Springy } from "@/src/components/Springy";
 import { useAuth } from "@/src/auth/AuthContext";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
+import { CurrentPasswordInput } from "@/src/components/CurrentPasswordInput";
 import { changePassword as changeAccountPassword } from "@/src/auth/changePassword";
-import { syncMedicineAlarms } from "@/src/notifications";
 import { LinearGradient } from "expo-linear-gradient";
 import { fetchFileUri } from "@/src/lib/upload";
 import { useAvatarUpload } from "@/src/hooks/use-avatar-upload";
@@ -33,7 +34,7 @@ const RESEND_COOLDOWN_SEC = { phone: 60, email: 120 } as const;
 const MAX_CONTACT_RESENDS = 3;
 
 const passwordRules = [
-  { label: "Minimum 8 characters", test: (p: string) => p.length >= 8 },
+  { label: "Minimum 8 characters", test: (p: string) => Array.from(p).length >= 8 },
   { label: "Uppercase letter (A-Z)", test: (p: string) => /[A-Z]/.test(p) },
   { label: "Lowercase letter (a-z)", test: (p: string) => /[a-z]/.test(p) },
   { label: "Numeric character (0-9)", test: (p: string) => /[0-9]/.test(p) },
@@ -45,7 +46,6 @@ const FAQS = [
   { q: "What if I miss a visit?", a: "Contact your research team immediately via the Chat section in the app." },
   { q: "How do I contact my research team?", a: "Use the Chat icon to message your PI or CRC directly." },
   { q: "Can I change my phone number?", a: "Yes — Profile & Settings → Edit Profile. Changing it requires OTP verification." },
-  { q: "How are medication reminders set?", a: "Reminders are set by your research team based on your protocol. Manage channels in Notification Preferences." },
 ];
 
 function formatDob(dob: string) {
@@ -121,7 +121,7 @@ export default function Profile() {
   const [pwErr, setPwErr] = useState(""); const [pwSaving, setPwSaving] = useState(false);
 
   // Notification prefs
-  const [prefs, setPrefs] = useState<any>({ visit_push: true, visit_email: false, visit_remind_days: 7, med_push: true, trial_updates: true, pi_messages: true, system_notifs: true });
+  const [prefs, setPrefs] = useState<any>({ visit_push: true, visit_email: false, visit_remind_days: 7, trial_updates: true, pi_messages: true, system_notifs: true });
   const [prefsLoading, setPrefsLoading] = useState(true);
   const [prefsError, setPrefsError] = useState("");
   const [prefSaving, setPrefSaving] = useState<string | null>(null);
@@ -153,9 +153,10 @@ export default function Profile() {
   // Contact-change OTP flow (email / phone edits require verification)
   const [loaded, setLoaded] = useState({ phone: "", email: "" });
   type OtpItem = { field: "email" | "phone"; value: string };
-  const [otp, setOtp] = useState<{ open: boolean; field: "email" | "phone"; value: string; code: string; step: "sending" | "code"; error: string; busy: boolean }>(
+  const [otp, setOtp] = useState<{ open: boolean; field: "email" | "phone"; value: string; code: string; step: "password" | "sending" | "code" | "failed"; error: string; busy: boolean }>(
     { open: false, field: "email", value: "", code: "", step: "sending", error: "", busy: false });
   const [otpQueue, setOtpQueue] = useState<OtpItem[]>([]);
+  const [contactPassword, setContactPassword] = useState("");
   const [resendSeconds, setResendSeconds] = useState(0);
   const [resendCount, setResendCount] = useState(0);
   const [showResendCount, setShowResendCount] = useState(false);
@@ -357,29 +358,32 @@ export default function Profile() {
   const beginOtpQueue = (queue: OtpItem[]) => {
     if (!queue.length) { setSection("main"); return; }
     setOtpQueue(queue);
-    startContact(queue[0]);
+    // A new email or phone can take over the account, so the password is asked first.
+    setContactPassword("");
+    setOtp({ open: true, field: queue[0].field, value: queue[0].value, code: "", step: "password", error: "", busy: false });
   };
   const startContact = async (item: OtpItem) => {
     setOtp({ open: true, field: item.field, value: item.value, code: "", step: "sending", error: "", busy: true });
     setResendCount(0);
     setResendSeconds(RESEND_COOLDOWN_SEC[item.field]);
     try {
-      await api.post("/auth/change-contact/start", { field: item.field, value: item.value });
+      await api.post("/auth/change-contact/start", { field: item.field, value: item.value, current_password: contactPassword || undefined });
       setOtp(o => ({ ...o, step: "code", busy: false }));
     } catch (e: any) {
-      setOtp(o => ({ ...o, step: "code", busy: false, error: e?.response?.data?.detail || "Could not send the verification code." }));
+      // No code was sent, so no code is asked for.
+      setOtp(o => ({ ...o, step: contactPassword ? "password" : "failed", busy: false, error: errorText(e, "Could not send the verification code.") }));
     }
   };
   const resendContact = async () => {
     if (resendSeconds > 0 || resendCount >= MAX_CONTACT_RESENDS || otp.busy) return;
     setOtp(o => ({ ...o, code: "", error: "", busy: true }));
     try {
-      await api.post("/auth/change-contact/start", { field: otp.field, value: otp.value });
+      await api.post("/auth/change-contact/start", { field: otp.field, value: otp.value, current_password: contactPassword || undefined });
       setResendCount(c => c + 1);
       setResendSeconds(RESEND_COOLDOWN_SEC[otp.field]);
       setOtp(o => ({ ...o, busy: false }));
     } catch (e: any) {
-      setOtp(o => ({ ...o, busy: false, error: e?.response?.data?.detail || "Could not resend the verification code." }));
+      setOtp(o => ({ ...o, busy: false, error: errorText(e, "Could not resend the verification code.") }));
     }
   };
   const verifyContact = async () => {
@@ -395,14 +399,19 @@ export default function Profile() {
       setOtpQueue(rest);
       if (rest.length) startContact(rest[0]);
       else {
+        setContactPassword("");
         setOtp(o => ({ ...o, open: false, busy: false }));
         setProfileFeedback({ type: "success", message: "Profile and verified contact details saved." });
       }
     } catch (e: any) {
-      setOtp(o => ({ ...o, busy: false, error: e?.response?.data?.detail || "Incorrect code. Please try again." }));
+      setOtp(o => ({ ...o, busy: false, error: errorText(e, "Incorrect code. Please try again.") }));
     }
   };
-  const cancelOtp = () => { setOtp(o => ({ ...o, open: false })); setOtpQueue([]); setResendSeconds(0); setResendCount(0); };
+  const asksCode = otp.step === "code" || otp.step === "sending";
+  const dialogReady = !otp.busy && (asksCode ? otp.code.length === 6 : otp.step === "failed" || contactPassword.length > 0);
+  const dialogLabel = otp.step === "sending" ? "Sending…" : asksCode ? (otp.busy ? "Verifying…" : "Verify") : otp.step === "failed" ? "Try again" : "Send code";
+  const dialogAction = () => asksCode ? verifyContact() : startContact(otpQueue[0]);
+  const cancelOtp = () => { setContactPassword(""); setOtp(o => ({ ...o, open: false })); setOtpQueue([]); setResendSeconds(0); setResendCount(0); };
 
   const passStrength = passwordRules.filter(r => r.test(pw.next)).length;
   const passLabel = passStrength <= 2 ? "Weak" : passStrength <= 3 ? "Medium" : "Strong";
@@ -429,7 +438,6 @@ export default function Profile() {
     setPrefs((current: any) => ({ ...current, [k]: value }));
     try {
       await api.patch("/preferences", { [k]: value });
-      if (k === "med_push") void syncMedicineAlarms();   // turn this phone's medicine alarms on or off now
       setPrefsFeedback({ type: "success", message: "Preference saved." });
     } catch (error: any) {
       setPrefs((current: any) => ({ ...current, [k]: previous }));
@@ -619,17 +627,27 @@ export default function Profile() {
                 <View style={[p.iconCircle, { backgroundColor: colors.primary + "1A", marginBottom: 12 }]}>
                   {otp.field === "email" ? <Mail size={22} color={colors.primary} /> : <Phone size={22} color={colors.primary} />}
                 </View>
-                <Text style={{ fontFamily: fonts.heading, fontSize: 18, color: colors.foreground, marginBottom: 6 }}>Verify your {otp.field === "email" ? "email" : "phone"}</Text>
+                <Text style={{ fontFamily: fonts.heading, fontSize: 18, color: colors.foreground, marginBottom: 6 }}>{otp.step === "password" ? "Change" : "Verify"} your {otp.field === "email" ? "email" : "phone"}</Text>
                 <Small style={{ marginBottom: 16, lineHeight: 20 }}>
-                  {otp.step === "sending" ? "Sending a verification code…" : `Enter the 6-digit code sent to ${otp.value}.`}
+                  {otp.step === "sending" ? "Sending a verification code…"
+                    : otp.step === "code" ? `Enter the 6-digit code sent to ${otp.value}.`
+                    : otp.step === "failed" ? "The code was not sent."
+                    : `Enter your password to change your ${otp.field === "email" ? "email" : "phone number"} to ${otp.value}.`}
                 </Small>
-                <TextInput
-                  value={otp.code}
-                  onChangeText={v => setOtp(o => ({ ...o, code: v.replace(/\D/g, "").slice(0, 6), error: "" }))}
-                  keyboardType="number-pad" placeholder="000000" placeholderTextColor={colors.mutedFg + "99"}
-                  editable={otp.step === "code" && !otp.busy}
-                  style={[p.input, { textAlign: "center", letterSpacing: 8, fontSize: 20, marginBottom: 10 }]}
-                />
+                {(otp.step === "sending" || otp.step === "code") && (
+                  <TextInput
+                    value={otp.code}
+                    onChangeText={v => setOtp(o => ({ ...o, code: v.replace(/\D/g, "").slice(0, 6), error: "" }))}
+                    keyboardType="number-pad" placeholder="000000" placeholderTextColor={colors.mutedFg + "99"}
+                    editable={otp.step === "code" && !otp.busy}
+                    style={[p.input, { textAlign: "center", letterSpacing: 8, fontSize: 20, marginBottom: 10 }]}
+                  />
+                )}
+                {otp.step === "password" && (
+                  <CurrentPasswordInput value={contactPassword} disabled={otp.busy}
+                    onChange={v => { setContactPassword(v); setOtp(o => ({ ...o, error: "" })); }}
+                    onSubmit={() => { if (contactPassword) startContact(otpQueue[0]); }} />
+                )}
                 {otp.error ? <Small color={colors.destructive} style={{ marginBottom: 10 }}>{otp.error}</Small> : null}
                 {otp.step === "code" && (
                   <>
@@ -651,8 +669,8 @@ export default function Profile() {
                 )}
                 <View style={{ flexDirection: "row", gap: 12 }}>
                   <Springy onPress={cancelOtp} style={[p.dialogBtn, { borderWidth: 1, borderColor: colors.border }]}><Small weight="700" color={colors.foreground}>Cancel</Small></Springy>
-                  <Springy onPress={verifyContact} disabled={otp.busy || otp.code.length < 6} style={[p.dialogBtn, { backgroundColor: (otp.busy || otp.code.length < 6) ? colors.surface : colors.primaryDeep }]}>
-                    <Small weight="700" color={(otp.busy || otp.code.length < 6) ? colors.mutedFg : colors.primaryFg}>{otp.busy ? "Verifying…" : "Verify"}</Small>
+                  <Springy onPress={dialogAction} disabled={!dialogReady} style={[p.dialogBtn, { backgroundColor: dialogReady ? colors.primaryDeep : colors.surface }]}>
+                    <Small weight="700" color={dialogReady ? colors.primaryFg : colors.mutedFg}>{dialogLabel}</Small>
                   </Springy>
                 </View>
               </View>
@@ -729,7 +747,6 @@ export default function Profile() {
   if (section === "notification-prefs") {
     const groups: { title: string; items: { label: string; key: string }[]; remind?: boolean }[] = [
       { title: "Visit Reminders", items: [{ label: "Push Notifications", key: "visit_push" }, { label: "Email Reminders", key: "visit_email" }], remind: true },
-      { title: "Medication Reminders", items: [{ label: "Medicine alarms on this phone", key: "med_push" }] },
       { title: "General Notifications", items: [{ label: "Trial Updates", key: "trial_updates" }, { label: "Messages from your study team", key: "pi_messages" }, { label: "System Notifications", key: "system_notifs" }] },
     ];
     return (

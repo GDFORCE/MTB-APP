@@ -19,25 +19,31 @@ const ADDRESS_DISALLOWED = new RegExp(`[^${LETTERS}0-9\\s'.,/#&-]`, "g");
 
 /** Person names: letters, spaces, hyphens, apostrophes, periods (initials). No digits. */
 export function sanitizeName(value: string): string {
-  return value.replace(NAME_DISALLOWED, "");
+  return value.normalize("NFC").replace(NAME_DISALLOWED, "");
 }
 
 /** Job titles / roles: letters plus separators used in real designations (MD/PhD, Sr. Nurse). No digits. */
 export function sanitizeDesignation(value: string): string {
-  return value.replace(DESIGNATION_DISALLOWED, "");
+  return value.normalize("NFC").replace(DESIGNATION_DISALLOWED, "");
 }
 
 /** Organization / site / hospital names: letters, digits, and common punctuation (e.g. "3M", "St. Mary's"). */
 export function sanitizeOrgName(value: string): string {
-  return value.replace(ORG_NAME_DISALLOWED, "");
+  return value.normalize("NFC").replace(ORG_NAME_DISALLOWED, "");
 }
 
 /** Street addresses / city / state: letters, digits, and address punctuation (#, /, ,). */
 export function sanitizeAddress(value: string): string {
-  return value.replace(ADDRESS_DISALLOWED, "");
+  return value.normalize("NFC").replace(ADDRESS_DISALLOWED, "");
 }
 
 /** Digits only, optionally capped to a max length (phone numbers, OTP codes, numeric counts). */
+/** The 10 digits of an Indian mobile number, whether typed or pasted with +91 or without. */
+export function indianMobileDigits(value: string): string {
+  const digits = value.replace(/\D/g, "").replace(/^0+/, "");
+  return (digits.length > 10 && digits.startsWith("91") ? digits.slice(2) : digits).slice(0, 10);
+}
+
 export function sanitizeDigits(value: string, maxLength?: number): string {
   const digits = value.replace(/\D/g, "");
   return typeof maxLength === "number" ? digits.slice(0, maxLength) : digits;

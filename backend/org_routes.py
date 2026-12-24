@@ -23,10 +23,14 @@ from starlette.concurrency import run_in_threadpool
 import otp_service
 import trial_access
 from server import (
+    ORG_TEAM_ROLES,
     PUBLIC_USER,
     INVITE_TTL_DAYS,
     Role,
+    _account_closed,
     _can_work_on_trial,
+    _close_membership,
+    _contact_can_be_invited,
     _invitation_status,
     _invite_link,
     _real_email,
@@ -34,7 +38,9 @@ from server import (
     current_user,
     db,
     iso,
+    normalize_phone,
     now,
+    organization_name_key,
     serialize,
     write_audit,
 )
@@ -56,7 +62,7 @@ async def _get_org_or_404(org_id: str) -> dict:
 
 
 def _same_org(user: dict, org: dict) -> bool:
-    return (user.get('organization') or '').strip() == org['name']
+    return organization_name_key(user.get('organization')) == organization_name_key(org['name'])
 
 
 async def org_admin_ctx(org_id: str, user=Depends(current_user)) -> dict:
@@ -89,7 +95,7 @@ def _member_row(u: dict, caller_id: str) -> dict:
     return {
         'id': u['id'], 'name': u.get('full_name', ''), 'email': u.get('email', ''),
         'designation': (u.get('profile') or {}).get('designation', ''),
-        'role': u.get('role', ''), 'site': u.get('site', ''),
+        'role': u.get('role', ''), 'site': u.get('site', ''), 'sites': u.get('sites') or [],
         'department': (u.get('profile') or {}).get('department', ''),
         'admin': bool(u.get('org_admin')), 'status': status,
         'you': u['id'] == caller_id,
@@ -107,8 +113,17 @@ def _masked_subject(p: dict) -> dict:
 
 
 async def _org_member_ids(org: dict) -> List[str]:
-    rows = await db.users.find({'organization': org['name']}, {'_id': 0, 'id': 1}).to_list(5000)
+    rows = await db.users.find({'organization': org['name'], 'role': {'$ne': 'patient'}},
+                               {'_id': 0, 'id': 1}).to_list(5000)
     return [r['id'] for r in rows]
+
+
+async def _member_or_404(org: dict, member_id: str) -> dict:
+    """A person who works in this organization. Patients of the hospital are not its members."""
+    member = await db.users.find_one({'id': member_id}, USER_PROJECTION)
+    if not member or member.get('role') == 'patient' or not _same_org(member, org):
+        raise HTTPException(404, 'Member not found in this organization')
+    return member
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -121,36 +136,59 @@ class OrgInviteIn(BaseModel):
     designation: Optional[str] = ''
     role: Role = 'crc'
     site: Optional[str] = ''
+    sites: Optional[List[str]] = Field(None, max_length=100)
 
 
 class AssignSiteIn(BaseModel):
-    site: str = Field(min_length=1)
+    site: str = ''
+    sites: Optional[List[str]] = Field(None, max_length=100)
 
-ORG_TEAM_ROLES = {
-    'sponsor': {'sponsor', 'cro', 'pi', 'crc'},
-    'cro': {'sponsor', 'cro', 'pi', 'crc'},
-    'smo': {'pi', 'crc'},
-    'site': {'pi', 'crc'},
-}
 
+# The choice for an SMO's own people who work at no particular hospital (the app sends the same words).
+SMO_OFFICE = 'SMO office'
+
+
+async def _workplace(org: dict, sites: Optional[List[str]], site: str = '') -> dict:
+    """Where a member works: ``sites`` holds every hospital, ``site`` is the same as one line to show. A label only:
+    it opens no trial and no patient."""
+    if sites is None:
+        return {'site': (site or '').strip()}
+    names = list(dict.fromkeys(x.strip() for x in sites if x.strip()))
+    if not names:
+        raise HTTPException(400, 'Choose where this person works')
+    if SMO_OFFICE in names and len(names) > 1:
+        raise HTTPException(400, 'Choose hospitals or the SMO office, not both')
+    known = set(await db.org_sites.distinct('name', {'org_id': org['id']})) | {SMO_OFFICE}
+    unknown = [x for x in names if x not in known]
+    if unknown:
+        raise HTTPException(400, f'{unknown[0]} is not in your network')
+    return {'sites': names, 'site': ', '.join(names)}
+
+
+def _workplaces(person: dict) -> List[str]:
+    """The hospitals a person works at; accounts from before several could be chosen carry one name."""
+    names = person.get('sites') or [(person.get('site') or '').strip()]
+    return [x for x in names if x and x != SMO_OFFICE]
 
 @router.get('/{org_id}/members')
 async def org_members(ctx=Depends(org_admin_ctx)):
     org, user = ctx['org'], ctx['user']
-    rows = await db.users.find({'organization': org['name']}, USER_PROJECTION) \
+    rows = await db.users.find({'organization': org['name'], 'role': {'$ne': 'patient'}}, USER_PROJECTION) \
         .sort('created_at', 1).to_list(2000)
     members = [_member_row(u, user['id']) for u in rows]
     # pending invitations show as "invited" roster rows
-    invites = await db.invitations.find({'org': org['name'], 'status': 'pending'},
-                                        {'_id': 0}).to_list(500)
+    invites = await db.invitations.find(
+        {'org': org['name'], 'status': 'pending', 'role': {'$ne': 'patient'}}, {'_id': 0}).to_list(500)
+    working = {u.get('email') for u in rows if not _account_closed(u)}
     for inv in invites:
-        if _invitation_status(inv) != 'pending':
-            continue
+        if inv.get('email') in working:
+            continue   # joined another way
         members.append({
-            'id': f"invite:{inv['id']}", 'name': inv.get('full_name', ''),
+            'id': f"invite:{inv['id']}", 'invitation_id': inv['id'], 'name': inv.get('full_name', ''),
             'email': inv.get('email', ''), 'designation': inv.get('designation', ''),
-            'role': inv.get('role', ''), 'site': inv.get('site', ''), 'department': '',
-            'admin': False, 'status': 'invited', 'you': False,
+            'role': inv.get('role', ''), 'site': inv.get('site', ''), 'sites': inv.get('sites') or [], 'department': '',
+            'admin': False, 'status': 'invited' if _invitation_status(inv) == 'pending' else 'invite_expired',
+            'you': False,
         })
     return members
 
@@ -165,11 +203,9 @@ async def org_invite_member(body: OrgInviteIn, ctx=Depends(org_admin_ctx)):
             400,
             f'{body.role} cannot be invited to this {org.get("type") or ""} organization',
         )
-    existing = await db.users.find_one({'email': email}, {'_id': 0, 'organization': 1})
-    if existing and (existing.get('organization') or '').strip() == org['name']:
-        raise HTTPException(400, 'This person is already a member of the organization')
-    if existing:
-        raise HTTPException(409, 'This email already belongs to another organization')
+    phone = normalize_phone(body.phone) or ''
+    workplace = await _workplace(org, body.sites, body.site)
+    await _contact_can_be_invited(email, phone, org)
     pending = await db.invitations.find_one({
         'email': email, 'org_id': org['id'], 'status': 'pending'})
     if pending and _invitation_status(pending) == 'pending':
@@ -177,10 +213,12 @@ async def org_invite_member(body: OrgInviteIn, ctx=Depends(org_admin_ctx)):
     token = new_invite_code()
     doc = {
         'id': str(uuid.uuid4()), 'token': token, 'email': email,
-        'phone': (body.phone or '').strip(),
+        'phone': phone,
+        # A coordinator invited by a PI works with that PI from the first day.
+        'supervising_pi_id': user['id'] if user.get('role') == 'pi' and body.role == 'crc' else '',
         'full_name': body.full_name or '', 'designation': body.designation or '',
         'role': body.role, 'trial_id': None, 'invited_by': user['id'],
-        'org': org['name'], 'org_id': org['id'], 'site': (body.site or '').strip(),
+        'org': org['name'], 'org_id': org['id'], **workplace,
         'inviter_name': user.get('full_name') or '',
         'inviter_organization': org['name'],
         'status': 'pending', 'created_at': now(),
@@ -211,12 +249,8 @@ async def org_remove_member(member_id: str, ctx=Depends(org_admin_ctx)):
     org, user = ctx['org'], ctx['user']
     if member_id == user['id']:
         raise HTTPException(400, 'You cannot remove yourself — transfer ownership instead')
-    member = await db.users.find_one({'id': member_id}, USER_PROJECTION)
-    if not member or (member.get('organization') or '').strip() != org['name']:
-        raise HTTPException(404, 'Member not found in this organization')
-    await db.users.update_one({'id': member_id}, {'$set': {
-        'status': 'Deactivated', 'org_admin': False, 'deactivated_at': now(),
-        'deactivated_by': user['id']}})
+    member = await _member_or_404(org, member_id)
+    await _close_membership(member_id, user)
     await write_audit(user, 'org.member_remove',
                       f"Deactivated {member.get('email')} in {org['name']}",
                       target_id=member_id, org_id=org['id'])
@@ -226,11 +260,9 @@ async def org_remove_member(member_id: str, ctx=Depends(org_admin_ctx)):
 @router.post('/{org_id}/members/{member_id}/make-admin')
 async def org_make_admin(member_id: str, ctx=Depends(org_admin_ctx)):
     org, user = ctx['org'], ctx['user']
-    member = await db.users.find_one({'id': member_id}, USER_PROJECTION)
-    if not member or (member.get('organization') or '').strip() != org['name']:
-        raise HTTPException(404, 'Member not found in this organization')
-    if member.get('role') == 'patient':
-        raise HTTPException(400, 'A patient account cannot administer an organization')
+    member = await _member_or_404(org, member_id)
+    if _account_closed(member):
+        raise HTTPException(400, 'This person no longer works in the organization')
     await db.users.update_one({'id': member_id}, {'$set': {'org_admin': True}})
     await write_audit(user, 'org.member_make_admin',
                       f"Granted org-admin to {member.get('email')} in {org['name']}",
@@ -242,15 +274,17 @@ async def org_make_admin(member_id: str, ctx=Depends(org_admin_ctx)):
 async def org_assign_site(member_id: str, body: AssignSiteIn, ctx=Depends(org_admin_ctx)):
     """Cross-site staff assignment (SMO hospital networks)."""
     org, user = ctx['org'], ctx['user']
-    member = await db.users.find_one({'id': member_id}, USER_PROJECTION)
-    if not member or (member.get('organization') or '').strip() != org['name']:
-        raise HTTPException(404, 'Member not found in this organization')
-    site_name = body.site.strip()
-    await db.users.update_one({'id': member_id}, {'$set': {'site': site_name}})
+    member = await _member_or_404(org, member_id)
+    workplace = await _workplace(org, body.sites, body.site)
+    site_name = workplace['site']
+    if not site_name:
+        raise HTTPException(400, 'Choose where this person works')
+    await db.users.update_one({'id': member_id}, {
+        '$set': workplace, **({} if 'sites' in workplace else {'$unset': {'sites': ''}})})
     await write_audit(user, 'org.member_assign_site',
                       f"Assigned {member.get('email')} to site \"{site_name}\"",
                       target_id=member_id, org_id=org['id'])
-    return {'ok': True, 'id': member_id, 'site': site_name}
+    return {'ok': True, 'id': member_id, 'sites': [], **workplace}
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -272,10 +306,12 @@ async def org_start_ownership_transfer(body: OwnershipTransferIn, ctx=Depends(or
     if body.successor_id == user['id']:
         raise HTTPException(400, 'You already administer this organization')
     successor = await db.users.find_one({'id': body.successor_id}, USER_PROJECTION)
-    if not successor or (successor.get('organization') or '').strip() != org['name']:
+    if not successor or not _same_org(successor, org):
         raise HTTPException(404, 'Successor not found in this organization')
     if successor.get('role') == 'patient':
         raise HTTPException(400, 'A patient account cannot receive ownership')
+    if _account_closed(successor):
+        raise HTTPException(400, 'This person no longer works in the organization')
     pending = await db.ownership_transfers.find_one(
         {'org_id': org['id'], 'status': 'pending'})
     if pending:
@@ -331,10 +367,8 @@ async def org_accept_ownership_transfer(transfer_id: str, ctx=Depends(org_member
         raise HTTPException(409, 'This transfer was already actioned')
     await db.users.update_one({'id': user['id']}, {'$set': {'org_admin': True}})
     handover = transfer.get('handover', 'deactivate')
-    old_updates = {'org_admin': False}
-    if handover == 'deactivate':
-        old_updates.update({'status': 'Deactivated', 'deactivated_at': n})
-    await db.users.update_one({'id': transfer['from_user']}, {'$set': old_updates})
+    # Both choices end the old administrator's access; "remove" also takes them off the organization's list.
+    await _close_membership(transfer['from_user'], user, 'Removed' if handover == 'remove' else 'Deactivated')
     await db.notifications.insert_one({
         'id': str(uuid.uuid4()), 'user_id': transfer['from_user'],
         'title': f"Ownership transfer accepted · {org['name']}",
@@ -452,7 +486,9 @@ async def org_remove_site(site_id: str, ctx=Depends(org_admin_ctx)):
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# TRIALS (access-keyed: full for created/granted, restricted = schedule-only;
+# TRIALS (access-keyed: full for created/granted; also open, view only and with
+# the organization's own patients only, where its people have patients; restricted
+# = schedule-only, for a sponsor/CRO account that cannot open such a trial;
 # subjects ALWAYS masked — org consoles never see patient PII)
 # ═════════════════════════════════════════════════════════════════════════════
 async def _org_trial_ids_with_grant(org_id: str) -> set:
@@ -467,34 +503,39 @@ async def org_trials(ctx=Depends(org_admin_ctx)):
     member_ids = set(await _org_member_ids(org))
     granted = await _org_trial_ids_with_grant(org['id'])
     member_rows = await db.users.find(
-        {'id': {'$in': list(member_ids)}}, {'_id': 0, 'id': 1, 'site': 1}
+        {'id': {'$in': list(member_ids)}}, {'_id': 0, 'id': 1, 'site': 1, 'sites': 1}
     ).to_list(5000)
-    member_site = {
-        row['id']: (row.get('site') or '').strip()
-        for row in member_rows if (row.get('site') or '').strip()
-    }
+    member_sites = {row['id']: set(_workplaces(row)) for row in member_rows}
+
+    def hospitals_of(patient: dict) -> set:
+        """Where a patient is seen: the hospital the PI and the coordinator share, else both people's hospitals."""
+        pi, crc = (member_sites.get(patient.get(key)) or set() for key in ('pi_id', 'crc_id'))
+        return pi & crc or pi | crc
 
     # candidate trials: owned by the org (sponsor_name / creator) or worked by
     # its staff (a patient at this org's site), or explicitly granted.
     owned = await db.trials.find(
-        {'$or': [{'sponsor_name': org['name']},
+        {'$or': [trial_access.sponsored_by(org['name']),
                  {'created_by': {'$in': list(member_ids)}}]}, {'_id': 0}).to_list(500)
     related_ids = set()
     async for p in db.patients.find(
-            {'$or': [{'pi_id': {'$in': list(member_ids)}},
-                     {'crc_id': {'$in': list(member_ids)}}]},
+            trial_access.patients_of(list(member_ids)),
             {'_id': 0, 'trial_id': 1}):
         if p.get('trial_id'):
             related_ids.add(p['trial_id'])
     extra_ids = (related_ids | granted) - {t['id'] for t in owned}
     extra = await db.trials.find({'id': {'$in': list(extra_ids)}}, {'_id': 0}).to_list(500)
 
+    opens_own = ctx['user'].get('role') not in ('sponsor', 'cro')
     out = []
     for t in owned + extra:
-        full = (t.get('sponsor_name') == org['name']
+        full = (trial_access.is_sponsor(org['name'], t)
                 or t.get('created_by') in member_ids
                 or t['id'] in granted)
-        owner = (t.get('sponsor_name') == org['name']
+        own_only = not full and opens_own      # listed only because the organization's people have patients in it
+        full = full or own_only
+        own = trial_access.patients_of(list(member_ids)) if own_only else {}
+        owner = (trial_access.is_sponsor(org['name'], t)
                  or t.get('owning_organization_id') == org['id']
                  or t.get('created_by') in member_ids)
         creator = await db.users.find_one(
@@ -512,8 +553,9 @@ async def org_trials(ctx=Depends(org_admin_ctx)):
             'recruitment_status': t.get('recruitment_status'),
             'accessLevel': 'full' if full else 'restricted',
             'accessStatus': 'full' if full else 'restricted',
+            'ownPatientsOnly': own_only,
             'createdBy': t.get('created_by'),
-            'enrolled': await db.patients.count_documents({'trial_id': t['id']}),
+            'enrolled': await db.patients.count_documents({'trial_id': t['id'], **own}),
             'target': t.get('target_enrollment'),
             'target_enrollment': t.get('target_enrollment'),
             'sponsor': (
@@ -566,12 +608,7 @@ async def org_trials(ctx=Depends(org_admin_ctx)):
             'name': clinical_map.get(staff_id, {}).get('full_name', ''),
             'organization': clinical_map.get(staff_id, {}).get('organization', ''),
         } for staff_id in crc_ids]
-        row['sites'] = sorted({
-            member_site[staff_id]
-            for patient in assigned_staff
-            for staff_id in (patient.get('pi_id'), patient.get('crc_id'))
-            if staff_id in member_site
-        })
+        row['sites'] = sorted({name for patient in assigned_staff for name in hospitals_of(patient)})
         visits = await db.visits.find({'trial_id': t['id']}, {'_id': 0}) \
             .sort('visit_number', 1).to_list(200)
         timing_fields = (
@@ -586,7 +623,7 @@ async def org_trials(ctx=Depends(org_admin_ctx)):
             for v in visits
         ]
         if full:
-            patients = await db.patients.find({'trial_id': t['id']}, {'_id': 0}).to_list(1000)
+            patients = await db.patients.find({'trial_id': t['id'], **own}, {'_id': 0}).to_list(1000)
             row['subjects'] = [_masked_subject(p) for p in patients]
         out.append(row)
     return out
@@ -615,10 +652,10 @@ async def _org_owned_full_trial(org: dict, trial_id: str) -> dict:
         raise HTTPException(404, 'Trial not found')
     member_ids = set(await _org_member_ids(org))
     granted = await _org_trial_ids_with_grant(org['id'])
-    full = (trial.get('sponsor_name') == org['name']
+    full = (trial_access.is_sponsor(org['name'], trial)
             or trial.get('created_by') in member_ids
             or trial['id'] in granted)
-    owner = (trial.get('sponsor_name') == org['name']
+    owner = (trial_access.is_sponsor(org['name'], trial)
              or trial.get('owning_organization_id') == org['id']
              or trial.get('created_by') in member_ids)
     if not (owner and full):
@@ -977,7 +1014,7 @@ async def _shareable_trials(user: dict, trial_id: Optional[str] = None) -> List[
         return []
     ties: List[dict] = [{'created_by': user['id']}]
     if user.get('org_admin'):
-        ties += [{'sponsor_name': org}, {'created_by': {'$in': await db.users.distinct('id', {'organization': org})}}]
+        ties += [trial_access.sponsored_by(org), {'created_by': {'$in': await db.users.distinct('id', {'organization': org})}}]
     return await db.trials.find({'$or': ties, 'archived': {'$ne': True}, **({'id': trial_id} if trial_id else {})},
                                 {'_id': 0}).sort('created_at', -1).to_list(1000)
 

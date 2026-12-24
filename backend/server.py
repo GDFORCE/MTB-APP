@@ -12,13 +12,14 @@ from fastapi.security import OAuth2PasswordBearer
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import Response
 from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo import ReturnDocument, UpdateOne
 from pymongo.errors import DuplicateKeyError
 import os, re, json, logging, uuid, asyncio, hashlib, secrets, time, unicodedata
 from pathlib import Path
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, validate_email
-from typing import Annotated, Any, List, Optional, Dict, Literal
+from typing import Annotated, Any, List, Optional, Dict, Literal, Tuple
 from datetime import datetime, date, timezone, timedelta
 from passlib.context import CryptContext
 import jwt
@@ -224,12 +225,25 @@ class RegisterIn(BaseModel):
     security_question: Optional[str] = None
     security_answer: Optional[str] = None
 
+# Longer ones make the password library fail; a new password is held to 72 bytes (`_require_strong_password`).
+PasswordText = Annotated[str, Field(max_length=1024)]
+
+
+def _text_fits(value, limit: int = 500) -> bool:
+    """No text in a sign-up form is longer than an address can be."""
+    if isinstance(value, dict):
+        return len(value) <= 60 and all(_text_fits(v, limit) for v in value.values())
+    if isinstance(value, list):
+        return len(value) <= 50 and all(_text_fits(v, limit) for v in value)
+    return not isinstance(value, str) or len(value) <= limit
+
+
 class RegisterStartIn(BaseModel):
     full_name: str
     role: Role
     # Password is optional: in the design flow, OTP is verified BEFORE the password
     # is set. When omitted here, the account is created later via /register/complete.
-    password: Optional[str] = None
+    password: Optional[PasswordText] = None
     email: Optional[PlainEmail] = None
     phone: Optional[str] = None
     organization: Optional[str] = None
@@ -254,11 +268,14 @@ class RegisterVerifyIn(BaseModel):
 
 class RegisterCompleteIn(BaseModel):
     registration_id: str
-    password: str
+    password: PasswordText
 
 class RegisterSecurityQuestionsIn(BaseModel):
     registration_id: str
     security_questions: List[Dict]
+
+class RegisterAskIn(BaseModel):
+    registration_id: str
 
 class RegisterResendIn(BaseModel):
     registration_id: str
@@ -268,7 +285,7 @@ class LoginIn(BaseModel):
     # Keep the historical field name for API compatibility, but accept either
     # a registered email address or a mobile number as the login identifier.
     email: str = Field(min_length=1, max_length=254)
-    password: str
+    password: PasswordText
 
 
 class RefreshIn(BaseModel):
@@ -304,11 +321,11 @@ class ResetIn(BaseModel):
     phone: Optional[str] = None
     recovery_id: Optional[str] = None
     otp: str
-    new_password: str
+    new_password: PasswordText
 
 class PasswordResetLinkIn(BaseModel):
     token: str = Field(min_length=20)
-    new_password: str = Field(min_length=8)
+    new_password: str = Field(min_length=8, max_length=1024)
 
 class ProfileUpdateIn(BaseModel):
     full_name: Optional[str] = None
@@ -320,14 +337,16 @@ class ProfileUpdateIn(BaseModel):
     avatar_file_id: Optional[str] = None   # uploaded avatar (file id from POST /api/files); '' clears it
 
 class ChangePasswordIn(BaseModel):
-    current_password: str
-    new_password: str
+    current_password: PasswordText
+    new_password: PasswordText
     sign_out_others: bool = False
     refresh_token: Optional[str] = None   # the caller's own session, which stays signed in
 
 class ChangeContactStartIn(BaseModel):
     field: Literal['email', 'phone']
     value: str
+    # Asked for a new email or phone; not to confirm the one the account already has.
+    current_password: Optional[PasswordText] = None
 
 class ChangeContactVerifyIn(BaseModel):
     code: str
@@ -671,6 +690,56 @@ USER_SECRETS = ('hashed_password', 'security_answer_hash', 'security_questions',
 PUBLIC_USER = {'_id': 0, **{key: 0 for key in USER_SECRETS}}
 
 
+# Tells the app that this 403 is about the whole account, so it signs the person out and says why.
+ACCOUNT_CLOSED = {'X-Account-Closed': '1'}
+# People who left or were stopped: they cannot sign in and are not offered as colleagues.
+NOT_WORKING = ['Suspended', 'Deactivated', 'Removed', 'Inactive', 'suspended', 'deactivated', 'removed', 'inactive']
+
+
+def _account_closed(user: Optional[dict]) -> bool:
+    """Stopped, removed, or working for an organization the platform admin suspended."""
+    return (user or {}).get('status') in NOT_WORKING or bool((user or {}).get('org_suspended'))
+
+
+def _closed_message(user: dict) -> str:
+    if user.get('org_suspended'):
+        return "Your organization's access is suspended. Contact support."
+    if _can_be_invited_back(user):
+        return 'You were removed from your organization. Ask its administrator to invite you again.'
+    return 'Your account has been suspended. Contact support.'
+
+
+def _can_be_invited_back(user: Optional[dict]) -> bool:
+    """Removed from their organization, not stopped by the platform admin."""
+    if (user or {}).get('status') not in NOT_WORKING or user.get('suspended_by_admin'):
+        return False
+    return user['status'].lower() != 'suspended' or bool(user.get('removed_from_team_at'))
+
+
+async def _end_sessions(user_id: str, reason: str) -> None:
+    """Sign the account out everywhere."""
+    at = now()
+    await db.users.update_one({'id': user_id}, {'$set': {'force_logout_at': at, 'is_online': False}})
+    await db.refresh_tokens.update_many(
+        {'user_id': user_id, 'status': 'active'},
+        {'$set': {'status': 'revoked', 'revoked_at': at, 'revoke_reason': reason}})
+    await db.push_tokens.delete_many({'user_id': user_id})
+
+
+async def _close_membership(user_id: str, actor: dict, status: str = 'Deactivated') -> None:
+    """End a person's access to their organization. The account and its history stay on record.
+
+    Staff invitations they sent are cancelled too; invitations to patients stay, they belong to the trial.
+    """
+    at = now()
+    await db.users.update_one({'id': user_id}, {'$set': {
+        'status': status, 'org_admin': False, 'deactivated_at': at, 'deactivated_by': actor['id']}})
+    await _end_sessions(user_id, 'removed from the organization')
+    await db.invitations.update_many(
+        {'invited_by': user_id, 'status': 'pending', 'role': {'$ne': 'patient'}},
+        {'$set': {'status': 'cancelled', 'cancelled_at': at}})
+
+
 async def current_user(token: Optional[str] = Depends(oauth2)):
     if not token:
         raise HTTPException(401, 'Not authenticated')
@@ -685,9 +754,9 @@ async def current_user(token: Optional[str] = Depends(oauth2)):
         raise HTTPException(401, 'User not found')
     if _demo_account_on_render(user):
         raise HTTPException(401, 'Session is no longer active')
-    # Admin-suspended accounts are dead sessions (Task 6.1).
-    if user.get('status') == 'Suspended':
-        raise HTTPException(403, 'Account suspended')
+    # Suspended or removed accounts are dead sessions (Task 6.1).
+    if _account_closed(user):
+        raise HTTPException(403, _closed_message(user), headers=ACCOUNT_CLOSED)
     # Admin force-logout: any token issued BEFORE force_logout_at is invalid.
     # Tokens without an iat claim (pre-6.1) are treated as old → fail-closed.
     flo = user.get('force_logout_at')
@@ -792,7 +861,9 @@ def org_type_for_role(role: str) -> str:
     return role if role in ORG_TYPES else 'site'
 
 def organization_name_key(name: Optional[str]) -> str:
-    return ' '.join((name or '').strip().split()).casefold()
+    """The same for one name typed two ways: spaces, capitals, hidden characters, a full stop at the end."""
+    shown = ''.join(ch for ch in unicodedata.normalize('NFKC', name or '') if unicodedata.category(ch) not in ('Cf', 'Cc') or ch.isspace())
+    return ' '.join(shown.split()).strip(' .,;:-_').casefold()
 
 
 async def find_organization_by_name(name: Optional[str]) -> Optional[dict]:
@@ -827,6 +898,36 @@ async def find_existing_organization(
         if organization:
             return organization
     return await find_organization_by_name(name)
+
+
+async def _follow_merge(organization: Optional[dict]) -> Optional[dict]:
+    """An organization merged into another one stands for that one."""
+    for _ in range(10):
+        if not organization or organization.get('status') != 'merged':
+            break
+        organization = await db.organizations.find_one({'id': organization.get('merged_into')}, {'_id': 0})
+    return organization
+
+
+async def _invitation_organization(invitation: dict) -> Optional[dict]:
+    """The organization an invitation is for, also after it was renamed or merged."""
+    found = await db.organizations.find_one({'id': invitation['org_id']}, {'_id': 0}) if invitation.get('org_id') else None
+    return await _follow_merge(found or await find_organization_by_name(invitation.get('org')))
+
+
+async def carry_organization_name(source: dict, new_name: str, target_id: Optional[str] = None) -> Tuple[int, int]:
+    """A renamed (or merged) organization keeps its people, trials, shares and open invitations, which carry its name.
+    Returns how many users and trials moved."""
+    old = source['name']
+    users = await db.users.update_many({'organization': old}, {'$set': {'organization': new_name}})
+    trials = await db.trials.update_many(trial_access.sponsored_by(old), {'$set': {'sponsor_name': new_name}})
+    await db.trial_shares.update_many({'organization': old}, {'$set': {'organization': new_name}})
+    await db.pending_registrations.update_many(
+        {'organization': old, 'creates_organization': {'$ne': True}}, {'$set': {'organization': new_name}})
+    await db.invitations.update_many({'inviter_organization': old}, {'$set': {'inviter_organization': new_name}})
+    await db.invitations.update_many({'$or': [{'org': old}, {'org_id': source['id']}]},
+                                     {'$set': {'org': new_name, 'org_id': target_id or source['id']}})
+    return users.modified_count, trials.modified_count
 
 
 async def ensure_organization(
@@ -873,10 +974,35 @@ async def ensure_organization(
                           target_id=organization['id'])
     return serialize({**organization}), created
 
+async def organization_for_admin(name: Optional[str], role: str, admin: dict) -> Tuple[Optional[dict], bool]:
+    """The organization the platform admin adds or invites a person to, made now when it is new, so nobody else can
+    sign up under its name. Also: whether that person becomes its administrator, because it has none yet."""
+    name = ' '.join((name or '').split())
+    if role in ('patient', 'admin') and not name:
+        return None, False
+    if not name:
+        raise HTTPException(400, 'Enter the organization this person belongs to')
+    organization = await _follow_merge(await find_organization_by_name(name))
+    if organization and organization.get('status') == 'suspended':
+        raise HTTPException(400, f'{organization["name"]} is suspended. Activate it first.')
+    if not organization:
+        if role in ('patient', 'admin'):
+            return None, False
+        organization, _ = await ensure_organization(name, org_type_for_role(role), actor=admin)
+    elif role not in ('patient', 'admin') and role != organization.get('type') and \
+            role not in ORG_TEAM_ROLES.get(organization.get('type') or '', set()):
+        raise HTTPException(400, f'{role} does not fit {organization["name"]}, which is registered as a '
+                                 f'{organization.get("type")} organization')
+    first = role not in ('patient', 'admin') and not await db.users.find_one(
+        {'organization': organization['name'], 'org_admin': True, 'status': {'$nin': NOT_WORKING}}, {'_id': 1})
+    return organization, first
+
+
 # ── Auth ─────────────────────────────────────────────────────────────────────
 @api.post('/auth/register')
 async def register(body: RegisterIn):
-    if ON_RENDER:
+    """An account with no code sent: only for the tests and the local demo scripts."""
+    if ON_RENDER or os.environ.get('LEGACY_REGISTER') != '1':
         raise HTTPException(404, 'Use verified registration to create an account')
     if body.role == 'admin':
         raise HTTPException(403, 'This role cannot self-register')
@@ -918,9 +1044,48 @@ async def register(body: RegisterIn):
     refresh, _ = await issue_refresh_token(uid, body.role)
     return {'access_token': access, 'refresh_token': refresh, 'user': serialize({**doc})}
 
+LOGIN_TRIES = 10             # wrong passwords from one place, then a wait
+LOGIN_TRIES_EVERYWHERE = 50  # ... and from everywhere together, so changing networks does not help
+LOGIN_WAIT_SEC = 15 * 60
+
+
+def _login_key(identifier: str) -> str:
+    """One count for one email or phone, however it was typed."""
+    if '@' not in identifier:
+        try:
+            identifier = normalize_phone(identifier) or identifier
+        except HTTPException:
+            pass
+    return 'login:' + hashlib.sha256(identifier.strip().lower().encode()).hexdigest()[:32]
+
+
+async def _take_login_try(identifier: str, request: Request) -> None:
+    """Count this try before the password is looked at. The answer is the same whether or not the account exists."""
+    key = _login_key(identifier)
+    for throttle_id, limit in ((f'{key}:{_client_key(request)}', LOGIN_TRIES), (key, LOGIN_TRIES_EVERYWHERE)):
+        n = now()
+        await db.otp_throttle.delete_one({'_id': throttle_id, 'expires_at': {'$lte': n}})
+        try:
+            await db.otp_throttle.update_one(
+                {'_id': throttle_id, 'count': {'$lt': limit}},
+                {'$inc': {'count': 1}, '$set': {'expires_at': n + timedelta(seconds=LOGIN_WAIT_SEC)}}, upsert=True)
+        except DuplicateKeyError:   # the row is there and full
+            row = await db.otp_throttle.find_one({'_id': throttle_id}) or {}
+            left = max(1, int((row.get('expires_at', n) - n).total_seconds()))
+            raise HTTPException(
+                429, f'Too many wrong passwords. Try again in {left // 60 + 1} minute(s), or tap Forgot password.',
+                headers={'Retry-After': str(left)})
+
+
+async def _clear_login_tries(*identifiers: Optional[str]) -> None:
+    for identifier in filter(None, identifiers):
+        await db.otp_throttle.delete_many({'_id': {'$regex': f'^{_login_key(identifier)}'}})
+
+
 @api.post('/auth/login')
-async def login(body: LoginIn):
+async def login(body: LoginIn, request: Request):
     identifier = body.email.strip()
+    await _take_login_try(identifier, request)
     if '@' in identifier:
         user = await db.users.find_one({'email': identifier.lower()})
     else:
@@ -932,8 +1097,11 @@ async def login(body: LoginIn):
     if not user or _demo_account_on_render(user) or not pwd_ctx.verify(body.password, user['hashed_password']):
         await _audit_failed_login(user, 'Wrong password')
         raise HTTPException(401, 'Invalid credentials')
-    if user.get('status') == 'Suspended':
-        raise HTTPException(403, 'Your account has been suspended. Contact support.')
+    if _account_closed(user):
+        raise HTTPException(403, _closed_message(user), headers=ACCOUNT_CLOSED)
+    if user.get('must_reset_password'):
+        raise HTTPException(403, 'Set a new password to sign in. Use the link we emailed you, or tap Forgot password.')
+    await _clear_login_tries(identifier)
     access = make_token(user['id'], user['role'], 'access')
     refresh, refresh_doc = await issue_refresh_token(user['id'], user['role'])
     await write_audit(
@@ -978,7 +1146,7 @@ async def refresh_token(body: RefreshIn):
         raise HTTPException(401, 'Refresh token is no longer valid')
 
     user = await db.users.find_one({'id': consumed['user_id']}, {'_id': 0})
-    if not user or _demo_account_on_render(user) or user.get('status') == 'Suspended':
+    if not user or _demo_account_on_render(user) or _account_closed(user):
         await revoke_refresh_family(consumed, 'user unavailable or suspended')
         raise HTTPException(401, 'Session is no longer active')
     force_logout_at = user.get('force_logout_at')
@@ -1094,6 +1262,14 @@ def _require_strong_password(password: str) -> None:
         raise HTTPException(
             400,
             'Password must be at least 8 characters and include uppercase, lowercase, number, and special character.')
+    if len(password.encode('utf-8')) > 72:
+        # Only the first 72 bytes are ever compared, so the rest would protect nothing.
+        raise HTTPException(400, 'Password is too long. Use up to 72 characters.')
+
+
+def _require_different_password(password: str, user: dict) -> None:
+    if user.get('hashed_password') and pwd_ctx.verify(password, user['hashed_password']):
+        raise HTTPException(400, 'Choose a password different from your current one.')
 
 
 async def _sign_out_other_sessions(user_id: str, refresh_token: Optional[str]) -> None:
@@ -1260,11 +1436,15 @@ async def start_login_support(
         'resend_cooldown': OTP_RESEND_COOLDOWN_SEC,
     }
     user = await db.users.find_one({'email': email})
+    n = now()
     if not user:
+        # Kept without a code, so a wrong code gets the same answers as for an account that exists.
+        await db.prelogin_support_requests.insert_one({
+            'id': request_id, 'user_id': None, 'otp_sent_at': n, 'otp_attempts': 0, 'status': 'pending',
+            'created_at': n, 'expires_at': n + timedelta(minutes=otp_service.OTP_TTL_MIN)})
         return response
 
     code = _new_otp('email', 'login_support')
-    n = now()
     await db.prelogin_support_requests.update_many(
         {'user_id': user['id'], 'status': 'pending'},
         {'$set': {'status': 'superseded', 'updated_at': n}},
@@ -1299,6 +1479,8 @@ async def verify_login_support(body: LoginSupportVerifyIn):
         if ticket:
             return {'ok': True, 'ticket_id': ticket['ticket_id']}
 
+    if pending and pending.get('status') == 'pending' and pending['expires_at'] < now():
+        raise HTTPException(400, 'Verification code expired. Request a new code.')
     sent_at = pending.get('otp_sent_at') if pending else None
     expired = not sent_at or (now() - sent_at).total_seconds() > otp_service.OTP_TTL_MIN * 60
     checkable = bool(pending) and pending.get('status') == 'pending' and not expired
@@ -1364,6 +1546,8 @@ async def forgot(body: ForgotIn):
     channel = 'email' if email else 'phone'
     target = email or phone
     user = await db.users.find_one({channel: target})
+    if user and channel == 'phone' and user.get('phone_verified') is False:
+        user = None   # typed in by someone else (an administrator): its holder has not proved it is theirs
     recovery_id = str(uuid.uuid4())
     response = {
         'ok': True,
@@ -1374,11 +1558,12 @@ async def forgot(body: ForgotIn):
         'resend_cooldown': OTP_RESEND_COOLDOWN_SEC,
         'resend_limit': OTP_MAX_RESENDS,
     }
-    if not user:
-        return {**response, 'resend_count': 0}
     await _enforce_rate_limit(f'forgot:{target}')
-    previous_at = user.get('reset_otp_at')
-    previous_count = int(user.get('reset_otp_send_count') or 0)
+    # An address without an account gets the same waits, counts and wrong-code answers as one with an account.
+    decoy_id = f'forgot-decoy:{channel}:{target}'
+    before = user or await db.otp_throttle.find_one({'_id': decoy_id}) or {}
+    previous_at = before.get('reset_otp_at')
+    previous_count = int(before.get('reset_otp_send_count') or 0)
     if previous_at:
         age = (now() - previous_at).total_seconds()
         if age < OTP_RESEND_COOLDOWN_SEC:
@@ -1387,6 +1572,12 @@ async def forgot(body: ForgotIn):
             previous_count = 0
     if previous_count >= OTP_MAX_RESENDS + 1:
         raise HTTPException(429, 'Maximum resend attempts reached. Please try again later.')
+    if not user:
+        await db.otp_throttle.replace_one({'_id': decoy_id}, {
+            '_id': decoy_id, 'id': decoy_id, 'reset_recovery_id': recovery_id, 'reset_otp_at': now(),
+            'reset_otp_attempts': 0, 'reset_otp_send_count': previous_count + 1,
+            'expires_at': now() + timedelta(minutes=30)}, upsert=True)
+        return {**response, 'resend_count': previous_count}
     code = _new_otp(channel, 'password_recovery')
     await _deliver_otp(
         channel,
@@ -1416,14 +1607,16 @@ async def _take_attempt(collection, doc_id: str, field: str) -> bool:
         {'id': doc_id, field: {'$not': {'$gte': OTP_MAX_VERIFY_ATTEMPTS}}}, {'$inc': {field: 1}}))
 
 
-async def _validate_password_recovery_otp(user: Optional[dict], supplied_otp: str) -> dict:
-    sent_at = user.get('reset_otp_at') if user else None
+async def _validate_password_recovery_otp(user: Optional[dict], supplied_otp: str,
+                                          recovery_id: Optional[str] = None) -> dict:
+    decoy = await db.otp_throttle.find_one({'reset_recovery_id': recovery_id}) if recovery_id and not user else None
+    sent_at = (user or decoy or {}).get('reset_otp_at')
     expired = not sent_at or (now() - sent_at).total_seconds() > otp_service.OTP_TTL_MIN * 60
     if expired:
         raise HTTPException(400, 'Verification code expired. Request a new code.')
-    if not await _take_attempt(db.users, user['id'], 'reset_otp_attempts'):
+    if not await _take_attempt(db.otp_throttle if decoy else db.users, (decoy or user)['id'], 'reset_otp_attempts'):
         raise HTTPException(429, 'Too many incorrect attempts. Request a new code.')
-    if _otp_matches(supplied_otp, user.get('reset_otp_hash')):
+    if user and _otp_matches(supplied_otp, user.get('reset_otp_hash')):
         # The same code is checked again when the new password is saved.
         await db.users.update_one({'id': user['id']}, {'$set': {'reset_otp_attempts': 0}})
         return user
@@ -1433,7 +1626,7 @@ async def _validate_password_recovery_otp(user: Optional[dict], supplied_otp: st
 @api.post('/auth/forgot/verify')
 async def verify_forgot_password_otp(body: ForgotVerifyIn):
     user = await db.users.find_one({'reset_recovery_id': body.recovery_id})
-    user = await _validate_password_recovery_otp(user, body.otp)
+    user = await _validate_password_recovery_otp(user, body.otp, body.recovery_id)
     await db.users.update_one(
         {'id': user['id']}, {'$set': {'reset_otp_verified_at': now()}})
     return {'verified': True}
@@ -1449,12 +1642,18 @@ async def reset(body: ResetIn):
         user = await db.users.find_one({'email' if email else 'phone': email or phone})
     else:
         raise HTTPException(400, 'Recovery session is required')
-    user = await _validate_password_recovery_otp(user, body.otp)
+    user = await _validate_password_recovery_otp(user, body.otp, body.recovery_id)
     _require_strong_password(body.new_password)
+    _require_different_password(body.new_password, user)
+    changed_at = now().replace(microsecond=0)   # a whole second, like a token's: see _sign_out_other_sessions
     await db.users.update_one(
         {'id': user['id']},
-        {'$set': {'hashed_password': pwd_ctx.hash(body.new_password)},
+        {'$set': {'hashed_password': pwd_ctx.hash(body.new_password),
+                  'force_logout_at': changed_at, 'password_changed_at': changed_at,
+                  # An account an administrator made is in use once its owner sets a password, by the link or by a code.
+                  **({'status': 'Active'} if user.get('status') == 'Pending Verification' else {})},
          '$unset': {
+             'must_reset_password': '',
              'reset_otp': '', 'reset_otp_hash': '', 'reset_otp_at': '',
               'reset_otp_attempts': '', 'reset_otp_send_count': '',
               'reset_recovery_id': '', 'reset_channel': '', 'reset_otp_verified_at': '',
@@ -1465,8 +1664,61 @@ async def reset(body: ResetIn):
         {'$set': {'status': 'revoked', 'revoked_at': now(),
                   'revoke_reason': 'password recovered'}},
     )
+    await db.push_tokens.delete_many({'user_id': user['id']})
+    await _clear_login_tries(user.get('email'), user.get('phone'))
     await write_audit(user, 'account.password_reset', 'Set a new password with a code', target_id=user['id'])
     return {'ok': True}
+
+
+# Mail apps open only web addresses, so the password email and invitation links point here and the button opens the app.
+# The token or code stays after "#": it is read by the page only and never reaches the server.
+OPEN_PAGE_HEAD = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>My Trial Board</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#F4F6F9;color:#0F1B2D;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+main{width:100%;max-width:400px;margin:20px;padding:28px 24px;box-sizing:border-box;background:#fff;border:1px solid #DDE3EA;border-radius:18px;text-align:center}
+b{color:#1B5FC1;font-size:13px;letter-spacing:1px}h1{margin:12px 0 8px;font-size:23px}p{margin:0 0 14px;color:#556275;font-size:15px;line-height:22px}
+a{display:block;margin:22px 0 18px;padding:15px;background:#1B5FC1;border-radius:12px;color:#fff;font-size:16px;font-weight:700;text-decoration:none}
+#code{margin:20px 0 0;padding:14px;background:#EAF1FB;border:1px dashed #1B5FC1;border-radius:12px;color:#1B5FC1;font-size:21px;font-weight:700;letter-spacing:2px}
+</style>
+</head>
+<body><main><b>MY TRIAL BOARD</b>
+"""
+OPEN_PASSWORD_PAGE = OPEN_PAGE_HEAD + """<div id="ok"><h1>Set your password</h1><p>Your password is set inside the app.</p><a id="go" href="#">Open the app</a>
+<p>Nothing happens? Install My Trial Board on this phone first, then tap the button again. On a computer, open the email on your phone.</p></div>
+<div id="bad" hidden><h1>This link is not complete</h1><p>Open the button in the newest email again, or open the app and tap Forgot password.</p></div>
+</main>
+<script>
+var m = /[#&]token=([A-Za-z0-9_-]{20,200})(?:&|$)/.exec(location.hash);
+if (m) { document.getElementById("go").href = "mytrialboard://reset-password?token=" + m[1]; }
+else { document.getElementById("ok").hidden = true; document.getElementById("bad").hidden = false; }
+</script></body></html>"""
+OPEN_INVITE_PAGE = OPEN_PAGE_HEAD + """<div id="ok"><h1>You are invited</h1><p>You join inside the app. Your invitation code:</p><div id="code"></div><a id="go" href="#">Open the app</a>
+<p>Nothing happens? Install My Trial Board on this phone, open it, tap Join with an invite and enter the code above.</p></div>
+<div id="bad" hidden><h1>This link is not complete</h1><p>Open the app, tap Join with an invite and enter the code you were sent. No code? Ask the person who invited you.</p></div>
+</main>
+<script>
+var m = /^#([A-Za-z0-9-]{6,40})$/.exec(location.hash);
+if (m) { document.getElementById("code").textContent = m[1]; document.getElementById("go").href = "mytrialboard://invite/" + m[1]; }
+else { document.getElementById("ok").hidden = true; document.getElementById("bad").hidden = false; }
+</script></body></html>"""
+
+
+def _open_page(html: str) -> Response:
+    return Response(html, media_type='text/html', headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})
+
+
+@api.get('/open/password', include_in_schema=False)
+async def open_password_page():
+    return _open_page(OPEN_PASSWORD_PAGE)
+
+
+@api.get('/open/invite', include_in_schema=False)
+async def open_invite_page():
+    return _open_page(OPEN_INVITE_PAGE)
 
 
 @api.post('/auth/password-reset-link')
@@ -1494,7 +1746,7 @@ async def complete_password_reset_link(body: PasswordResetLinkIn):
     if not token_doc:
         raise HTTPException(400, 'This password link is invalid, expired, or already used.')
     user = await db.users.find_one({'id': token_doc['user_id']})
-    if not user:
+    if not user or _account_closed(user):
         raise HTTPException(400, 'This password link is invalid, expired, or already used.')
     await db.users.update_one(
         {'id': user['id']},
@@ -1504,6 +1756,8 @@ async def complete_password_reset_link(body: PasswordResetLinkIn):
                 'force_logout_at': consumed_at,
                 'password_changed_at': consumed_at,
                 'status': 'Active',
+                # The link was read in this mailbox.
+                'email_verified': True,
             },
             '$unset': {'must_reset_password': ''},
         })
@@ -1519,6 +1773,7 @@ async def complete_password_reset_link(body: PasswordResetLinkIn):
         target_id=user['id'],
         reset_token_id=token_doc['id'],
     )
+    await _clear_login_tries(user.get('email'), user.get('phone'))
     return {'ok': True}
 
 # ── Registration with OTP verification ───────────────────────────────────────
@@ -1642,45 +1897,58 @@ async def _deliver_otp(
     except otp_service.OTPDeliveryError:
         raise HTTPException(502, f'We could not send the {channel} code. Please try again.')
 
-async def _finalize_registration(pending: dict) -> dict:
-    """Create the real user from a fully-verified pending registration + issue tokens."""
+ORGANIZATION_TAKEN = ('This organization was registered while you were signing up. '
+                      'Ask its administrator to invite you.')
+
+
+async def _finalize_registration(pending: dict, invitation: Optional[dict] = None,
+                                 previous: Optional[dict] = None) -> dict:
+    """Create the real user from a fully-verified pending registration + issue tokens.
+
+    ``previous`` is the closed account of a person who is invited back. In the same organization they get that account
+    again, with its history. In another one they get a new account, so nothing of the old organization opens; the old
+    account only gives up its email and phone.
+    """
     uid = str(uuid.uuid4())
     name = pending['full_name']
     organization = None
     organization_created = False
-    organization_name = pending.get('organization') or ''
-    if organization_name:
+    if pending.get('creates_organization') and pending['role'] != 'patient':
         organization, organization_created = await ensure_organization(
-            organization_name,
+            pending.get('organization') or '',
             pending.get('organization_type') or org_type_for_role(pending['role']),
             actor={'id': uid, 'full_name': name, 'role': pending['role']},
             details={
                 **(pending.get('profile') or {}),
+                **((invitation or {}).get('organization_details') or {}),
                 'email': pending.get('email') or '',
                 'phone': pending.get('phone') or '',
             },
         )
-    is_org_registration = bool(
-        pending.get('creates_organization') and pending['role'] != 'patient')
-    if is_org_registration and not organization_created:
-        raise HTTPException(
-            409,
-            'This organization was registered while you were signing up. '
-            'Ask its administrator to invite you.',
-        )
-    if pending.get('invitation_id') and (not organization or organization_created):
-        if organization_created and organization:
-            await db.organizations.delete_one({'id': organization['id']})
-        raise HTTPException(
-            409, 'The organization attached to this invitation is unavailable')
+        if not organization_created:
+            raise HTTPException(409, ORGANIZATION_TAKEN)
+        await trial_access.unconfirm_sponsor(db, organization, organization_name_key)
+    elif invitation:
+        organization = await _invitation_organization(invitation)
+        if not organization and pending['role'] != 'patient':
+            raise HTTPException(
+                409, 'The organization attached to this invitation is unavailable')
+    organization_name = (organization or {}).get('name') or ''
+    org_admin = organization_created
+    if invitation and invitation.get('grants_org_admin') and organization and pending['role'] != 'patient':
+        # The platform admin invited the first person of a new organization.
+        org_admin = not await db.users.find_one(
+            {'organization': organization_name, 'org_admin': True, 'status': {'$nin': NOT_WORKING}}, {'_id': 1})
 
+    comes_back = bool(previous) and \
+        organization_name_key(previous.get('organization')) == organization_name_key(organization_name)
     doc = {
         'id': uid,
         'email': (pending.get('email') or '').lower(),
         'full_name': name,
         'role': pending['role'],
         'phone': pending.get('phone') or '',
-        'organization': pending.get('organization') or '',
+        'organization': organization_name,
         'hashed_password': pending['hashed_password'],
         'security_question': pending.get('security_question') or '',
         'security_answer_hash': pending.get('security_answer_hash') or '',
@@ -1691,28 +1959,166 @@ async def _finalize_registration(pending: dict) -> dict:
         'phone_verified': bool(pending.get('phone_verified')),
         'created_at': now(),
         'is_online': False,
-        'org_admin': is_org_registration and organization_created,
+        'org_admin': org_admin,
     }
     if pending.get('terms_version'):
         doc['terms_version'] = pending['terms_version']
         doc['terms_accepted_at'] = pending['terms_accepted_at']
-    if pending.get('site'):
-        doc['site'] = pending['site']
+    for place in ('site', 'sites'):
+        if pending.get(place):
+            doc[place] = pending[place]
     if pending.get('supervising_pi_id'):
         doc['supervising_pi_id'] = pending['supervising_pi_id']
     try:
-        await db.users.insert_one(doc)
-    except Exception:
+        if comes_back:
+            uid = previous['id']
+            doc = {**{k: v for k, v in previous.items() if k not in (
+                '_id', 'deactivated_at', 'deactivated_by', 'removed_from_team_at', 'removed_from_team_by',
+                'must_reset_password')}, **doc, 'id': uid, 'created_at': previous.get('created_at') or now(),
+                'status': 'Active', 'rejoined_at': now()}
+            await db.users.replace_one({'id': uid}, doc)
+        else:
+            if previous:
+                await db.users.update_one({'id': previous['id']}, {'$set': {
+                    'email': '', 'phone': '', 'former_email': previous.get('email') or '',
+                    'former_phone': previous.get('phone') or ''}})
+            await db.users.insert_one(doc)
+    except Exception as exc:
         if organization_created and organization:
             await db.organizations.delete_one({'id': organization['id']})
+        if isinstance(exc, DuplicateKeyError):
+            raise HTTPException(409, 'This email was registered while you were signing up. Sign in instead.')
         raise
     access = make_token(uid, doc['role'], 'access')
     refresh, _ = await issue_refresh_token(uid, doc['role'])
     return {'access_token': access, 'refresh_token': refresh, 'user': serialize({**doc})}
 
 
+async def _open_registration(registration_id: str) -> dict:
+    """The unfinished sign-up, or the reason it cannot go on."""
+    pending = await db.pending_registrations.find_one({'id': registration_id})
+    if not pending or pending.get('completed_user_id'):
+        raise HTTPException(404, 'Registration not found or already completed')
+    if pending['expires_at'] < now():
+        await db.pending_registrations.delete_one({'id': pending['id']})
+        raise HTTPException(400, 'Your registration session expired. Please restart registration.')
+    return pending
+
+
+async def _still_possible(pending: dict) -> None:
+    """Say at the next step, not after the password, that this sign-up can no longer finish (409)."""
+    if pending.get('invitation_id'):
+        invitation = await db.invitations.find_one({'id': pending['invitation_id']}, {'_id': 0})
+        status = _invitation_status(invitation) if invitation else 'unavailable'
+        if status not in ('pending', 'accepting'):
+            raise HTTPException(409, f'This invitation is {status} and can no longer be used. '
+                                     'Ask the person who invited you for a new one.')
+    if pending.get('creates_organization') and await find_existing_organization(
+            pending.get('organization'), (pending.get('profile') or {}).get('googlePlaceId')):
+        raise HTTPException(409, ORGANIZATION_TAKEN)
+    for field, name in (('email', 'email'), ('phone', 'phone number')):
+        if pending.get(field) and await db.users.find_one(
+                {field: pending[field], 'id': {'$ne': pending.get('previous_user_id')}}, {'_id': 1}):
+            raise HTTPException(409, f'This {name} was registered while you were signing up. Sign in instead.')
+
+
+async def _enrol_invited_patient(invitation: dict, person: dict, session_user: dict) -> Optional[str]:
+    """Put the person on the trial they were invited to. ``person`` is what they told us (sign-up form or account).
+    Undoes itself when it fails; returns the new patient record's id."""
+    patient_data = invitation['patient_data']
+    subject_id = patient_data.get('subject_id')
+    if subject_id and await db.patients.find_one(
+            {'trial_id': invitation['trial_id'], 'subject_id': subject_id}, {'_id': 0, 'id': 1}):
+        raise HTTPException(409, f'Subject ID {subject_id} is already enrolled in this trial')
+    patient_id = str(uuid.uuid4())
+    patient_doc = {
+        **patient_data,
+        'id': patient_id,
+        'trial_id': invitation['trial_id'],
+        'user_id': session_user['id'],
+        'full_name': person.get('full_name') or invitation.get('full_name', ''),
+        'email': person.get('email') or invitation.get('email', ''),
+        'phone': person.get('phone') or invitation.get('phone', ''),
+        'created_by': invitation.get('invited_by'),
+        'created_at': now(),
+        'enrolled_date': now().date().isoformat(),
+        'completed_visit_ids': [],
+        'avatar_initials': patient_initials(
+            patient_data.get('avatar_initials'),
+            person.get('full_name') or invitation.get('full_name', ''),
+        ),
+    }
+    # Invitation values are prefills; the person's own answers win.
+    for profile_key in ('dob', 'gender', 'language', 'age'):
+        if (person.get('profile') or {}).get(profile_key) not in (None, ''):
+            patient_doc[profile_key] = person['profile'][profile_key]
+    await db.patients.insert_one(patient_doc)
+    try:
+        trial = await db.trials.find_one({'id': invitation['trial_id']}, {'_id': 0}) or {}
+        actor = await db.users.find_one({'id': invitation.get('invited_by')}, {'_id': 0}) or session_user
+        if patient_doc.get('brief'):
+            # Protocol-brief patients keep no visit rows: the trial's checked
+            # template works their dates out on every read (brief_routes.py).
+            created_visits, schedule_source = 0, "the protocol brief's schedule template"
+        else:
+            created_visits = await _project_operational_enrollment(patient_doc, trial, actor)
+            schedule_source = 'canonical UCTSM'
+        if created_visits < 0:
+            created_visits = await materialize_visit_instances(patient_doc)
+            schedule_source = 'legacy templates'
+        await db.invitations.update_one(
+            {'id': invitation['id'], 'status': 'accepted'}, {'$set': {'patient_id': patient_id}})
+        await write_audit(
+            session_user, 'patient.enroll',
+            f"Accepted invitation and enrolled in trial {invitation['trial_id']} "
+            f"({created_visits} visit instance(s) materialized from {schedule_source})",
+            target_id=patient_id, trial_id=invitation['trial_id'],
+        )
+    except Exception:
+        await db.patients.delete_one({'id': patient_id})
+        await db.visit_instances.delete_many({'patient_id': patient_id})
+        raise
+    _spawn(notify_enrolled(patient_doc, trial))   # P1 + S8
+    return patient_id
+
+
 async def _complete_registration(pending: dict) -> dict:
     """Create the account and consume its invitation as one lifecycle."""
+    # Two taps on Create Account make one account.
+    claimed = await db.pending_registrations.update_one(
+        {'id': pending['id'], 'finishing': {'$ne': True}}, {'$set': {'finishing': True}})
+    if not claimed.matched_count:
+        raise HTTPException(409, 'Your account is being created. Please wait a moment.')
+    try:
+        await _still_possible(pending)
+        session = await _create_account(pending)
+    except BaseException:
+        await db.pending_registrations.update_one({'id': pending['id']}, {'$unset': {'finishing': ''}})
+        raise
+    # Kept for a few minutes: if the answer never reached the phone, Create Account can be pressed again.
+    await db.pending_registrations.replace_one({'id': pending['id']}, {
+        'id': pending['id'], 'completed_user_id': session['user']['id'], 'expires_at': now() + timedelta(minutes=15)})
+    return session
+
+
+async def _add_signup_sites(organization: Optional[dict], user: dict) -> None:
+    """The hospitals entered when an SMO signed up are its sites. Done once: a site removed later stays removed."""
+    if not organization or organization.get('type') != 'smo' or organization.get('signup_sites_added'):
+        return
+    have = {organization_name_key(row.get('name')) for row in
+            await db.org_sites.find({'org_id': organization['id']}, {'_id': 0, 'name': 1}).to_list(2000)}
+    for hospital in (user.get('profile') or {}).get('hospitals') or []:
+        key = organization_name_key(hospital.get('name'))
+        if key and key not in have:
+            have.add(key)
+            await db.org_sites.insert_one({
+                'id': str(uuid.uuid4()), 'org_id': organization['id'], 'name': ' '.join(hospital['name'].split()),
+                'address': hospital.get('address') or '', 'hospital_type': hospital.get('type') or '',
+                'created_at': now(), 'created_by': user['id']})
+    await db.organizations.update_one({'id': organization['id']}, {'$set': {'signup_sites_added': True}})
+
+
+async def _create_account(pending: dict) -> dict:
     invitation = None
     invitation_id = pending.get('invitation_id')
     if invitation_id:
@@ -1721,6 +2127,7 @@ async def _complete_registration(pending: dict) -> dict:
                 'id': invitation_id,
                 'token': pending.get('invite_token'),
                 'status': 'pending',
+                'expires_at': {'$gt': now()},
             },
             {'$set': {
                 'status': 'accepting',
@@ -1731,16 +2138,17 @@ async def _complete_registration(pending: dict) -> dict:
         )
         if not invitation:
             current = await db.invitations.find_one(
-                {'id': invitation_id}, {'_id': 0, 'status': 1})
-            status = (current or {}).get('status', 'unavailable')
+                {'id': invitation_id}, {'_id': 0, 'status': 1, 'expires_at': 1})
+            status = _invitation_status(current) if current else 'unavailable'
             raise HTTPException(
                 409, f'This invitation is {status} and can no longer be used')
 
     created_user_id = None
-    created_patient_id = None
     created_master_submission_ids = []
+    previous = await db.users.find_one(
+        {'id': pending['previous_user_id']}) if pending.get('previous_user_id') else None
     try:
-        session = await _finalize_registration(pending)
+        session = await _finalize_registration(pending, invitation, previous)
         created_user_id = session['user']['id']
         profile = pending.get('profile') or {}
         typed_departments = {
@@ -1769,6 +2177,17 @@ async def _complete_registration(pending: dict) -> dict:
         if typed_departments:
             fresh = await db.users.find_one({'id': created_user_id}, {'_id': 0, 'profile': 1})
             session['user']['profile'] = fresh['profile']
+        if pending.get('creates_organization'):
+            await _add_signup_sites(await find_organization_by_name(session['user']['organization']), session['user'])
+        if pending.get('role') == 'pi' and pending.get('email'):
+            # Sponsors that added this PI's hospital to a trial see that the PI has joined.
+            await db.org_sites.update_many({'pi_email': pending['email'], 'status': 'invited'},
+                                           {'$set': {'status': 'active', 'user_id': created_user_id}})
+        if pending.get('email'):
+            # Another organization's invitation can no longer be used, so it stops saying "Invited" there.
+            await db.invitations.update_many(
+                {'email': pending['email'], 'status': 'pending', 'role': {'$ne': 'patient'}},
+                {'$set': {'status': 'cancelled', 'cancelled_at': now(), 'cancel_reason': 'joined another way'}})
         if invitation:
             accepted_details = {
                 'full_name': pending.get('full_name') or '',
@@ -1802,71 +2221,8 @@ async def _complete_registration(pending: dict) -> dict:
                     route='/(app)/clinical/my-trials'))
 
             if invitation.get('role') == 'patient' and invitation.get('trial_id'):
-                patient_data = invitation.get('patient_data')
-                if patient_data:
-                    subject_id = patient_data.get('subject_id')
-                    if subject_id:
-                        duplicate = await db.patients.find_one(
-                            {'trial_id': invitation['trial_id'], 'subject_id': subject_id},
-                            {'_id': 0, 'id': 1})
-                        if duplicate:
-                            raise HTTPException(
-                                409,
-                                f'Subject ID {subject_id} is already enrolled in this trial',
-                            )
-                    patient_id = str(uuid.uuid4())
-                    patient_doc = {
-                        **patient_data,
-                        'id': patient_id,
-                        'trial_id': invitation['trial_id'],
-                        'user_id': created_user_id,
-                        'full_name': pending.get('full_name') or invitation.get('full_name', ''),
-                        'email': pending.get('email') or invitation.get('email', ''),
-                        'phone': pending.get('phone') or invitation.get('phone', ''),
-                        'created_by': invitation.get('invited_by'),
-                        'created_at': now(),
-                        'enrolled_date': now().date().isoformat(),
-                        'completed_visit_ids': [],
-                        'avatar_initials': patient_initials(
-                            patient_data.get('avatar_initials'),
-                            pending.get('full_name') or invitation.get('full_name', ''),
-                        ),
-                    }
-                    # Invitation values are prefills; preserve any final
-                    # profile changes the patient makes while registering.
-                    registration_profile = pending.get('profile') or {}
-                    for profile_key in ('dob', 'gender', 'language', 'age'):
-                        if registration_profile.get(profile_key) not in (None, ''):
-                            patient_doc[profile_key] = registration_profile[profile_key]
-                    await db.patients.insert_one(patient_doc)
-                    created_patient_id = patient_id
-                    enrollment_trial = await db.trials.find_one(
-                        {'id': invitation['trial_id']}, {'_id': 0}) or {}
-                    enrollment_actor = await db.users.find_one(
-                        {'id': invitation.get('invited_by')}, {'_id': 0})
-                    enrollment_actor = enrollment_actor or session['user']
-                    if patient_doc.get('brief'):
-                        # Protocol-brief patients keep no visit rows: the trial's checked
-                        # template works their dates out on every read (brief_routes.py).
-                        created_visits, schedule_source = 0, "the protocol brief's schedule template"
-                    else:
-                        created_visits = await _project_operational_enrollment(
-                            patient_doc, enrollment_trial, enrollment_actor)
-                        schedule_source = 'canonical UCTSM'
-                    if created_visits < 0:
-                        created_visits = await materialize_visit_instances(patient_doc)
-                        schedule_source = 'legacy templates'
-                    await db.invitations.update_one(
-                        {'id': invitation['id'], 'status': 'accepted'},
-                        {'$set': {'patient_id': patient_id}},
-                    )
-                    await write_audit(
-                        session['user'], 'patient.enroll',
-                        f"Accepted invitation and enrolled in trial {invitation['trial_id']} "
-                        f"({created_visits} visit instance(s) materialized from {schedule_source})",
-                        target_id=patient_id, trial_id=invitation['trial_id'],
-                    )
-                    _spawn(notify_enrolled(patient_doc, enrollment_trial))   # P1 + S8
+                if invitation.get('patient_data'):
+                    await _enrol_invited_patient(invitation, pending, session['user'])
                 else:
                     # Legacy patient invitations link the account to a record that
                     # was created before the invitation was sent.
@@ -1897,17 +2253,18 @@ async def _complete_registration(pending: dict) -> dict:
                 session['user'], 'invitation.accept',
                 f"Invitation for {invitation.get('email') or invitation.get('phone')} accepted",
                 target_id=invitation['id'])
-        await db.pending_registrations.delete_one({'id': pending['id']})
         return session
     except Exception:
         if created_master_submission_ids:
             await db.master_data_submissions.delete_many(
                 {'id': {'$in': created_master_submission_ids}})
-        if created_patient_id:
-            await db.patients.delete_one({'id': created_patient_id})
         if created_user_id:
             await db.refresh_tokens.delete_many({'user_id': created_user_id})
             await db.users.delete_one({'id': created_user_id})
+            if pending.get('creates_organization'):
+                await db.organizations.delete_one({'name_key': organization_name_key(pending.get('organization'))})
+        if previous:
+            await db.users.replace_one({'id': previous['id']}, previous, upsert=True)
         if invitation:
             await db.invitations.update_one(
                 {
@@ -2020,6 +2377,10 @@ async def register_start(body: RegisterStartIn, request: Request):
     full_name = ' '.join(body.full_name.split())
     if not any(ch.isalpha() for ch in full_name) or len(full_name) > 120:
         raise HTTPException(400, 'Full name is required')
+    if len(body.organization or '') > 200:
+        raise HTTPException(400, 'The organization name is too long. Use up to 200 characters.')
+    if not _text_fits(body.profile):
+        raise HTTPException(400, 'One of the answers is too long. Use up to 500 characters.')
     if body.password:
         _require_strong_password(body.password)
     invitation = None
@@ -2061,13 +2422,19 @@ async def register_start(body: RegisterStartIn, request: Request):
     channels = ['phone'] if invitation else required_channels(effective_role)
     email = normalize_email(body.email)
     phone = normalize_phone(body.phone)
-    organization = (body.organization or '').strip() or None
+    organization = ' '.join((body.organization or '').split()) or None
+    if effective_role == 'patient':
+        organization = None   # only a study team's invitation puts a patient with a hospital
     if invitation:
         invited_email = (invitation.get('email') or '').lower().strip() or None
         if invited_email and email and invited_email != email:
             raise HTTPException(400, 'Email must match the invitation')
         email = invited_email or email
-        organization = (invitation.get('org') or '').strip()
+        invited_phone = invitation.get('phone')
+        if effective_role == 'patient' and invited_phone and not _same_phone(invited_phone, phone):
+            raise HTTPException(400, f'Use the phone number your study team has for you, ending {str(invited_phone)[-4:]}. '
+                                     'If it has changed, ask them to send a new invitation.')
+        organization = (invitation.get('org') or '').strip() or None
     elif email:
         email = _real_email(email)
 
@@ -2094,12 +2461,21 @@ async def register_start(body: RegisterStartIn, request: Request):
         raise HTTPException(400, 'Email is required for this role')
     if 'phone' in channels and not phone:
         raise HTTPException(400, 'Phone number is required')
-    if email and await db.users.find_one({'email': email}):
-        raise HTTPException(400, 'Email already registered')
-    if phone and await db.users.find_one({'phone': phone}):
-        raise HTTPException(400, 'Phone number already registered')
+    previous = None
+    for field, value, taken in (('email', email, 'Email already registered'),
+                                ('phone', phone, 'Phone number already registered')):
+        holder = await db.users.find_one({field: value}) if value else None
+        if not holder or (previous and holder['id'] == previous['id']):
+            continue
+        if invitation and _can_be_invited_back(holder) and not previous:
+            previous = holder   # removed from their organization earlier, and now invited again
+            continue
+        if invitation and effective_role == 'patient' and holder.get('role') == 'patient':
+            raise HTTPException(409, 'You already have an account. Sign in, and this invitation is on your home screen.')
+        raise HTTPException(400, taken)
 
-    creates_organization = not invitation and effective_role != 'patient'
+    creates_organization = effective_role != 'patient' and bool(
+        not invitation or invitation.get('creates_organization'))
     organization_record = None
     if creates_organization:
         if not organization:
@@ -2118,12 +2494,13 @@ async def register_start(body: RegisterStartIn, request: Request):
                 'Ask its administrator to invite you.',
             )
     elif invitation:
-        if not organization:
-            raise HTTPException(400, 'This invitation is not linked to an organization')
-        organization_record = await find_organization_by_name(organization)
-        if not organization_record:
-            raise HTTPException(
-                409, 'The organization attached to this invitation is unavailable')
+        organization_record = await _invitation_organization(invitation)
+        if (organization_record or {}).get('status') == 'suspended':
+            raise HTTPException(403, 'This organization is suspended, so nobody can join it now.')
+        if not organization_record and effective_role != 'patient':
+            raise HTTPException(*((409, 'The organization attached to this invitation is unavailable') if organization
+                                  else (400, 'This invitation is not linked to an organization')))
+        organization = (organization_record or {}).get('name')
 
     # Throttle per identifier before we generate or send anything.
     for target in filter(None, (phone, email)):
@@ -2173,7 +2550,9 @@ async def register_start(body: RegisterStartIn, request: Request):
         'security_questions_completed': bool(sec_qs),
         'profile': profile,
         'channels': channels,
-        'email_verified': bool(invitation and invitation.get('email')),
+        # The person who sent the invitation knows its code too, so using it proves nothing about the mailbox.
+        # The owner confirms the email from their profile.
+        'email_verified': False,
         'phone_verified': False,
         'send_count': len(channels),
         'resend_counts': resend_counts,
@@ -2186,16 +2565,17 @@ async def register_start(body: RegisterStartIn, request: Request):
         doc['terms_accepted_at'] = now()
     if creates_organization:
         doc['creates_organization'] = True
-        doc['organization_type'] = org_type_for_role(registration_entity_role)
+        doc['organization_type'] = (invitation or {}).get('organization_type') or org_type_for_role(registration_entity_role)
+    if previous:
+        doc['previous_user_id'] = previous['id']
     if invitation:
         doc['invitation_id'] = invitation['id']
         doc['invite_token'] = normalize_invite_code(invitation['token'])
         if invitation.get('supervising_pi_id'):
             doc['supervising_pi_id'] = invitation['supervising_pi_id']
-        doc['organization_type'] = (
-            organization_record.get('type') or org_type_for_role(effective_role))
-        if invitation.get('site'):
-            doc['site'] = invitation['site']
+        for place in ('site', 'sites'):
+            if invitation.get(place):
+                doc[place] = invitation[place]
 
     # Generate codes, store ONLY their hashes. The SMS goes first: if it cannot be sent nothing else
     # is sent and nothing is saved. An email that fails after it can be sent again from its own screen.
@@ -2227,12 +2607,7 @@ async def register_start(body: RegisterStartIn, request: Request):
 
 @api.post('/auth/register/verify')
 async def register_verify(body: RegisterVerifyIn):
-    pending = await db.pending_registrations.find_one({'id': body.registration_id})
-    if not pending:
-        raise HTTPException(404, 'Registration not found or already completed')
-    if pending['expires_at'] < now():
-        await db.pending_registrations.delete_one({'id': pending['id']})
-        raise HTTPException(400, 'Your registration session expired. Please restart registration.')
+    pending = await _open_registration(body.registration_id)
 
     if not body.email_otp and not body.phone_otp:
         raise HTTPException(400, 'A verification code is required')
@@ -2273,6 +2648,7 @@ async def register_verify(body: RegisterVerifyIn):
     # pending record and let /register/complete create the account. Legacy callers that
     # supplied a password at /start are finalized immediately here.
     if not pending.get('hashed_password'):
+        await _still_possible(pending)
         await db.pending_registrations.update_one(
             {'id': pending['id']},
             {'$set': {'fully_verified': True, 'expires_at': _registration_deadline()}},
@@ -2286,12 +2662,16 @@ async def register_verify(body: RegisterVerifyIn):
 async def register_complete(body: RegisterCompleteIn):
     """Final step of the design flow: set the password on an already-verified pending
     registration and create the account."""
-    pending = await db.pending_registrations.find_one({'id': body.registration_id})
-    if not pending:
-        raise HTTPException(404, 'Registration not found or already completed')
-    if pending['expires_at'] < now():
-        await db.pending_registrations.delete_one({'id': pending['id']})
-        raise HTTPException(400, 'Your password setup session expired. Please restart registration.')
+    done = await db.pending_registrations.find_one(
+        {'id': body.registration_id, 'completed_user_id': {'$exists': True}, 'expires_at': {'$gt': now()}})
+    if done:
+        # The account was made but the answer did not reach the phone: the same password opens it.
+        user = await db.users.find_one({'id': done['completed_user_id']})
+        if user and not _account_closed(user) and pwd_ctx.verify(body.password, user['hashed_password']):
+            refresh, _ = await issue_refresh_token(user['id'], user['role'])
+            return {'verified': True, 'access_token': make_token(user['id'], user['role'], 'access'),
+                    'refresh_token': refresh, 'user': serialize(user)}
+    pending = await _open_registration(body.registration_id)
     if not all(pending.get(f'{ch}_verified') for ch in pending['channels']):
         raise HTTPException(400, 'Please verify your contact details before setting a password.')
     if not pending.get('security_questions_completed'):
@@ -2306,14 +2686,10 @@ async def register_complete(body: RegisterCompleteIn):
 async def register_security_questions(body: RegisterSecurityQuestionsIn):
     """Save recovery questions after phone/email verification, for every
     registration path (invited or self-registered)."""
-    pending = await db.pending_registrations.find_one({'id': body.registration_id})
-    if not pending:
-        raise HTTPException(404, 'Registration not found or already completed')
-    if pending['expires_at'] < now():
-        await db.pending_registrations.delete_one({'id': pending['id']})
-        raise HTTPException(400, 'Your registration session expired. Please restart registration.')
+    pending = await _open_registration(body.registration_id)
     if not pending.get('fully_verified'):
         raise HTTPException(400, 'Please verify your phone number before setting security questions.')
+    await _still_possible(pending)
     if len(body.security_questions) != 3:
         raise HTTPException(400, 'Please answer all three security questions')
 
@@ -2345,14 +2721,45 @@ async def register_security_questions(body: RegisterSecurityQuestionsIn):
     )
     return {'ok': True}
 
+@api.post('/auth/register/ask-administrator')
+async def register_ask_administrator(body: RegisterAskIn, request: Request):
+    """A sign-up that cannot finish asks the people who can help: the administrators of the organization that is already
+    registered, or whoever sent the invitation that ended. Their addresses are not given out; they get a notice."""
+    await _enforce_client_rate(request, 'ask-administrator', 10, 'Too many requests. Please wait a minute.')
+    pending = await _open_registration(body.registration_id)
+    if not pending.get('fully_verified'):
+        raise HTTPException(400, 'Please verify your phone number or email first.')
+    invitation = await db.invitations.find_one({'id': pending['invitation_id']}, {'_id': 0}) \
+        if pending.get('invitation_id') else None
+    organization = await _invitation_organization(invitation) if invitation else await find_existing_organization(
+        pending.get('organization'), (pending.get('profile') or {}).get('googlePlaceId'))
+    if invitation and _invitation_status(invitation) == 'pending' or not (invitation or organization):
+        raise HTTPException(409, 'You can still finish signing up.')
+    people = []
+    if invitation:
+        sender = await db.users.find_one({'id': invitation.get('invited_by')}, PUBLIC_USER)
+        people = [sender['id']] if sender and not _account_closed(sender) else []
+    patient = pending.get('role') == 'patient'
+    if not people and organization and not patient:
+        people = [u['id'] for u in await db.users.find(
+            {'organization': organization['name'], 'org_admin': True}, PUBLIC_USER).to_list(20) if not _account_closed(u)]
+    if not people:
+        raise HTTPException(404, 'We could not reach an administrator. Please contact support.')
+    name = organization['name'] if organization else (invitation or {}).get('org') or 'your organization'
+    who = f"{pending.get('full_name')} ({pending.get('email') or pending.get('phone')})"
+    for person in people:
+        await notify_service.deliver(
+            db, person, code='S23', title='Asking for a new invitation' if invitation else 'Asking to join',
+            body=(f'{who} could not finish signing up because the invitation ended. Send a new invitation if they should join.'
+                  if invitation else f'{who} tried to register {name}. Invite them if they work with you.'),
+            push_body='Someone is asking for an invitation.', kind='join_request', key=f"ask:{pending['id']}",
+            route='/(app)/clinical/patients' if patient else '/(app)/clinical/team')
+    return {'ok': True, 'organization': name}
+
+
 @api.post('/auth/register/resend')
 async def register_resend(body: RegisterResendIn):
-    pending = await db.pending_registrations.find_one({'id': body.registration_id})
-    if not pending:
-        raise HTTPException(404, 'Registration not found or already completed')
-    if pending['expires_at'] < now():
-        await db.pending_registrations.delete_one({'id': pending['id']})
-        raise HTTPException(400, 'Your registration session expired. Please restart registration.')
+    pending = await _open_registration(body.registration_id)
     if body.channel not in pending['channels']:
         raise HTTPException(400, 'Channel not used for this registration')
     if pending.get(f'{body.channel}_verified'):
@@ -2403,13 +2810,22 @@ async def _contact_value_taken(field: str, value: str, user_id: str) -> bool:
     return bool(await db.users.find_one({field: value, 'id': {'$ne': user_id}}))
 
 @api.post('/auth/change-contact/start')
-async def change_contact_start(body: ChangeContactStartIn, user=Depends(current_user)):
+async def change_contact_start(body: ChangeContactStartIn, request: Request, user=Depends(current_user)):
     field = body.field
     value = (body.value or '').strip()
     if field == 'email':
         value = _real_email(value)
     elif not value:
         raise HTTPException(400, 'Please enter a valid phone number.')
+    unchanged = value == user.get('email') if field == 'email' else _same_phone(value, user.get('phone'))
+    if not unchanged:
+        # Someone holding an unlocked phone must not be able to take the account over.
+        await _take_login_try(f'contact-change:{user["id"]}@', request)
+        full = await db.users.find_one({'id': user['id']}, {'hashed_password': 1})
+        if not body.current_password or not pwd_ctx.verify(body.current_password, full['hashed_password']):
+            raise HTTPException(400, 'Your current password is incorrect.' if body.current_password
+                                else 'Enter your current password to change this.')
+        await _clear_login_tries(f'contact-change:{user["id"]}@')
     if await _contact_value_taken(field, value, user['id']):
         raise HTTPException(409, f'That {field} is already in use by another account.')
 
@@ -3357,6 +3773,7 @@ async def sponsor_dashboard(user=Depends(current_user)):
             'completed' if linked_statuses == {'completed'} else
             'terminated' if linked_statuses == {'terminated'} else
             stored_status if stored_status in {'active', 'completed', 'terminated'} else
+            'invited' if stored_status == 'invited' and not (group.get('pi') or {}).get('id') else
             'active'
         )
         enrolled = len(group['patient_ids'])
@@ -3529,8 +3946,11 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
     contact details, DOB and other direct patient identifiers are never added.
     """
     trial_id = trial['id']
+    works = await _can_work_on_trial(user, trial)
+    # An administrator who opens it only because their own people have patients there sees those patients, not other sites'.
+    own_only = not works and await trial_access.shared_by(db, user, trial_id) == ''
     patients = await db.patients.find(
-        {'trial_id': trial_id},
+        {'trial_id': trial_id, **(await trial_access.own_patients(db, user) if own_only else {})},
         {'_id': 0, 'id': 1, 'subject_id': 1, 'avatar_initials': 1,
          'pi_id': 1, 'crc_id': 1, 'created_by': 1, 'status': 1,
          'enrolled_date': 1, 'created_at': 1, 'uctsm_patient_id': 1,
@@ -3769,7 +4189,6 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
         'phone': user.get('phone') or '',
     }
     # The caller is on the team only when they work on the trial themselves.
-    works = await _can_work_on_trial(user, trial)
     on_team = works and user.get('role') not in ('smo', 'site')
     team = [*([sponsor_contact] if on_team else []), *team_by_id.values()]
     visits = await db.visits.find(
@@ -3994,7 +4413,7 @@ async def sponsor_share_site_directory(
         {
             'role': 'pi',
             'organization': {'$in': site_names},
-            'status': {'$nin': ['Inactive', 'inactive', 'Removed', 'Suspended', 'suspended']},
+            'status': {'$nin': NOT_WORKING},
         },
         {'_id': 0, 'id': 1, 'full_name': 1, 'email': 1, 'phone': 1,
          'organization': 1, 'org_admin': 1, 'created_at': 1,
@@ -4116,9 +4535,19 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
     pi_email = _real_email(body.pi_email)
     registered_pi = await db.users.find_one(
         {'email': pi_email, 'role': 'pi'},
-        {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'phone': 1,
+        {'_id': 0, 'id': 1, 'email': 1, 'full_name': 1, 'phone': 1, 'status': 1,
          'organization': 1, 'profile.department': 1},
     )
+    site_org = await _follow_merge(await find_organization_by_name(site_name))
+    if registered_pi and _account_closed(registered_pi):
+        raise HTTPException(409, "This person's account is closed. Choose another PI.")
+    if not registered_pi:
+        # The email must be free, and only a hospital itself lets people into its organization.
+        await _contact_can_be_invited(pi_email, None, None)
+        if site_org:
+            raise HTTPException(409, (
+                f'{site_org["name"]} already uses My Trial Board, so only its administrator can add people there. '
+                'Ask them to invite this PI, then add the site again once the PI has joined.'))
     existing = await db.org_sites.find_one(
         {'org_id': organization['id'], 'name': site_name}, {'_id': 0})
     fields = {
@@ -4132,7 +4561,7 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
         'pi_email': pi_email,
         'pi_phone': (registered_pi or {}).get('phone') or (body.pi_phone or '').strip(),
         'access_type': body.access_type,
-        'status': 'active',
+        'status': 'active' if registered_pi else 'invited',
         'updated_at': now(),
         'updated_by': user['id'],
     }
@@ -4165,7 +4594,7 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
     invitation = await db.invitations.find_one({
         'email': pi_email, 'trial_id': trial_id,
         'role': 'pi',
-        'status': {'$in': ['pending', 'accepted']} if registered_pi else 'pending',
+        **({'status': {'$in': ['pending', 'accepted']}} if registered_pi else _usable_invitation()),
     }, {'_id': 0})
     if registered_pi and invitation and invitation.get('status') != 'accepted':
         await db.invitations.update_one(
@@ -4179,15 +4608,19 @@ async def sponsor_add_trial_site(trial_id: str, body: SponsorTrialSiteIn,
         invitation = {**invitation, 'status': 'accepted',
                       'accepted_user_id': registered_pi['id']}
     if not invitation:
-        token = uuid.uuid4().hex
         invitation = {
-            'id': str(uuid.uuid4()), 'token': token,
+            'id': str(uuid.uuid4()), 'token': new_invite_code(),
             'email': pi_email, 'phone': body.pi_phone or '',
             'full_name': body.pi_name.strip(), 'role': 'pi',
             'trial_id': trial_id, 'invited_by': user['id'],
             'org': site_name, 'organization': site_name,
+            # A hospital that is not in the app yet: this PI registers it and becomes its administrator.
+            **({} if registered_pi else {
+                'creates_organization': True, 'organization_type': 'site',
+                'organization_details': {'address': ', '.join(filter(None, (
+                    fields['address'], fields['city'], fields['state']))), 'hospital_type': fields['hospital_type']}}),
             'inviter_name': user.get('full_name') or '',
-            'inviter_organization': site_name,
+            'inviter_organization': org_name,
             'status': 'accepted' if registered_pi else 'pending',
             'accepted_user_id': registered_pi.get('id') if registered_pi else None,
             'accepted_at': now() if registered_pi else None,
@@ -5362,7 +5795,7 @@ async def my_visits(user=Depends(current_user)):
     and the visit template's `checklist`."""
     if user['role'] != 'patient':
         return []
-    patient = await db.patients.find_one({'user_id': user['id']}, {'_id': 0})
+    patient = next(iter(await _own_patient_records(user)), None)
     if not patient: return []
     care = await _patient_care_context(patient)
     checklists = await _trial_checklist_map(patient['trial_id'])
@@ -5426,7 +5859,7 @@ async def my_visit_detail(visit_id: str, user=Depends(current_user)):
     """
     if user.get('role') != 'patient':
         raise HTTPException(403, 'Patient access required')
-    patient = await db.patients.find_one({'user_id': user['id']}, {'_id': 0})
+    patient = next(iter(await _own_patient_records(user)), None)
     if not patient:
         raise HTTPException(404, 'Patient record not found')
     visit = await db.visit_instances.find_one({'id': visit_id}, {'_id': 0})
@@ -6295,13 +6728,13 @@ async def _trial_in_caller_org(user: dict, trial_id: Optional[str]) -> bool:
     if not trial_id:
         return False
     trial = await db.trials.find_one(
-        {'id': trial_id}, {'_id': 0, 'sponsor_name': 1, 'created_by': 1})
+        {'id': trial_id}, {'_id': 0, 'sponsor_name': 1, 'sponsor_unconfirmed': 1, 'created_by': 1})
     if not trial:
         return False
     if trial.get('created_by') == user['id']:
         return True
     org = (user.get('organization') or '').strip()
-    return bool(org) and (trial.get('sponsor_name') or '').strip() == org
+    return trial_access.is_sponsor(org, trial)
 
 
 async def _can_access_trial(user: dict, trial: dict) -> bool:
@@ -6367,8 +6800,14 @@ async def _in_admins_org(user: dict, trial: dict) -> bool:
     org = (user.get('organization') or '').strip()
     if not org:
         return False
-    return (trial.get('sponsor_name') or '').strip() == org or await db.users.find_one(
+    return trial_access.is_sponsor(org, trial) or await db.users.find_one(
         {'id': trial.get('created_by'), 'organization': org}, {'_id': 0, 'id': 1}) is not None
+
+
+def _accepted_by(user: dict, contacts: List[dict]) -> dict:
+    """Invitations this account accepted; older ones carry no account and are matched by email or phone."""
+    return {'status': 'accepted', '$or': [
+        {'accepted_user_id': user['id']}, {'accepted_user_id': None, '$or': contacts}]}
 
 
 async def _has_accepted_trial_invitation(user: dict, trial_id: Optional[str]) -> bool:
@@ -6387,10 +6826,7 @@ async def _has_accepted_trial_invitation(user: dict, trial_id: Optional[str]) ->
     if not trial_id or not contacts:
         return False
     invitation = await db.invitations.find_one({
-        'trial_id': trial_id,
-        'status': 'accepted',
-        '$or': contacts,
-    }, {'_id': 0, 'id': 1})
+        'trial_id': trial_id, **_accepted_by(user, contacts)}, {'_id': 0, 'id': 1})
     return invitation is not None
 
 async def _can_access_patient(user: dict, patient: dict) -> bool:
@@ -6436,7 +6872,7 @@ async def _pi_owns_trial(user: dict, trial: dict) -> bool:
     if trial.get('created_by') == user['id']:
         return True
     org = (user.get('organization') or '').strip()
-    if user.get('org_admin') and org and (trial.get('sponsor_name') or '').strip() == org:
+    if user.get('org_admin') and trial_access.is_sponsor(org, trial):
         return True
     mine = await db.patients.find_one(
         {'trial_id': trial['id'], 'pi_id': user['id']}, {'_id': 0, 'id': 1})
@@ -6882,7 +7318,7 @@ async def notify_enrolled(patient_doc: dict, trial: dict) -> None:
     await notify_service.deliver(
         db, patient_doc.get('user_id'), code='P1', title='Welcome to the study',
         body="You're enrolled. Your visit schedule is in the app.", key=f"P1:{patient_doc['id']}",
-        route='/(app)/patient/my-visits', kind='reminder')
+        route='/(app)/patient/my-trial', kind='reminder')
     for uid in brief_notices.unique([patient_doc.get('pi_id'), patient_doc.get('crc_id')]):
         await notify_service.deliver(
             db, uid, code='S8', title='Patient enrolled', body=f"{who}{name} accepted and is enrolled in {protocol}.",
@@ -7403,6 +7839,17 @@ async def get_trial_uctsm_link(trial_id: str, user=Depends(current_user)):
     })
 
 
+# Who the patient is, and what the study team wrote about reaching them. A sponsor or CRO sees the subject only.
+PATIENT_IDENTITY = ('full_name', 'email', 'phone', 'dob', 'user_id', 'address', 'emergency_contact', 'notes',
+                    'avatar_file_id', 'medical_record_number', 'mrn')
+
+
+def _without_identity(patient: dict) -> dict:
+    subject = str(patient.get('subject_id') or '').strip() or f"SUBJ-{str(patient.get('id') or '')[-4:]}"
+    return {**{k: v for k, v in patient.items() if k not in PATIENT_IDENTITY},
+            'full_name': subject, 'email': '', 'phone': ''}
+
+
 @api.get('/patients')
 async def list_patients(user=Depends(require_roles('sponsor', 'cro', 'pi', 'crc'))):
     if user['role'] == 'pi':
@@ -7417,7 +7864,7 @@ async def list_patients(user=Depends(require_roles('sponsor', 'cro', 'pi', 'crc'
         org = (user.get('organization') or '').strip()
         trial_or = [{'created_by': user['id']}]
         if org:
-            trial_or.append({'sponsor_name': org})
+            trial_or.append(trial_access.sponsored_by(org))
         trials = await db.trials.find({'$or': trial_or}, {'_id': 0, 'id': 1}).to_list(2000)
         q = {'trial_id': {'$in': [t['id'] for t in trials]}}
     patients = await db.patients.find(q, {'_id': 0}).to_list(500)
@@ -7442,6 +7889,7 @@ async def list_patients(user=Depends(require_roles('sponsor', 'cro', 'pi', 'crc'
                 for field in tuple(p):
                     if field == 'brief' or (field.startswith('brief_') and field != 'brief_schedule'):
                         p.pop(field)
+            patients = [_without_identity(p) for p in patients]
     return patients
 
 
@@ -7460,7 +7908,7 @@ async def reminder_sync_status(user=Depends(require_roles('sponsor', 'cro', 'pi'
         org = (user.get('organization') or '').strip()
         trial_or = [{'created_by': user['id']}]
         if org:
-            trial_or.append({'sponsor_name': org})
+            trial_or.append(trial_access.sponsored_by(org))
         trials = await db.trials.find({'$or': trial_or}, {'_id': 0, 'id': 1}).to_list(2000)
         q = {'trial_id': {'$in': [t['id'] for t in trials]}}
     q['$or'] = [{'uctsm_reminder_sync.status': 'FAILED'},
@@ -7469,6 +7917,8 @@ async def reminder_sync_status(user=Depends(require_roles('sponsor', 'cro', 'pi'
         '_id': 0, 'id': 1, 'full_name': 1, 'trial_id': 1, 'uctsm_reminder_sync': 1,
         'brief_reminder_sync': 1,
     }).to_list(500)
+    if user['role'] in ('sponsor', 'cro'):
+        failed = [_without_identity(p) for p in failed]
     worker = await db.worker_status.find_one({'id': 'reminder_worker'}, {'_id': 0})
     return {
         'patients': failed,
@@ -7478,6 +7928,7 @@ async def reminder_sync_status(user=Depends(require_roles('sponsor', 'cro', 'pi'
 
 @api.post('/patients', dependencies=[Depends(require_roles('pi', 'crc', 'smo', 'site'))])
 async def add_patient(body: PatientIn, user=Depends(current_user)):
+    _check_patient_details(body)
     trial = await db.trials.find_one({'id': body.trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
@@ -7512,7 +7963,7 @@ async def add_patient(body: PatientIn, user=Depends(current_user)):
         if caller_org:
             colleague = await db.users.find_one(
                 {'role': role, 'organization': caller_org,
-                 'status': {'$nin': ['Inactive', 'Removed', 'Suspended']}},
+                 'status': {'$nin': NOT_WORKING}},
                 {'_id': 0, 'id': 1}, sort=[('created_at', 1)])
             if colleague:
                 return colleague['id']
@@ -7575,6 +8026,52 @@ async def add_patient(body: PatientIn, user=Depends(current_user)):
     return serialize(doc)
 
 
+def _usable_invitation() -> dict:
+    """Query: invitations that can still be used. An expired one no longer blocks a new one."""
+    return {'$or': [{'status': 'accepting'}, {'status': 'pending', 'expires_at': {'$gt': now()}}]}
+
+
+def _check_patient_details(body: 'PatientIn') -> None:
+    """Name, date of birth and phone are real before a patient is added or invited; the phone is stored as +<code>."""
+    body.full_name = ' '.join((body.full_name or '').split())
+    if not any(ch.isalpha() for ch in body.full_name) or len(body.full_name) > 120:
+        raise HTTPException(400, "Enter the patient's full name")
+    if body.dob:
+        body.dob = normalize_registration_profile('patient', {'dob': body.dob})['dob']
+    if (body.phone or '').strip():
+        body.phone = normalize_phone(body.phone)
+
+
+INVITE_SMS_PER_DAY = 3   # to one phone, whoever invites it
+
+
+def _invitation_sms_configured() -> bool:
+    return bool(os.environ.get('MSG91_AUTHKEY') and os.environ.get('MSG91_INVITE_TEMPLATE_ID'))
+
+
+async def _text_patient_invitation(invitation: dict) -> bool:
+    """Text a patient their invitation code. True only when the provider took it. It never stops the invitation: the
+    person who invites also has the code, and is told when no SMS went out. Staff always have an email, so they get it
+    there and never by SMS (owner, 2026-12-24)."""
+    phone = invitation.get('phone')
+    if invitation.get('role') != 'patient' or not phone or not _invitation_sms_configured():
+        return False
+    key, at = f'invite-sms:{phone}', now()
+    await db.otp_throttle.delete_one({'_id': key, 'expires_at': {'$lte': at}})
+    row = await db.otp_throttle.find_one_and_update(
+        {'_id': key}, {'$inc': {'count': 1}, '$setOnInsert': {'expires_at': at + timedelta(days=1)}},
+        upsert=True, return_document=ReturnDocument.AFTER)
+    if row['count'] > INVITE_SMS_PER_DAY:
+        logging.warning('No invitation SMS: this phone already got %s today', INVITE_SMS_PER_DAY)
+        return False
+    try:
+        await run_in_threadpool(otp_service.send_invitation_sms, phone, normalize_invite_code(invitation['token']),
+                                invitation.get('inviter_organization') or invitation.get('org') or '')
+    except (otp_service.OTPConfigError, otp_service.OTPDeliveryError):
+        return False
+    return True
+
+
 @api.get('/patients/invite/check-availability',
          dependencies=[Depends(require_roles('pi', 'crc', 'smo', 'site'))])
 async def check_patient_invitation_availability(
@@ -7590,13 +8087,13 @@ async def check_patient_invitation_availability(
     if not await _can_work_on_trial(user, trial):
         raise HTTPException(403, 'You do not have access to enroll patients in this trial')
 
-    result = {'subject_id': None, 'email': None}
+    result = {'subject_id': None, 'email': None, 'sms': _invitation_sms_configured()}
     if subject_id and subject_id.strip():
         normalized_subject = subject_id.strip()
         patient_exists = await db.patients.find_one(
             {'trial_id': trial_id, 'subject_id': normalized_subject}, {'_id': 0, 'id': 1})
         invite_exists = await db.invitations.find_one(
-            {'trial_id': trial_id, 'status': {'$in': ['pending', 'accepting']},
+            {'trial_id': trial_id, **_usable_invitation(),
              'patient_data.subject_id': normalized_subject},
             {'_id': 0, 'id': 1})
         result['subject_id'] = {
@@ -7608,10 +8105,11 @@ async def check_patient_invitation_availability(
         }
     if email and email.strip():
         normalized_email = email.strip().lower()
-        user_exists = await db.users.find_one({'email': normalized_email}, {'_id': 0, 'id': 1})
+        # Someone who already is a patient in the app can join another trial.
+        user_exists = await db.users.find_one(
+            {'email': normalized_email, 'role': {'$ne': 'patient'}}, {'_id': 0, 'id': 1})
         invite_exists = await db.invitations.find_one(
-            {'email': normalized_email, 'trial_id': trial_id,
-             'status': {'$in': ['pending', 'accepting']}},
+            {'email': normalized_email, 'trial_id': trial_id, **_usable_invitation()},
             {'_id': 0, 'id': 1})
         result['email'] = {
             'available': not bool(user_exists or invite_exists),
@@ -7626,8 +8124,9 @@ async def check_patient_invitation_availability(
 @api.post('/patients/invite', dependencies=[Depends(require_roles('pi', 'crc', 'smo', 'site'))])
 async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(current_user)):
     """Invite a patient to register, then enrol them only after acceptance."""
+    _check_patient_details(body)
     email = _real_email(body.email) if body.email else None
-    phone = normalize_phone(body.phone)
+    phone = body.phone
     if not phone:
         raise HTTPException(400, 'Phone number is required')
 
@@ -7665,7 +8164,7 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
         if caller_org:
             colleague = await db.users.find_one(
                 {'role': role, 'organization': caller_org,
-                 'status': {'$nin': ['Inactive', 'Removed', 'Suspended']}},
+                 'status': {'$nin': NOT_WORKING}},
                 {'_id': 0, 'id': 1}, sort=[('created_at', 1)])
             if colleague:
                 return colleague['id']
@@ -7701,7 +8200,7 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
             {'trial_id': body.trial_id, 'subject_id': body.subject_id},
             {'_id': 0, 'id': 1})
         duplicate_invite = await db.invitations.find_one(
-            {'trial_id': body.trial_id, 'status': 'pending',
+            {'trial_id': body.trial_id, **_usable_invitation(),
              'patient_data.subject_id': body.subject_id},
             {'_id': 0, 'id': 1})
         if duplicate_patient or duplicate_invite:
@@ -7709,9 +8208,16 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
     contact_matches = [{'phone': phone}]
     if email:
         contact_matches.append({'email': email})
+    for match in contact_matches:
+        holder = await db.users.find_one(match, {'_id': 0, 'id': 1, 'role': 1})
+        if holder and holder.get('role') != 'patient':
+            raise HTTPException(409, 'This phone number or email belongs to a staff account, so a patient cannot join with it')
+        enrolled = await db.patients.find_one({'trial_id': body.trial_id, '$or': [match] + (
+            [{'user_id': holder['id']}] if holder else [])}, {'_id': 0, 'id': 1})
+        if enrolled:
+            raise HTTPException(409, 'This person is already enrolled in this trial')
     existing_invite = await db.invitations.find_one(
-        {'$or': contact_matches, 'trial_id': body.trial_id, 'role': 'patient',
-         'status': {'$in': ['pending', 'accepting']}},
+        {'$and': [{'$or': contact_matches}, _usable_invitation()], 'trial_id': body.trial_id, 'role': 'patient'},
         {'_id': 0, 'id': 1})
     if existing_invite:
         raise HTTPException(
@@ -7756,14 +8262,24 @@ async def invite_patient_for_enrollment(body: PatientInvitationIn, user=Depends(
         except (otp_service.OTPConfigError, otp_service.OTPDeliveryError):
             await db.invitations.delete_one({'id': invitation['id']})
             raise HTTPException(502, 'The patient invitation email could not be delivered.')
+    sms_sent = await _text_patient_invitation(invitation)
+    account = await _patient_account_for(invitation)
+    if account:
+        await notify_service.deliver(
+            db, account['id'], code='S17', title='Invited to another study',
+            body=f"{invitation['inviter_name'] or 'Your study team'} invited you to another study. Open Home to read about it and join.",
+            push_body='You are invited to another study.', key=f"S17:{invitation['id']}", route='/(app)/patient/dashboard')
     await write_audit(user, 'patient.invite',
                       f"Invited a patient to register for trial {body.trial_id}",
                       target_id=invitation['id'], trial_id=body.trial_id)
     return {
         **serialize(invitation),
         'invite_link': _invite_link(token),
+        'sms_sent': sms_sent,
         'message': (
-            'Patient invitation sent by email.' if email
+            'Patient invitation sent by SMS and email.' if email and sms_sent
+            else 'Patient invitation sent by SMS.' if sms_sent
+            else 'Patient invitation sent by email.' if email
             else 'Patient invitation created. Share the invitation code with the patient.'
         ),
     }
@@ -7774,7 +8290,8 @@ async def get_patient(patient_id: str, user=Depends(require_roles('sponsor', 'cr
     """Patient detail: the patient record + its trial + its visit instances."""
     p = await _require_patient(user, patient_id)
     if user['role'] in ('sponsor', 'cro'):
-        p = {key: value for key, value in p.items() if key != 'brief' and not key.startswith('brief_')}
+        p = _without_identity(
+            {key: value for key, value in p.items() if key != 'brief' and not key.startswith('brief_')})
     trial = await db.trials.find_one({'id': p.get('trial_id')}, {'_id': 0})
     raw_instances = _order_visit_instances(
         await db.visit_instances.find({'patient_id': patient_id}, {'_id': 0}).to_list(500))
@@ -8075,15 +8592,21 @@ async def list_organizations(type: Optional[str] = None, search: Optional[str] =
     if not user:
         return await db.organizations.find(
             q, {'_id': 0, 'id': 1, 'name': 1, 'type': 1}).sort('name', 1).to_list(20)
-    return await db.organizations.find(q, {'_id': 0}).sort('name', 1).to_list(200)
+    # Contact details are given one organization at a time (/organizations/{id}/contact), to those who may have them.
+    return await db.organizations.find(q, {'_id': 0, **{key: 1 for key in (
+        'id', 'name', 'type', 'status', 'address', 'city', 'state', 'hospital_type')}}).sort('name', 1).to_list(200)
+
+
+def _client_key(request: Request) -> str:
+    """The caller's address, kept only as a hash."""
+    peer = request.client.host if request.client else ''
+    raw_client = audit_trail._ip(dict(request.headers), peer) or peer or 'unknown'
+    return hashlib.sha256(raw_client.encode("utf-8")).hexdigest()[:24]
 
 
 async def _enforce_client_rate(request: Request, kind: str, limit: int, detail: str):
     """Limit public lookups per caller and minute without keeping raw IPs."""
-    peer = request.client.host if request.client else ''
-    raw_client = audit_trail._ip(dict(request.headers), peer) or peer or 'unknown'
-    client_key = hashlib.sha256(raw_client.encode("utf-8")).hexdigest()[:24]
-    key = f"{kind}:{client_key}"
+    key = f"{kind}:{_client_key(request)}"
     n = now()
     window_seconds = 60
     try:
@@ -8336,7 +8859,7 @@ async def _chat_trial_ids(user: dict) -> set:
     ids.update(await db.trials.distinct('id', {'created_by': uid}))
 
     if role in ('sponsor', 'cro') and org:
-        ids.update(await db.trials.distinct('id', {'sponsor_name': org}))
+        ids.update(await db.trials.distinct('id', trial_access.sponsored_by(org)))
 
     if role in ('smo', 'site') and org:
         member_ids = await db.users.distinct('id', {'organization': org})
@@ -8355,9 +8878,7 @@ async def _chat_trial_ids(user: dict) -> set:
     if (user.get('phone') or '').strip():
         invitation_contacts.append({'phone': user['phone'].strip()})
     if invitation_contacts:
-        invitation_ids = await db.invitations.distinct('trial_id', {
-            'status': 'accepted', '$or': invitation_contacts,
-        })
+        invitation_ids = await db.invitations.distinct('trial_id', _accepted_by(user, invitation_contacts))
         ids.update(tid for tid in invitation_ids if tid)
 
     if org:
@@ -8373,18 +8894,18 @@ async def _chat_trial_ids(user: dict) -> set:
 
 async def _can_chat_with(user: dict, other: dict) -> bool:
     """Allow chat only inside an organization or an assigned trial relationship."""
-    if user['id'] == other['id'] or other.get('status') == 'Suspended':
+    if user['id'] == other['id'] or _account_closed(other):
         return False
 
     user_org = (user.get('organization') or '').strip().casefold()
     other_org = (other.get('organization') or '').strip().casefold()
-    if user_org and user_org == other_org:
-        return True
-
+    # A patient carries the hospital's name too, but talks only to their own study team, never to other patients.
     if user.get('role') == 'patient':
         return await _patient_chat_assignment(user['id'], other['id'])
     if other.get('role') == 'patient':
         return await _patient_chat_assignment(other['id'], user['id'])
+    if user_org and user_org == other_org:
+        return True
 
     return bool(await _chat_trial_ids(user) & await _chat_trial_ids(other))
 
@@ -8607,7 +9128,7 @@ async def create_conversation(body: ConversationIn, user=Depends(current_user)):
 async def list_messaging_recipients(user=Depends(current_user)):
     """Only return people the caller may legally start a conversation with."""
     candidates = await db.users.find(
-        {'id': {'$ne': user['id']}, 'status': {'$ne': 'Suspended'}},
+        {'id': {'$ne': user['id']}, 'status': {'$nin': NOT_WORKING}},
         {**CHAT_PARTICIPANT_FIELDS, 'email': 1, 'phone': 1},
     ).to_list(500)
     return [
@@ -8680,8 +9201,11 @@ async def add_conversation_members(cid: str, body: ConversationMembersIn,
     for candidate in candidates:
         if not await _can_chat_with(user, candidate):
             raise HTTPException(403, f"You can't add {candidate.get('full_name', 'this user')} to this channel")
+        if candidate['id'] in (conv.get('removed_ids') or []) and conv.get('created_by') != user['id']:
+            raise HTTPException(403, f"Only the channel admin can add {candidate.get('full_name', 'this user')} again")
     await db.conversations.update_one(
-        {'id': cid}, {'$addToSet': {'participant_ids': {'$each': new_ids}}, '$set': {'updated_at': now()}})
+        {'id': cid}, {'$addToSet': {'participant_ids': {'$each': new_ids}}, '$set': {'updated_at': now()},
+                      '$pull': {'removed_ids': {'$in': new_ids}}})
     fresh = await db.conversations.find_one({'id': cid}, {'_id': 0})
     await manager.broadcast(fresh['participant_ids'], {'type': 'conversations:changed', 'conversation_id': cid})
     await write_audit(user, 'conversation.add_members', f"Added {len(new_ids)} member(s) to {fresh.get('title') or cid}", target_id=cid)
@@ -8699,7 +9223,10 @@ async def remove_conversation_member(cid: str, uid: str, user=Depends(current_us
         raise HTTPException(403, 'Only the channel admin can remove other members')
     if uid not in conv.get('participant_ids', []):
         raise HTTPException(404, 'That person is not in this channel')
-    await db.conversations.update_one({'id': cid}, {'$pull': {'participant_ids': uid}, '$set': {'updated_at': now()}})
+    change: dict = {'$pull': {'participant_ids': uid}, '$set': {'updated_at': now()}}
+    if uid != user['id']:   # the old link stops working and a new one does not let this person back in
+        change.update({'$addToSet': {'removed_ids': uid}, '$unset': {'invite_token': ''}})
+    await db.conversations.update_one({'id': cid}, change)
     fresh = await db.conversations.find_one({'id': cid}, {'_id': 0})
     await manager.broadcast([*fresh.get('participant_ids', []), uid],
                             {'type': 'conversations:changed', 'conversation_id': cid})
@@ -8727,6 +9254,11 @@ async def join_conversation_by_invite(token: str, user=Depends(current_user)):
     if not conv:
         raise HTTPException(404, 'This invite link is invalid or has expired')
     if user['id'] not in conv.get('participant_ids', []):
+        # The link can be passed on, so it opens only for people who may talk to someone in the group anyway.
+        members = await db.users.find({'id': {'$in': conv.get('participant_ids', [])}}, PUBLIC_USER).to_list(500)
+        if user['id'] in (conv.get('removed_ids') or []) or not any(
+                [await _can_chat_with(user, member) for member in members]):
+            raise HTTPException(403, 'You cannot join this group with a link. Ask its admin to add you.')
         await db.conversations.update_one(
             {'id': conv['id']}, {'$addToSet': {'participant_ids': user['id']}, '$set': {'updated_at': now()}})
         fresh = await db.conversations.find_one({'id': conv['id']}, {'_id': 0})
@@ -8912,7 +9444,7 @@ async def list_team(user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro', 's
     # Trials the caller is connected to: ones they created / sponsor, plus ones
     # they staff as PI/CRC on a patient record.
     trial_ids: set = set()
-    trial_or = [{'created_by': user['id']}] + ([{'sponsor_name': org}] if org else [])
+    trial_or = [{'created_by': user['id']}] + ([trial_access.sponsored_by(org)] if org else [])
     async for t in db.trials.find({'$or': trial_or}, {'_id': 0, 'id': 1}):
         trial_ids.add(t['id'])
     async for p in db.patients.find(
@@ -8952,7 +9484,7 @@ async def list_team(user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro', 's
     members = await db.users.find(
         {
             'role': {'$in': TEAM_ROLES},
-            'status': {'$nin': ['Inactive', 'Removed', 'Suspended']},
+            'status': {'$nin': NOT_WORKING},
             '$or': ors,
         },
         PUBLIC_USER
@@ -8963,7 +9495,7 @@ async def list_team(user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro', 's
     member_trials: Dict[str, set] = {member_id: set() for member_id in member_ids}
     if member_ids:
         async for trial in db.trials.find(
-            {}, {'_id': 0, 'id': 1, 'protocol_id': 1, 'title': 1, 'created_by': 1, 'sponsor_name': 1}
+            {}, {'_id': 0, 'id': 1, 'protocol_id': 1, 'title': 1, 'created_by': 1, 'sponsor_name': 1, 'sponsor_unconfirmed': 1}
         ):
             trial_id = trial.get('id')
             if not trial_id:
@@ -8971,7 +9503,7 @@ async def list_team(user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro', 's
             creator_id = trial.get('created_by')
             if creator_id in member_trials:
                 member_trials[creator_id].add(trial_id)
-            sponsor_name = (trial.get('sponsor_name') or '').strip()
+            sponsor_name = trial_access.sponsor_of(trial)
             if sponsor_name:
                 for member in members:
                     if (member.get('organization') or '').strip() == sponsor_name:
@@ -9030,7 +9562,7 @@ async def _ensure_pi_remains(member: dict, next_role: Optional[str] = None):
         'organization': member.get('organization'),
         'role': 'pi',
         'id': {'$ne': member['id']},
-        'status': {'$nin': ['Inactive', 'Removed', 'Suspended']},
+        'status': {'$nin': NOT_WORKING},
     })
     if remaining < 1:
         raise HTTPException(409, 'At least one active PI must remain in the organization')
@@ -9058,6 +9590,10 @@ async def patch_team_member(
         values['role'] = values['role'].strip().lower()
         if values['role'] not in TEAM_ROLES:
             raise HTTPException(400, 'Unsupported team role')
+        organization = await find_organization_by_name(member.get('organization'))
+        kind = (organization or {}).get('type')
+        if kind and values['role'] not in (ORG_TEAM_ROLES.get(kind, set()) | {kind, member.get('role')}):
+            raise HTTPException(400, f'{values["role"].upper()} is not a role in this kind of organization')
         await _ensure_pi_remains(member, values['role'])
     updates = {}
     for field in ('full_name', 'phone', 'role'):
@@ -9131,15 +9667,9 @@ async def remove_team_member(
         'read': False,
         'created_at': removed_at,
     })
-    await db.users.update_one(
-        {'id': member_id},
-        {'$set': {
-            'status': 'Suspended',
-            'removed_from_team_at': removed_at,
-            'removed_from_team_by': user['id'],
-            'force_logout_at': removed_at,
-        }},
-    )
+    await db.users.update_one({'id': member_id}, {'$set': {
+        'removed_from_team_at': removed_at, 'removed_from_team_by': user['id']}})
+    await _close_membership(member_id, user)
     await write_audit(
         user,
         'team.member_remove',
@@ -9818,7 +10348,7 @@ async def _notify_trial_sponsors(trial, title, body_text):
     creator = await db.users.find_one({'id': trial.get('created_by')}, {'_id': 0, 'id': 1, 'role': 1})
     if creator and creator.get('role') in ('sponsor', 'cro'):
         ids.add(creator['id'])
-    sponsor_name = (trial.get('sponsor_name') or '').strip()
+    sponsor_name = trial_access.sponsor_of(trial)
     if sponsor_name:
         others = await db.users.find({'role': 'sponsor', 'organization': sponsor_name},
                                      {'_id': 0, 'id': 1}).to_list(200)
@@ -10425,12 +10955,79 @@ def _parse_ymd(value: Optional[str], field: str) -> Optional[date]:
     except ValueError:
         raise HTTPException(400, f'{field} is not a valid calendar date')
 
+async def _own_patient_records(user) -> List[dict]:
+    """The person's trials, the one they are looking at first: the one they picked, else the latest."""
+    rows = await db.patients.find({'user_id': user['id']}, {'_id': 0}).sort('created_at', -1).to_list(50)
+    return sorted(rows, key=lambda row: row['id'] != user.get('active_patient_id'))
+
+
 async def _own_patient_record(user) -> dict:
     """The `patients` row linked to the signed-in patient user."""
-    p = await db.patients.find_one({'user_id': user['id']}, {'_id': 0})
-    if not p:
+    rows = await _own_patient_records(user)
+    if not rows:
         raise HTTPException(404, 'No patient record linked to this account')
-    return p
+    return rows[0]
+
+
+@api.get('/me/trials')
+async def my_trials(user=Depends(require_roles('patient'))):
+    """The trials this patient takes part in, and the invitations waiting for them.
+
+    Someone who already has an account is invited to another trial by phone or email; they join it here, signed in,
+    instead of signing up again.
+    """
+    rows = await _own_patient_records(user)
+    contacts = [{field: user[field]} for field in ('email', 'phone') if (user.get(field) or '').strip()]
+    waiting = await db.invitations.find(
+        {'role': 'patient', 'status': 'pending', 'expires_at': {'$gt': now()}, 'patient_data': {'$ne': None},
+         'trial_id': {'$nin': [None, *[row['trial_id'] for row in rows]]}, '$or': contacts},
+        {'_id': 0}).sort('created_at', -1).to_list(20) if contacts else []
+    trials = {t['id']: t for t in await db.trials.find(
+        {'id': {'$in': [row['trial_id'] for row in (*rows, *waiting)]}},
+        {'_id': 0, 'id': 1, 'title': 1, 'protocol_id': 1}).to_list(100)}
+
+    def view(trial_id: str) -> dict:
+        trial = trials.get(trial_id) or {}
+        return {'trial_id': trial_id, 'title': trial.get('title') or '', 'protocol_id': trial.get('protocol_id') or ''}
+    return {
+        'trials': [{**view(row['trial_id']), 'patient_id': row['id'], 'active': index == 0}
+                   for index, row in enumerate(rows)],
+        'invitations': [{**view(inv['trial_id']), 'id': inv['id'], 'hospital': inv.get('org') or '',
+                         'invited_by': inv.get('inviter_name') or '', 'expires_at': iso(inv['expires_at'])}
+                        for inv in waiting],
+    }
+
+
+@api.put('/me/trials/{patient_id}/active')
+async def pick_my_trial(patient_id: str, user=Depends(require_roles('patient'))):
+    if not await db.patients.find_one({'id': patient_id, 'user_id': user['id']}, {'_id': 1}):
+        raise HTTPException(404, 'You do not take part in this trial')
+    await db.users.update_one({'id': user['id']}, {'$set': {'active_patient_id': patient_id}})
+    return {'ok': True}
+
+
+@api.post('/me/trials/invitations/{invitation_id}/accept')
+async def join_another_trial(invitation_id: str, user=Depends(require_roles('patient'))):
+    contacts = [{field: user[field]} for field in ('email', 'phone') if (user.get(field) or '').strip()]
+    invitation = await db.invitations.find_one_and_update(
+        {'id': invitation_id, 'role': 'patient', 'status': 'pending', 'expires_at': {'$gt': now()},
+         'patient_data': {'$ne': None}, '$or': contacts},
+        {'$set': {'status': 'accepted', 'accepted_at': now(), 'accepted_user_id': user['id']}},
+        projection={'_id': 0}, return_document=ReturnDocument.AFTER) if contacts else None
+    if not invitation:
+        raise HTTPException(409, 'This invitation can no longer be used. Ask your study team for a new one.')
+    try:
+        if await db.patients.find_one({'user_id': user['id'], 'trial_id': invitation['trial_id']}, {'_id': 1}):
+            raise HTTPException(409, 'You already take part in this trial')
+        patient_id = await _enrol_invited_patient(invitation, user, user)
+    except Exception:
+        await db.invitations.update_one({'id': invitation_id}, {
+            '$set': {'status': 'pending'}, '$unset': {'accepted_at': '', 'accepted_user_id': ''}})
+        raise
+    await db.users.update_one({'id': user['id']}, {'$set': {'active_patient_id': patient_id}})
+    await write_audit(user, 'invitation.accept', 'Joined another trial from the app', target_id=invitation_id,
+                      trial_id=invitation['trial_id'], patient_id=patient_id)
+    return {'ok': True, 'patient_id': patient_id, 'trial_id': invitation['trial_id']}
 
 async def _staff_scoped_patient(user, patient_id: Optional[str]) -> dict:
     """pi/crc access check: the patient must be one of THEIR patients
@@ -10681,36 +11278,91 @@ async def _find_invitation_by_code(value: str, projection=None):
         {'token': {'$in': candidates}}, projection)
 
 def _invite_link(token: str) -> str:
-    base = os.environ.get('PUBLIC_APP_URL', 'https://my-trial-board.app')
-    return f"{base}/invite/{normalize_invite_code(token)}"
+    """The address of an invitation: a small page of this server (/api/open/invite) whose button opens the app. The code
+    comes after "#", so no server log can hold it. PUBLIC_APP_URL is for an own web address, once there is one."""
+    code = normalize_invite_code(token)
+    own = os.environ.get('PUBLIC_APP_URL', '').strip().rstrip('/')
+    if own:
+        return f'{own}/invite/{code}'
+    server_url = os.environ.get('RENDER_EXTERNAL_URL', '').strip().rstrip('/')    # set by Render itself
+    if server_url.startswith('https://'):
+        return f'{server_url}/api/open/invite#{code}'
+    return f'mytrialboard://invite/{code}'
+
+# Who an organization may take in, by its type.
+ORG_TEAM_ROLES = {
+    'sponsor': {'sponsor', 'cro', 'pi', 'crc'},
+    'cro': {'sponsor', 'cro', 'pi', 'crc'},
+    'smo': {'pi', 'crc'},
+    'site': {'pi', 'crc'},
+}
+INVITING_ROLES = ('pi', 'crc', 'sponsor', 'cro', 'smo', 'site')
+
 
 def _can_manage_invitation(inv: dict, user: dict) -> bool:
-    """The inviter — or anyone in the same organization — may manage it."""
-    return inv.get('invited_by') == user['id'] or \
-        bool(inv.get('org')) and inv.get('org') == user.get('organization')
+    """The inviter, or an administrator of the organization it is for. A patient's: also their PI and CRC, and
+    never an administrator who is not one of the clinical staff."""
+    if inv.get('invited_by') == user['id']:
+        return True
+    if inv.get('role') == 'patient':
+        data = inv.get('patient_data') or {}
+        if user['id'] in (data.get('pi_id'), data.get('crc_id')):
+            return True
+        if user.get('role') not in ('pi', 'crc'):
+            return False
+    return bool(user.get('org_admin') and inv.get('org')) and \
+        organization_name_key(inv['org']) == organization_name_key(user.get('organization'))
+
+
+async def _contact_can_be_invited(email: Optional[str], phone: Optional[str], organization: Optional[dict]) -> None:
+    """Refuse an invitation that could never be used: the email or phone already has a working account."""
+    for field, value in (('email', email), ('phone', phone)):
+        holder = await db.users.find_one({field: value}, PUBLIC_USER) if value else None
+        if not holder or _can_be_invited_back(holder):
+            continue
+        if organization and organization_name_key(holder.get('organization')) == organization_name_key(organization['name']):
+            raise HTTPException(400, 'This person is already a member of the organization')
+        raise HTTPException(409, f"This {'email' if field == 'email' else 'phone number'} already belongs to another account"
+                            if holder.get('role') == 'patient' or not holder.get('organization')
+                            else f"This {'email' if field == 'email' else 'phone number'} already belongs to another organization")
 
 @api.post('/invitations', dependencies=[Depends(require_roles('pi', 'crc', 'sponsor', 'cro'))])
 async def create_invitation(body: InvitationIn, user=Depends(current_user)):
+    """Always into the caller's own organization, and only to a trial the caller works on."""
     invite_role = body.role or 'patient'
     if invite_role != 'patient' and not user.get('org_admin'):
         raise HTTPException(
             403, 'Organization Admin access is required to invite members')
-    if not body.email and not body.phone:
-        raise HTTPException(400, 'Email or phone required')
+    own = (user.get('organization') or '').strip()
+    if body.organization and organization_name_key(body.organization) != organization_name_key(own):
+        raise HTTPException(403, 'You can only invite people to your own organization')
+    organization = await find_organization_by_name(own)
+    if invite_role != 'patient' and invite_role not in ORG_TEAM_ROLES.get((organization or {}).get('type') or '', set()):
+        raise HTTPException(400, f'{invite_role} cannot be invited to your organization')
+    if body.trial_id:
+        trial = await db.trials.find_one({'id': body.trial_id}, {'_id': 0})
+        if not trial:
+            raise HTTPException(404, 'Trial not found')
+        if not await _can_work_on_trial(user, trial):
+            raise HTTPException(403, 'You do not have access to this trial')
+    if not body.email and (invite_role != 'patient' or not body.phone):
+        raise HTTPException(400, 'Email or phone required' if invite_role == 'patient' else 'Email is required')
     email = _real_email(body.email) if body.email else ''
+    phone = normalize_phone(body.phone) or ''
+    if invite_role != 'patient':
+        await _contact_can_be_invited(email, phone, organization)
     token = new_invite_code()
     doc = {
         'id': str(uuid.uuid4()), 'token': token,
-        'email': email, 'phone': body.phone or '',
+        'email': email, 'phone': phone,
         'full_name': body.full_name or '', 'designation': body.designation or '',
         'role': invite_role,
         'trial_id': body.trial_id, 'invited_by': user['id'],
         'supervising_pi_id': user['id'] if user.get('role') == 'pi' and (body.role or '').lower() == 'crc' else '',
-        'org': (body.organization or user.get('organization') or '').strip(),
+        'org': own, 'org_id': (organization or {}).get('id'),
         'site': (body.site or '').strip(),
         'inviter_name': user.get('full_name') or '',
-        'inviter_organization': (
-            body.organization or user.get('organization') or '').strip(),
+        'inviter_organization': own,
         'status': 'pending', 'created_at': now(),
         'expires_at': now() + timedelta(days=INVITE_TTL_DAYS),
         'resend_count': 0,
@@ -10734,15 +11386,19 @@ async def create_invitation(body: InvitationIn, user=Depends(current_user)):
         except (otp_service.OTPConfigError, otp_service.OTPDeliveryError):
             await db.invitations.delete_one({'id': doc['id']})
             raise HTTPException(502, 'The invitation email could not be delivered.')
-    logging.info(f'INVITATION: link={invite_link} email={body.email} phone={body.phone}')
-    return {**serialize(doc), 'invite_link': invite_link}
+    return {**serialize(doc), 'invite_link': invite_link, 'sms_sent': await _text_patient_invitation(doc)}
 
 @api.get('/invitations')
-async def list_invitations(user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro'))):
-    """Invitations sent by the caller or anyone in their organization."""
+async def list_invitations(user=Depends(require_roles(*INVITING_ROLES))):
+    """Invitations the caller may manage. The code itself is only for the person who sent it."""
     org = (user.get('organization') or '').strip()
-    ors = [{'invited_by': user['id']}] + ([{'org': org}] if org else [])
-    return await db.invitations.find({'$or': ors}, {'_id': 0}).sort('created_at', -1).to_list(200)
+    ors = [{'invited_by': user['id']}] + ([{'org': org}] if org and user.get('org_admin') else [])
+    if user['role'] in ('pi', 'crc'):
+        ors.append({f"patient_data.{user['role']}_id": user['id']})
+    rows = await db.invitations.find({'$or': ors}, {'_id': 0}).sort('created_at', -1).to_list(200)
+    return [{**{k: v for k, v in row.items() if k != 'token' or row.get('invited_by') == user['id']},
+             'status': _invitation_status(row)}
+            for row in rows if _can_manage_invitation(row, user)]
 
 def _invitation_status(inv: dict) -> str:
     """Effective status: a pending invitation past its expiry reads as expired."""
@@ -10752,9 +11408,16 @@ def _invitation_status(inv: dict) -> str:
         return 'expired'
     return st
 
+async def _patient_account_for(invitation: dict) -> Optional[dict]:
+    """The patient account an invitation to a trial is waiting in: the one with its phone or email."""
+    contacts = [{field: invitation[field]} for field in ('phone', 'email') if (invitation.get(field) or '').strip()]
+    return await db.users.find_one({'role': 'patient', '$or': contacts}, {'_id': 0, 'id': 1}) if contacts else None
+
+
 @api.get('/invitations/{token}')
-async def resolve_invitation(token: str):
+async def resolve_invitation(token: str, request: Request):
     """Public: resolve an invite token for the accept screen."""
+    await _enforce_client_rate(request, 'invite-code', INVITE_CODE_TRIES, 'Too many codes tried. Please wait a minute.')
     inv = await _find_invitation_by_code(token, {'_id': 0})
     if not inv:
         raise HTTPException(404, 'Invitation not found')
@@ -10762,23 +11425,38 @@ async def resolve_invitation(token: str):
         {'id': inv.get('invited_by')},
         {'_id': 0, 'full_name': 1, 'organization': 1},
     )
-    # Patient invitations retain the profile entered by the research team.
-    # Return only registration-safe fields on this public endpoint.
-    patient_data = inv.get('patient_data') or {}
+    organization = await _invitation_organization(inv)
+    shown = _invitation_status(inv)
+    if inv.get('role') == 'patient':
+        # The form opens filled in with what the study team entered (owner, 2026-12-23), but only while the code can be
+        # used: a used, cancelled or expired one says nothing about the patient.
+        entered = {**(inv.get('patient_data') or {}), **{k: inv.get(k) for k in ('full_name', 'phone', 'email')}} \
+            if shown == 'pending' else {}
+        # Someone who already is a patient in the app joins signed in (GET /me/trials), not by signing up again.
+        known = await _patient_account_for(inv) if entered else None
+        return {
+            'has_account': bool(known),
+            'org': (organization or {}).get('name') or inv.get('org', ''), 'site': '', 'role': 'patient',
+            'inviter': (inviter or {}).get('full_name', ''), 'admin_name': (inviter or {}).get('full_name', ''),
+            'org_name': (organization or {}).get('name') or inv.get('org', ''),
+            'designation': '', 'status': shown, 'expires_at': iso(inv.get('expires_at')),
+            **{k: entered.get(k) or '' for k in ('full_name', 'phone', 'dob', 'gender', 'language', 'email')},
+        }
     return {
-        'org': inv.get('org', ''), 'site': inv.get('site', ''),
+        'org': (organization or {}).get('name') or inv.get('org', ''), 'site': inv.get('site', ''),
         'role': inv.get('role'), 'inviter': (inviter or {}).get('full_name', ''),
         'admin_name': (inviter or {}).get('full_name', ''),
-        'org_name': inv.get('org') or (inviter or {}).get('organization', ''),
+        'org_name': (organization or {}).get('name') or inv.get('org') or (inviter or {}).get('organization', ''),
         'full_name': inv.get('full_name', ''),
         'designation': inv.get('designation', ''),
         'phone': inv.get('phone', ''),
-        'dob': patient_data.get('dob', ''),
-        'gender': patient_data.get('gender', ''),
-        'language': patient_data.get('language', ''),
-        'email': inv.get('email', ''), 'status': _invitation_status(inv),
+        'creates_organization': bool(inv.get('creates_organization')),
+        'email': inv.get('email', ''), 'status': shown,
         'expires_at': iso(inv.get('expires_at')),
     }
+
+INVITE_CODE_TRIES = 20   # codes looked up from one place in a minute
+
 
 class InvitationAcceptIn(BaseModel):
     full_name: Optional[str] = ''
@@ -10787,28 +11465,30 @@ class InvitationAcceptIn(BaseModel):
     role: Optional[Role] = None
 
 @api.post('/invitations/{token}/accept')
-async def accept_invitation(token: str, body: Optional[InvitationAcceptIn] = None):
+async def accept_invitation(token: str, request: Request, body: Optional[InvitationAcceptIn] = None):
     """Validate an invite and return registration prefills without consuming it."""
+    await _enforce_client_rate(request, 'invite-code', INVITE_CODE_TRIES, 'Too many codes tried. Please wait a minute.')
     inv = await _find_invitation_by_code(token)
     if not inv:
         raise HTTPException(404, 'Invitation not found')
     st = _invitation_status(inv)
     if st != 'pending':
         raise HTTPException(400, f'This invitation is {st} and can no longer be accepted')
+    known = {} if inv.get('role') == 'patient' else inv   # a patient's details are not given out for a code
     registration_details = {
-        'full_name': (body.full_name if body else inv.get('full_name')) or '',
-        'designation': (body.designation if body else inv.get('designation')) or '',
-        'phone': (body.phone if body else inv.get('phone')) or '',
+        'full_name': (body.full_name if body else known.get('full_name')) or '',
+        'designation': (body.designation if body else known.get('designation')) or '',
+        'phone': (body.phone if body else known.get('phone')) or '',
         'role': inv.get('role') or 'patient',
     }
     return {
         'ok': True, 'status': 'pending', 'registration_required': True,
-        'email': inv.get('email', ''), 'org': inv.get('org', ''),
+        'email': known.get('email', ''), 'org': inv.get('org', ''),
         **registration_details,
     }
 
 @api.post('/invitations/{invitation_id}/resend')
-async def resend_invitation(invitation_id: str, user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro'))):
+async def resend_invitation(invitation_id: str, user=Depends(require_roles(*INVITING_ROLES))):
     inv = await db.invitations.find_one({'id': invitation_id})
     if not inv:
         raise HTTPException(404, 'Invitation not found')
@@ -10840,22 +11520,24 @@ async def resend_invitation(invitation_id: str, user=Depends(require_roles('pi',
             )
         except (otp_service.OTPConfigError, otp_service.OTPDeliveryError):
             raise HTTPException(502, 'The invitation email could not be delivered.')
-    logging.info(f"INVITATION RESEND: link={invite_link} email={inv.get('email')} phone={inv.get('phone')}")
+    sms_sent = await _text_patient_invitation(inv)
     await write_audit(user, 'invitation.resend',
                       f"Invitation for {inv.get('email') or inv.get('phone')} resent",
                       target_id=invitation_id)
-    return {'ok': True, 'invite_link': invite_link, 'expires_at': iso(new_exp)}
+    return {'ok': True, 'invite_link': invite_link, 'expires_at': iso(new_exp), 'sms_sent': sms_sent}
 
 @api.post('/invitations/{invitation_id}/cancel')
-async def cancel_invitation(invitation_id: str, user=Depends(require_roles('pi', 'crc', 'sponsor', 'cro'))):
+async def cancel_invitation(invitation_id: str, user=Depends(require_roles(*INVITING_ROLES))):
     inv = await db.invitations.find_one({'id': invitation_id})
     if not inv:
         raise HTTPException(404, 'Invitation not found')
     if not _can_manage_invitation(inv, user):
         raise HTTPException(403, 'You can only manage invitations from your organization')
-    if inv.get('status') == 'accepted':
+    # Only while still unused: a sign-up that is finishing at this moment wins.
+    changed = await db.invitations.update_one({'id': invitation_id, 'status': {'$nin': ['accepted', 'accepting']}},
+                                              {'$set': {'status': 'cancelled', 'cancelled_at': now()}})
+    if not changed.matched_count:
         raise HTTPException(400, 'An accepted invitation cannot be cancelled')
-    await db.invitations.update_one({'id': invitation_id}, {'$set': {'status': 'cancelled', 'cancelled_at': now()}})
     await write_audit(user, 'invitation.cancel',
                       f"Invitation for {inv.get('email') or inv.get('phone')} cancelled",
                       target_id=invitation_id)
@@ -10913,9 +11595,7 @@ async def _validate_share_site(user: dict, trial: dict, site: ShareSiteIn):
             {
                 'id': site.reviewer_id,
                 'role': 'pi',
-                'status': {'$nin': [
-                    'Inactive', 'inactive', 'Removed', 'Suspended', 'suspended',
-                ]},
+                'status': {'$nin': NOT_WORKING},
             },
             {'_id': 0, 'id': 1, 'full_name': 1, 'email': 1, 'organization': 1})
         if not reviewer:
@@ -11408,7 +12088,8 @@ async def get_prefs(user=Depends(current_user)):
 @api.patch('/preferences')
 async def patch_prefs(body: dict, user=Depends(current_user)):
     # Every key here is read somewhere (2026-12-22): notify_service (push/email per kind of notice), the reminder
-    # worker (visit_remind_days), the phone's medicine alarms (med_push) and the calendars (view, week start).
+    # worker (visit_remind_days) and the calendars (view, week start). med_push only for app versions before 2026-12-24,
+    # which still had medicine alarms.
     # SMS switches were removed: SMS needs a DLT-approved template per message and only the OTP one exists.
     allow = {
         'notifications_email', 'notifications_push', 'language',
@@ -11505,11 +12186,9 @@ async def _scope_audit_logs(user: dict, rows: list) -> list:
     if role == 'admin':
         return rows
     if role == 'patient':
-        own = await db.patients.find_one({'user_id': user['id']}, {'_id': 0, 'id': 1})
-        own_pid = own['id'] if own else None
+        mine = {p['id'] for p in await _own_patient_records(user)}
         return [r for r in rows
-                if r.get('user_id') == user['id']
-                or (own_pid and r.get('patient_id') == own_pid)]
+                if r.get('user_id') == user['id'] or r.get('patient_id') in mine]
     if role not in ('pi', 'crc', 'sponsor', 'cro', 'smo', 'site'):
         return []
 
@@ -11613,8 +12292,8 @@ DEFAULT_FAQ = [
     {'order': 2, 'q': 'What if I miss a visit?', 'a': 'Contact your research team immediately via the Chat section in the app.'},
     {'order': 3, 'q': 'How do I contact my research team?', 'a': 'Use the Chat icon to message your PI or CRC directly.'},
     {'order': 4, 'q': 'Can I change my phone number?', 'a': 'Yes — Profile & Settings → Edit Profile. Changing it requires OTP verification.'},
-    {'order': 5, 'q': 'How are medication reminders set?', 'a': 'Reminders are set by your research team based on your protocol. Manage channels in Notification Preferences.'},
 ]
+RETIRED_FAQ = {'How are medication reminders set?'}   # still stored in older databases; the app has no medicine alarms now
 # Help & Support questions for people who work on trials (the list above is written for patients).
 STAFF_FAQ = {
     'staff': [
@@ -11929,7 +12608,7 @@ async def get_faq(audience: Optional[Literal['staff', 'sponsor']] = None):
     if not items:
         await db.faq.insert_many([dict(x) for x in DEFAULT_FAQ])
         items = [{k: v for k, v in x.items()} for x in DEFAULT_FAQ]
-    return [{'q': i['q'], 'a': i['a']} for i in items]
+    return [{'q': i['q'], 'a': i['a']} for i in items if i['q'] not in RETIRED_FAQ]
 
 @api.get('/legal/{doc_type}')
 async def get_legal(doc_type: str, audience: Optional[Literal['staff']] = None):
@@ -12562,7 +13241,7 @@ app.include_router(audit_trail.create_router(
     current_user, db=db, find_org=find_organization_by_name, owned_trials=trial_access.owned_trials,
     can_access_patient=_can_access_patient, require_patient=_require_patient, audit=write_audit))
 app.add_middleware(audit_trail.ClientInfoMiddleware)
-app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"], expose_headers=["Retry-After"])
+app.add_middleware(CORSMiddleware, allow_credentials=True, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"], expose_headers=["Retry-After", "X-Account-Closed"])
 from app.observability.install import install as install_observability  # noqa: E402
 
 
@@ -12654,8 +13333,35 @@ async def _ensure_admin_seed():
     except Exception as e:
         logging.warning('Admin seed deferred (DB unreachable?): %s', e)
 
+async def _repair_organizations():
+    """Older records: names with two spaces (their administrator could not manage them), names compared by the old
+    rule, and hospitals typed at an SMO's sign-up that never became its sites. Changes nothing the second time."""
+    async for row in db.organizations.find({'status': {'$ne': 'merged'}}, {'_id': 0}):
+        try:
+            name = ' '.join((row.get('name') or '').split())
+            key = organization_name_key(name)
+            if key and row.get('name_key') != key:
+                await db.organizations.update_one({'id': row['id']}, {'$set': {'name_key': key}})
+            if name and name != row['name']:
+                await db.organizations.update_one({'id': row['id']}, {'$set': {'name': name}})
+                await carry_organization_name(row, name)
+        except DuplicateKeyError:
+            logging.warning('Two organizations share one name; the platform admin can merge them: %s', row['id'])
+    async for user in db.users.find({'organization': {'$regex': r'^\s|\s$|\s{2,}'}}, {'_id': 0, 'id': 1, 'organization': 1}):
+        await db.users.update_one({'id': user['id']}, {'$set': {'organization': ' '.join(user['organization'].split())}})
+    async for row in db.organizations.find({'type': 'smo', 'signup_sites_added': {'$ne': True}}, {'_id': 0}):
+        owner = await db.users.find_one({'organization': row['name'], 'profile.hospitals.0': {'$exists': True}}, {'_id': 0},
+                                        sort=[('created_at', 1)])
+        if owner:
+            await _add_signup_sites(row, owner)
+
+
 async def _migrate_organization_ownership():
     """Give pre-existing organizations an owner without changing dashboards."""
+    try:
+        await _repair_organizations()
+    except Exception as e:
+        logging.warning('Organization repair deferred (DB unreachable?): %s', e)
     try:
         organizations = await db.organizations.find(
             {'status': {'$ne': 'merged'}}, {'_id': 0}).to_list(5000)
@@ -12667,7 +13373,7 @@ async def _migrate_organization_ownership():
                 'organization': name,
                 'org_admin': True,
                 'role': {'$ne': 'patient'},
-                'status': {'$nin': ['Suspended', 'Deactivated']},
+                'status': {'$nin': NOT_WORKING},
             })
             if existing_admin:
                 continue
@@ -12675,7 +13381,7 @@ async def _migrate_organization_ownership():
                 {
                     'organization': name,
                     'role': {'$nin': ['patient', 'admin']},
-                    'status': {'$nin': ['Suspended', 'Deactivated']},
+                    'status': {'$nin': NOT_WORKING},
                 },
                 {'_id': 0},
                 sort=[('created_at', 1)],

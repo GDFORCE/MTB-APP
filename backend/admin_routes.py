@@ -39,13 +39,21 @@ import master_data
 import notify_service
 import otp_service
 import storage as file_storage
+import trial_access
 from server import (
     PUBLIC_USER,
     INVITE_TTL_DAYS,
     ORG_TYPES,
     Role,
+    _contact_can_be_invited,
+    _end_sessions,
     _invitation_status,
     _invite_link,
+    carry_organization_name,
+    find_organization_by_name,
+    normalize_phone,
+    organization_for_admin,
+    organization_name_key,
     new_invite_code,
     _parse_ymd,
     _real_email,
@@ -64,6 +72,20 @@ router = APIRouter(prefix='/api/admin', dependencies=[Depends(require_roles('adm
 
 USER_PROJECTION = PUBLIC_USER
 PASSWORD_RESET_TTL_MIN = 30
+ACCOUNT_SETUP_TTL_MIN = INVITE_TTL_DAYS * 24 * 60   # a new person may read the email days later, like an invitation
+
+
+def _password_link(token: str) -> str:
+    """The address in the password email. Mail apps such as Gmail do not open ``mytrialboard://`` addresses, so on the
+    web the email points to a small page of this server (``/api/open/password``) whose button opens the app. The token
+    comes after ``#``: a browser never sends that part, so no server log can hold it."""
+    own = os.environ.get('PASSWORD_RESET_URL', '').strip()
+    if own:
+        return f"{own}{'&' if '?' in own else '?'}token={token}"
+    server_url = os.environ.get('RENDER_EXTERNAL_URL', '').strip().rstrip('/')    # set by Render itself
+    if server_url.startswith('https://'):
+        return f'{server_url}/api/open/password#token={token}'
+    return f'mytrialboard://reset-password?token={token}'
 
 
 # ── PII masking helpers ──────────────────────────────────────────────────────
@@ -131,10 +153,9 @@ async def _deliver_password_reset_link(user: dict, admin: dict, purpose: str) ->
     token = secrets.token_urlsafe(32)
     token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
     issued_at = now()
-    expires_at = issued_at + timedelta(minutes=PASSWORD_RESET_TTL_MIN)
-    base = os.environ.get('PASSWORD_RESET_URL', 'mytrialboard://reset-password')
-    separator = '&' if '?' in base else '?'
-    reset_link = f'{base}{separator}token={token}'
+    new_account = purpose == 'account_setup'
+    ttl = ACCOUNT_SETUP_TTL_MIN if new_account else PASSWORD_RESET_TTL_MIN
+    expires_at = issued_at + timedelta(minutes=ttl)
     doc = {
         'id': str(uuid.uuid4()),
         'token_hash': token_hash,
@@ -155,8 +176,9 @@ async def _deliver_password_reset_link(user: dict, admin: dict, purpose: str) ->
         await run_in_threadpool(
             otp_service.send_password_reset_email,
             user['email'],
-            reset_link,
-            PASSWORD_RESET_TTL_MIN,
+            _password_link(token),
+            ttl,
+            new_account_name=user.get('full_name') or 'there' if new_account else '',
         )
     except otp_service.OTPConfigError:
         await db.password_reset_tokens.delete_one({'id': doc['id']})
@@ -181,7 +203,6 @@ class AdminUserCreate(BaseModel):
     role: Role
     phone: Optional[str] = ''
     organization: Optional[str] = ''
-    send_invite: bool = True
 
 
 class UserStatusIn(BaseModel):
@@ -233,59 +254,34 @@ async def admin_export_users(admin=Depends(current_user)):
 @router.post('/users')
 async def admin_create_user(body: AdminUserCreate, admin=Depends(current_user)):
     email = _real_email(body.email)
+    phone = normalize_phone(body.phone) or ''
     if await db.users.find_one({'email': email}):
         raise HTTPException(400, 'Email already registered')
+    if phone and await db.users.find_one({'phone': phone}):
+        raise HTTPException(400, 'Phone number already registered')
+    organization, first = await organization_for_admin(body.organization, body.role, admin)
     inaccessible_password = secrets.token_urlsafe(48)
     doc = {
         'id': str(uuid.uuid4()), 'email': email, 'full_name': body.full_name.strip(),
-        'role': body.role, 'phone': body.phone or '', 'organization': body.organization or '',
+        'role': body.role, 'phone': phone, 'organization': (organization or {}).get('name', ''),
+        'org_admin': first,
         'hashed_password': pwd_ctx.hash(inaccessible_password),
         'security_question': '', 'security_answer_hash': '',
         'avatar_initials': ''.join(w[0].upper() for w in body.full_name.split()[:2]) or 'U',
         'status': 'Pending Verification', 'must_reset_password': True,
         'created_at': now(), 'is_online': False, 'created_by_admin': admin['id'],
     }
+    # One email with one link: set your password. An invitation code beside it never worked, the account exists.
     await db.users.insert_one(doc)
-    invitation = None
-    if body.send_invite:
-        inv = {
-            'id': str(uuid.uuid4()), 'token': new_invite_code(), 'email': email,
-            'phone': body.phone or '', 'full_name': body.full_name, 'role': body.role,
-            'trial_id': None, 'invited_by': admin['id'],
-            'org': (body.organization or '').strip(), 'site': '',
-            'inviter_name': admin.get('full_name') or '',
-            'inviter_organization': (
-                body.organization or admin.get('organization') or 'My Trial Board').strip(),
-            'status': 'pending', 'created_at': now(),
-            'expires_at': now() + timedelta(days=INVITE_TTL_DAYS), 'resend_count': 0,
-        }
-        await db.invitations.insert_one(inv)
-        try:
-            await run_in_threadpool(
-                otp_service.send_invitation_email,
-                email,
-                _invite_link(inv['token']),
-                inv['full_name'],
-                inv['inviter_name'],
-                inv['inviter_organization'],
-            )
-        except (otp_service.OTPConfigError, otp_service.OTPDeliveryError):
-            await db.invitations.delete_one({'id': inv['id']})
-            await db.users.delete_one({'id': doc['id']})
-            raise HTTPException(502, 'The invitation email could not be delivered.')
-        invitation = {**serialize(inv), 'invite_link': _invite_link(inv['token'])}
     try:
         password_setup = await _deliver_password_reset_link(doc, admin, 'account_setup')
     except HTTPException:
         await db.users.delete_one({'id': doc['id']})
-        if invitation:
-            await db.invitations.delete_one({'id': invitation['id']})
         raise
     await write_audit(admin, 'admin.user_create',
                       f"Created user {email} ({body.role}) and sent a password setup link",
                       target_id=doc['id'], password_setup_sent=True)
-    return {'user': serialize({**doc}), 'invitation': invitation,
-            'password_setup': password_setup}
+    return {'user': serialize({**doc}), 'password_setup': password_setup}
 
 
 @router.get('/users/{user_id}')
@@ -300,7 +296,7 @@ async def admin_get_user(user_id: str):
 @router.patch('/users/{user_id}/status')
 async def admin_set_user_status(user_id: str, body: UserStatusIn, admin=Depends(current_user)):
     u = await _find_or_404(db.users, user_id, 'User')
-    updates: Dict = {'status': body.status}
+    updates: Dict = {'status': body.status, 'suspended_by_admin': body.status == 'Suspended'}
     if body.status == 'Suspended':
         updates['force_logout_at'] = now()   # kill active sessions immediately
         await db.refresh_tokens.update_many(
@@ -407,7 +403,7 @@ class NameRequestRejectIn(BaseModel):
 async def _org_counts(org: dict) -> dict:
     org = dict(org)
     org['users'] = await db.users.count_documents({'organization': org['name']})
-    org['trials'] = await db.trials.count_documents({'sponsor_name': org['name']})
+    org['trials'] = await db.trials.count_documents(trial_access.sponsored_by(org['name']))
     return org
 
 
@@ -444,6 +440,16 @@ async def admin_org_name_requests(status: Optional[str] = None):
     return await db.org_name_requests.find(q, {'_id': 0}).sort('created_at', -1).to_list(500)
 
 
+async def _rename_organization(org: dict, new_name: str) -> None:
+    """Its people, trials and open invitations carry the name, so they are renamed with it."""
+    other = await find_organization_by_name(new_name)
+    if other and other['id'] != org['id']:
+        raise HTTPException(400, 'An organization with this name already exists')
+    await db.organizations.update_one(
+        {'id': org['id']}, {'$set': {'name': new_name, 'name_key': organization_name_key(new_name)}})
+    await carry_organization_name(org, new_name)
+
+
 @router.post('/organizations/name-requests/{request_id}/approve')
 async def admin_approve_name_request(request_id: str, body: NameRequestApproveIn,
                                      admin=Depends(current_user)):
@@ -451,13 +457,11 @@ async def admin_approve_name_request(request_id: str, body: NameRequestApproveIn
     if req.get('status') != 'pending':
         raise HTTPException(400, 'This request has already been actioned')
     org = await db.organizations.find_one({'id': req.get('org_id')}, {'_id': 0})
-    final_name = body.finalName.strip()
+    final_name = ' '.join(body.finalName.split())
+    if not organization_name_key(final_name):
+        raise HTTPException(400, 'Enter the organization name')
     if org:
-        old_name = org['name']
-        await db.organizations.update_one({'id': org['id']}, {'$set': {'name': final_name}})
-        # Keep membership consistent: users carry the org NAME string.
-        await db.users.update_many({'organization': old_name},
-                                   {'$set': {'organization': final_name}})
+        await _rename_organization(org, final_name)
     await db.org_name_requests.update_one({'id': request_id}, {'$set': {
         'status': 'approved', 'finalName': final_name,
         'actioned_by': admin['full_name'], 'actioned_at': now()}})
@@ -484,11 +488,13 @@ async def admin_reject_name_request(request_id: str, body: NameRequestRejectIn,
 @router.post('/organizations')
 async def admin_create_org(body: OrgCreate, admin=Depends(current_user)):
     email = _real_email(body.email) if (body.email or '').strip() else ''
-    name = body.name.strip()
-    if await db.organizations.find_one({'name': name}):
+    name = ' '.join(body.name.split())
+    if not organization_name_key(name):
+        raise HTTPException(400, 'Enter the organization name')
+    if await find_organization_by_name(name):
         raise HTTPException(400, 'An organization with this name already exists')
     doc = {
-        'id': str(uuid.uuid4()), 'name': name, 'type': body.type,
+        'id': str(uuid.uuid4()), 'name': name, 'name_key': organization_name_key(name), 'type': body.type,
         'address': body.address or '', 'contact': body.contact or '',
         'email': email, 'website': body.website or '',
         'status': 'active', 'created_at': now(), 'created_by': admin['id'],
@@ -508,14 +514,20 @@ async def admin_patch_org(org_id: str, body: OrgPatch, admin=Depends(current_use
     # An email saved before this check does not stop the other details from being changed.
     if updates.get('email') and updates['email'] != org.get('email'):
         updates['email'] = _real_email(updates['email'])
-    new_name = updates.get('name', '').strip() if 'name' in updates else None
-    if new_name and new_name != org['name']:
-        if await db.organizations.find_one({'name': new_name, 'id': {'$ne': org_id}}):
-            raise HTTPException(400, 'An organization with this name already exists')
-        updates['name'] = new_name
-        await db.users.update_many({'organization': org['name']},
-                                   {'$set': {'organization': new_name}})
-    await db.organizations.update_one({'id': org_id}, {'$set': updates})
+    new_name = ' '.join(updates.pop('name', '').split())
+    if new_name and new_name != org['name'] and organization_name_key(new_name):
+        await _rename_organization(org, new_name)
+        updates = {'name': new_name, **updates}
+    if updates:
+        await db.organizations.update_one({'id': org_id}, {'$set': updates})
+    if updates.get('status') and updates['status'] != org.get('status'):
+        # Its staff are signed out and stay out until it is active again. Patients keep their app.
+        suspended = updates['status'] == 'suspended'
+        staff = {'organization': new_name or org['name'], 'role': {'$nin': ['patient', 'admin']}}
+        await db.users.update_many(staff, {'$set': {'org_suspended': suspended}})
+        if suspended:
+            for member in await db.users.distinct('id', staff):
+                await _end_sessions(member, 'organization suspended')
     await write_audit(admin, 'admin.org_update',
                       f"Updated organization \"{org['name']}\" ({', '.join(updates)})",
                       target_id=org_id, changes=updates)
@@ -532,21 +544,20 @@ async def admin_merge_orgs(org_id: str, body: OrgMergeIn, admin=Depends(current_
         raise HTTPException(400, 'Cannot merge an organization into itself')
     if source.get('status') == 'merged':
         raise HTTPException(400, 'This organization has already been merged')
-    moved_users = await db.users.update_many(
-        {'organization': source['name']}, {'$set': {'organization': target['name']}})
-    moved_trials = await db.trials.update_many(
-        {'sponsor_name': source['name']}, {'$set': {'sponsor_name': target['name']}})
+    if target.get('status') == 'merged':
+        raise HTTPException(400, 'The target organization has itself been merged into another one')
+    moved_users, moved_trials = await carry_organization_name(source, target['name'], target['id'])
+    await db.users.update_many({'organization': target['name'], 'role': {'$nin': ['patient', 'admin']}},
+                               {'$set': {'org_suspended': target.get('status') == 'suspended'}})
     await db.organizations.update_one({'id': source['id']}, {'$set': {
         'status': 'merged', 'merged_into': target['id'], 'merged_at': now(),
         'merge_justification': body.justification}})
     await write_audit(admin, 'admin.org_merge',
                       f"Merged \"{source['name']}\" into \"{target['name']}\" — {body.justification}",
                       target_id=source['id'], merged_into=target['id'],
-                      moved_users=moved_users.modified_count,
-                      moved_trials=moved_trials.modified_count)
+                      moved_users=moved_users, moved_trials=moved_trials)
     return {'ok': True, 'merged': source['id'], 'into': target['id'],
-            'moved_users': moved_users.modified_count,
-            'moved_trials': moved_trials.modified_count}
+            'moved_users': moved_users, 'moved_trials': moved_trials}
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -570,6 +581,16 @@ async def admin_master_data_submissions(status: Optional[str] = None,
         q['fieldType'] = fieldType
     return await db.master_data_submissions.find(q, {'_id': 0}) \
         .sort('dateSubmitted', -1).to_list(500)
+
+
+async def _tell_decision(sub: dict, body: str) -> None:
+    if sub.get('submittedById'):
+        try:
+            await notify_service.deliver(
+                db, sub['submittedById'], code='S22', title=f"Your {sub.get('fieldType') or 'entry'} was checked",
+                body=body, kind='master_data', key=f"master-data:{sub['id']}", route='/(app)/clinical/profile/edit')
+        except Exception:  # noqa: BLE001 - the decision itself is saved
+            logging.exception('Master data notice failed')
 
 
 @router.post('/master-data/submissions/{submission_id}/approve')
@@ -599,6 +620,9 @@ async def admin_approve_master_data(submission_id: str, body: MasterDataApproveI
         done = await db.master_data_submissions.update_one({'id': row['id'], 'status': 'pending'}, {'$set': {
             'status': 'approved', 'value': final_value,
             'actionBy': admin['full_name'], 'actioned_at': now()}})
+        if done.modified_count:
+            await _tell_decision(row, f'"{final_value}" is now in the list.' if row['value'] == final_value
+                                 else f'"{row["value"]}" is listed as "{final_value}".')
         if done.modified_count and row.get('submittedById') and row.get('fieldType') == 'department':
             await master_data.settle_department(db, row['submittedById'], row['value'], {
                 'department': final_value,
@@ -629,6 +653,7 @@ async def admin_reject_master_data(submission_id: str, body: MasterDataRejectIn,
             'department_is_custom': True,
             'department_review_status': 'rejected',
         })
+    await _tell_decision(sub, f'"{sub["value"]}" was not added: {body.reason}')
     await write_audit(admin, 'admin.master_data_reject',
                       f"Rejected {sub['fieldType']} value \"{sub['value']}\" — {body.reason}",
                       target_id=submission_id)
@@ -660,33 +685,49 @@ class AdminInvitationIn(BaseModel):
 
 
 @router.get('/invitations')
-async def admin_list_invitations(status: Optional[str] = None):
+async def admin_list_invitations(status: Optional[str] = None, admin=Depends(current_user)):
     rows = await db.invitations.find({}, {'_id': 0}).sort('created_at', -1).to_list(1000)
     out = []
     for inv in rows:
         inv['status'] = _invitation_status(inv)
         if status and inv['status'] != status:
             continue
+        # The code is for the person who sent it; a patient's details are for their study team.
+        inv.pop('patient_data', None)
+        if inv.get('invited_by') != admin['id']:
+            inv.pop('token', None)
+        if inv.get('role') == 'patient':
+            inv.update(full_name=_mask_name(inv.get('full_name')), email=_mask_email(inv.get('email')),
+                       phone=f"***{str(inv['phone'])[-2:]}" if inv.get('phone') else '')
         out.append(inv)
     return out
 
 
 @router.post('/invitations')
 async def admin_create_invitation(body: AdminInvitationIn, admin=Depends(current_user)):
-    if not body.email and not body.phone:
-        raise HTTPException(400, 'Email or phone required')
-    email = _real_email(body.email) if body.email else ''
+    if not (body.email or '').strip():
+        raise HTTPException(400, 'Email is required: the invitation code is sent there')
+    if body.role == 'admin':
+        raise HTTPException(400, 'A platform admin cannot be invited')
+    if body.role == 'patient':
+        raise HTTPException(400, 'Patients are invited by their study team, from the trial')
+    email = _real_email(body.email)
+    phone = normalize_phone(body.phone) or ''
+    if body.trial_id:
+        await _find_or_404(db.trials, body.trial_id, 'Trial')
+    await _contact_can_be_invited(email, phone, None)
+    organization, first = await organization_for_admin(body.organization, body.role, admin)
     token = new_invite_code()
     doc = {
         'id': str(uuid.uuid4()), 'token': token,
-        'email': email, 'phone': body.phone or '',
+        'email': email, 'phone': phone,
         'full_name': body.full_name or '', 'designation': body.designation or '',
+        'grants_org_admin': first,
         'role': body.role, 'entityType': body.entityType or '',
         'trial_id': body.trial_id, 'invited_by': admin['id'],
-        'org': (body.organization or '').strip(), 'site': (body.site or '').strip(),
+        'org': organization['name'], 'org_id': organization['id'], 'site': (body.site or '').strip(),
         'inviter_name': admin.get('full_name') or '',
-        'inviter_organization': (
-            body.organization or admin.get('organization') or 'My Trial Board').strip(),
+        'inviter_organization': organization['name'],
         'status': 'pending', 'created_at': now(),
         'expires_at': now() + timedelta(days=INVITE_TTL_DAYS), 'resend_count': 0,
     }
@@ -741,16 +782,17 @@ async def admin_resend_invitation(invitation_id: str, admin=Depends(current_user
     await write_audit(admin, 'admin.invitation_resend',
                       f"Resent invitation for {inv.get('email') or inv.get('phone')}",
                       target_id=invitation_id)
-    return {'ok': True, 'invite_link': _invite_link(inv['token']), 'expires_at': iso(new_exp)}
+    return {'ok': True, 'expires_at': iso(new_exp),
+            **({} if inv.get('role') == 'patient' else {'invite_link': _invite_link(inv['token'])})}
 
 
 @router.post('/invitations/{invitation_id}/cancel')
 async def admin_cancel_invitation(invitation_id: str, admin=Depends(current_user)):
     inv = await _find_or_404(db.invitations, invitation_id, 'Invitation')
-    if inv.get('status') == 'accepted':
+    changed = await db.invitations.update_one({'id': invitation_id, 'status': {'$nin': ['accepted', 'accepting']}},
+                                              {'$set': {'status': 'cancelled', 'cancelled_at': now()}})
+    if not changed.matched_count:
         raise HTTPException(400, 'An accepted invitation cannot be cancelled')
-    await db.invitations.update_one({'id': invitation_id},
-                                    {'$set': {'status': 'cancelled', 'cancelled_at': now()}})
     await write_audit(admin, 'admin.invitation_cancel',
                       f"Cancelled invitation for {inv.get('email') or inv.get('phone')}",
                       target_id=invitation_id)
@@ -781,6 +823,9 @@ async def _notify_ticket_owner(ticket: dict, *, title: str, body: str, push_body
     try:
         await notify_service.deliver(db, ticket['user_id'], code='T1', title=title, body=body, push_title=title,
                                      push_body=push_body, push=push, kind='support', route=route, params=params)
+        if ticket.get('source') == 'Pre-login' and ticket.get('registered_email'):
+            # The sender cannot sign in, so the answer goes to the mailbox they confirmed when they wrote.
+            await notify_service.send_email(ticket['registered_email'], title, body)
     except Exception:  # noqa: BLE001 - the reply is saved and shown on the ticket
         logging.exception('Support ticket notice failed')
 

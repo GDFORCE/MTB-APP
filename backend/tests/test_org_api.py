@@ -7,7 +7,7 @@ Covers /api/org/{orgId}/… gating and flows:
 - ownership transfer: propose → successor accepts → flags + handover applied
 - org-scoped audit trail
 - sites CRUD (SMO hospital network)
-- trials with accessLevel full/restricted, subjects ALWAYS masked (SUBJ-xxx)
+- trials with accessLevel full (own, granted, or own people's patients)/restricted, subjects ALWAYS masked (SUBJ-xxx)
 - trial access-requests + grant (owning-org admin or platform admin)
 - trial-creation delegation status/requests
 
@@ -118,7 +118,7 @@ def _cleanup():
 @pytest.fixture(scope='module')
 def world():
     """Org A (admin_a + members), org B (admin_b), a sponsor org with a trial,
-    and a restricted-view trial worked by org A staff."""
+    in which org A's staff have a patient."""
     async def build():
         admin_a, admin_a_h = await _register('site', org=ORG_A, org_admin=True)
         member_a, member_a_h = await _register('crc', org=ORG_A)          # plain member
@@ -165,7 +165,7 @@ def world():
             'created_at': server.now(),
             'accepted_at': server.now(),
         })
-        # org A's PI enrolls a patient → org A gets a RESTRICTED view of it
+        # org A's PI enrolls a patient → org A's admins may open it (view only)
         async with make_client() as cli:
             rp = await cli.post('/api/patients', headers=successor_a_h, json={
                 'full_name': f'Org Secret Patient {RUN_ID}',
@@ -268,7 +268,7 @@ class TestOrgRoster:
                     'full_name': f'New Hire {RUN_ID}', 'role': 'crc'})
                 assert r.status_code == 200, r.text
                 assert r.json()['invite_link']
-                assert r.json()['phone'] == '+91 98765 43210'
+                assert r.json()['phone'] == '+919876543210'
                 lst = await cli.get(f'/api/org/{oid}/members', headers=h)
                 invited = [m for m in lst.json() if m['status'] == 'invited'
                            and m['email'] == f'orgadm-{RUN_ID}-newhire@example.com']
@@ -477,7 +477,7 @@ class TestOrgOps:
 
 # ── Trials: access levels + masking + access requests ────────────────────────
 class TestOrgTrials:
-    def test_sponsor_org_full_site_org_restricted_and_masked(self, world):
+    def test_sponsor_org_full_site_org_opens_its_own_patients_masked(self, world):
         trial = world['trial']
         patient = world['patient']
         async def flow():
@@ -501,19 +501,26 @@ class TestOrgTrials:
                 assert mine[0]['subjects'][0]['subject'].startswith('SUBJ-')
                 assert patient['full_name'] not in r.text
                 assert patient['email'] not in r.text
-                # org A (site working the trial) → RESTRICTED, schedule only
+                # org A (its PI has a patient there) → open without asking, view only, its own patients only
+                other = {'id': str(uuid.uuid4()), 'trial_id': trial['id'], 'pi_id': world['admin_b'][0]['id'],
+                         'subject_id': 'OTHER-SITE-9', 'full_name': 'Other Site Patient', 'status': 'active'}
+                await server.db.patients.insert_one(dict(other))
                 r2 = await cli.get(f"/api/org/{world['org_a_id']}/trials",
                                    headers=world['successor_a'][1])
+                await server.db.patients.delete_one({'id': other['id']})
                 assert r2.status_code == 200, r2.text
                 mine2 = [t for t in r2.json() if t['id'] == trial['id']]
-                assert mine2 and mine2[0]['accessLevel'] == 'restricted'
-                assert mine2[0]['accessStatus'] == 'restricted'
+                assert mine2 and mine2[0]['accessLevel'] == 'full'
+                assert mine2[0]['ownPatientsOnly'] is True
+                assert mine2[0]['permissions']['canViewDetails'] is True
                 assert mine2[0]['permissions']['canEdit'] is False
-                assert mine2[0]['permissions']['canRequestAccess'] is True
+                assert mine2[0]['permissions']['canArchive'] is False
+                assert mine2[0]['permissions']['canRequestAccess'] is False
                 assert 'documentCount' in mine2[0]
                 assert 'updatedAt' in mine2[0]
-                assert 'subjects' not in mine2[0], 'restricted view is schedule-only'
-                assert mine2[0]['schedule'], 'restricted view still shows the schedule'
+                assert mine2[0]['enrolled'] == len(mine2[0]['subjects']) == 1, "another site's patients stay hidden"
+                assert 'OTHER-SITE-9' not in r2.text
+                assert mine2[0]['schedule']
                 assert world['assigned_site'] in mine2[0]['sites']
                 assert patient['full_name'] not in r2.text
         run(flow())

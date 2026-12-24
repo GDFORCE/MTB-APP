@@ -310,6 +310,8 @@ export default function TrialSummary() {
   );
   const sponsorLike = user?.role === "sponsor" || user?.role === "cro";
   const viewOnly = trial?.access === "view";
+  // Opened because our people have patients in it: the numbers below are theirs, not the whole trial's.
+  const ownOnly = viewOnly && !trial?.shared_by;
   // SMO and Site never open a patient by name.
   const noPatientPage = viewOnly || user?.role === "smo" || user?.role === "site";
   const canAddPatient = !viewOnly && (user?.role === "pi" || user?.role === "crc");
@@ -547,7 +549,7 @@ export default function TrialSummary() {
             <Eye size={18} color={colors.primary} />
             <View style={{ flex: 1 }}>
               <Text style={s.viewOnlyTitle}>View only</Text>
-              <Text style={s.viewOnlyText}>{trial.shared_by ? `Shared by ${trial.shared_by}` : "Shared with you"}</Text>
+              <Text style={s.viewOnlyText}>{trial.shared_by ? `Shared by ${trial.shared_by}` : "Your organization has patients in this trial. Only those patients are shown."}</Text>
             </View>
           </View>
         ) : null}
@@ -578,9 +580,9 @@ export default function TrialSummary() {
         </Entrance>
 
         <Entrance index={1} reduced={reducedMotion}>
-          <Section title="Recruitment · Across All Sites" icon={Target}>
+          <Section title={ownOnly ? "Recruitment · Your organization" : "Recruitment · Across All Sites"} icon={Target}>
             <View style={s.metrics}>
-              <Metric label="Total Sites" value={String(recruitment.sites.length)} />
+              <Metric label={ownOnly ? "Your Sites" : "Total Sites"} value={String(recruitment.sites.length)} />
               <Metric label="Sample Size" value={target ? String(target) : "—"} />
             </View>
             <Funnel data={recruitment.recruitment} />

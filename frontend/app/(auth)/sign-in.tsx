@@ -2,13 +2,18 @@ import React, { useState } from "react";
 import { View, TextInput, StyleSheet, ScrollView, Pressable, KeyboardAvoidingView, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
-import { Eye, EyeOff, ArrowLeft } from "lucide-react-native";
+import { Eye, EyeOff, ArrowLeft, Lock } from "lucide-react-native";
 import { colors, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, H1, Small, Button } from "@/src/components/ui";
 import { MtbLogo } from "@/src/components/MtbLogo";
-import { DnaBackground } from "@/src/components/DnaBackground";
+import { BlurCard } from "@/src/components/BlurCard";
+import { SoftBackground } from "@/src/components/SoftBackground";
 import { useAuth } from "@/src/auth/AuthContext";
 import { cleanEmail } from "@/src/lib/email";
+import { errorText } from "@/src/api/errorText";
+
+// A little darker than the usual teal, to stay readable on the coloured glow.
+const TEAL = "#07695F";
 
 export default function SignIn() {
   const router = useRouter();
@@ -17,24 +22,31 @@ export default function SignIn() {
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState("");
+  // The account may not be used: suspended, or removed from its organization.
+  const [closed, setClosed] = useState("");
   const [loading, setLoading] = useState(false);
 
   const submit = async () => {
+    const missing = !email.trim() ? "Enter your email or phone." : !password ? "Enter your password." : "";
+    if (missing) { setError(missing); return; }
     setLoading(true); setError("");
     try { await signIn(cleanEmail(email), password); }
-    catch (e: any) { setError(e?.response?.data?.detail || "Login failed"); }
+    catch (e: any) {
+      const text = errorText(e, "Sign in did not work. Please try again.");
+      if (e?.response?.headers?.["x-account-closed"]) setClosed(text); else setError(text);
+    }
     finally { setLoading(false); }
   };
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
-      <DnaBackground />
+      <SoftBackground />
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={s.container} keyboardShouldPersistTaps="handled">
           <Pressable onPress={() => router.back()} hitSlop={12} style={s.back}><ArrowLeft size={22} color={colors.foreground} /></Pressable>
           <View style={{ alignItems: "center", marginTop: spacing.md }}>
             <MtbLogo size={64} />
-            <Eyebrow color={colors.accent} style={{ marginTop: spacing.md }}>My Trial Board</Eyebrow>
+            <Eyebrow color={TEAL} style={{ marginTop: spacing.md }}>My Trial Board</Eyebrow>
             <H1 style={{ marginTop: 6 }}>Welcome back.</H1>
             <Small style={{ marginTop: 6 }}>Sign in to open your trial board</Small>
           </View>
@@ -74,7 +86,7 @@ export default function SignIn() {
 
             <View style={s.loginOptions}>
               <Pressable onPress={() => router.push("/(auth)/forgot-password")} hitSlop={8}>
-                <Small color={colors.accent} style={{ fontWeight: "700" as any }}>Forgot?</Small>
+                <Small color={TEAL} style={{ fontWeight: "700" as any }}>Forgot?</Small>
               </Pressable>
             </View>
           </View>
@@ -96,6 +108,17 @@ export default function SignIn() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+      {!!closed && (
+        <BlurCard
+          testID="account-closed"
+          icon={Lock}
+          tone={colors.destructive}
+          title={/removed/i.test(closed) ? "You no longer have access" : /organization/i.test(closed) ? "Organization suspended" : "Account suspended"}
+          message={closed}
+          actions={[...(/removed/i.test(closed) ? [] : [{ label: "Contact Support", go: () => { setClosed(""); router.push("/(auth)/login-support"); } }]), { label: /removed/i.test(closed) ? "OK" : "Close", go: () => setClosed("") }]}
+          onBack={() => setClosed("")}
+        />
+      )}
     </SafeAreaView>
   );
 }

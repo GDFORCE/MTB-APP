@@ -4,17 +4,20 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   View,
 } from "react-native";
-import { useRouter } from "expo-router";
-import { ChevronRight, MessageCircle, Search, UserPlus } from "lucide-react-native";
-import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
+import { useFocusEffect, useRouter } from "expo-router";
+import { ChevronRight, MessageCircle, ShieldCheck, TicketX, UserPlus } from "lucide-react-native";
+import { colors, radii, spacing } from "@/src/theme/tokens";
 import { Body, Button, Card, Small } from "@/src/components/ui";
+import { BlurCard } from "@/src/components/BlurCard";
+import { ActionRow, Chips, SearchBox, TextAction } from "@/src/components/list-parts";
+import { memberState, roleMany, roleOne } from "@/src/features/org-admin/model";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
 import { useAuth } from "@/src/auth/AuthContext";
-import { OwnershipTransferCard } from "@/src/components/org-admin-kit";
+import { consoleRouteForType, OwnershipTransferCard, useOrgContext, type OrgMember } from "@/src/components/org-admin-kit";
 
 type TeamRole = "pi" | "crc" | "sponsor" | "cro" | "smo" | "site";
 
@@ -47,14 +50,6 @@ type TeamResponse = TeamMember[] | {
 };
 
 const roleOrder: TeamRole[] = ["pi", "crc", "sponsor", "cro", "smo", "site"];
-/** The role as one person's title, and as a filter for many. */
-const roleLabel: Record<TeamRole, string> = {
-  pi: "Principal Investigator", crc: "Study Coordinator", sponsor: "Sponsor", cro: "CRO", smo: "SMO", site: "Site team",
-};
-const roleFilter: Record<TeamRole, string> = {
-  pi: "PIs", crc: "Coordinators", sponsor: "Sponsors", cro: "CRO", smo: "SMO", site: "Site team",
-};
-
 function initials(member: Pick<TeamMember, "full_name" | "avatar_initials">) {
   if (member.avatar_initials) return member.avatar_initials;
   return (member.full_name || "?")
@@ -98,6 +93,39 @@ export default function Team() {
   }, [load]);
 
   const canInvite = Boolean(user?.org_admin);
+
+  // People invited and not joined yet: only the organization's administrator sees them.
+  const { orgId, orgType } = useOrgContext(canInvite);
+  const [invited, setInvited] = useState<OrgMember[]>([]);
+  const [busyInvite, setBusyInvite] = useState("");
+  const [inviteNote, setInviteNote] = useState("");
+  const [cancelling, setCancelling] = useState<OrgMember | null>(null);
+  const [cancelError, setCancelError] = useState("");
+  const loadInvited = useCallback(async () => {
+    if (!orgId) return;
+    try {
+      const rows = (await api.get<OrgMember[]>(`/org/${orgId}/members`)).data;
+      setInvited((Array.isArray(rows) ? rows : []).filter((row) => row.invitation_id));
+    } catch { /* the member list above still shows */ }
+  }, [orgId]);
+  useFocusEffect(useCallback(() => { void loadInvited(); }, [loadInvited]));
+
+  const onInvite = async (row: OrgMember, action: "resend" | "cancel") => {
+    setBusyInvite(row.id);
+    setInviteNote("");
+    setCancelError("");
+    try {
+      await api.post(`/invitations/${row.invitation_id}/${action}`);
+      setInviteNote(action === "resend" ? `Invitation sent again to ${row.email}.` : `Invitation for ${row.email} cancelled.`);
+      setCancelling(null);
+      await loadInvited();
+    } catch (e) {
+      if (action === "cancel") setCancelError(errorText(e, "Couldn't cancel the invitation."));
+      else setInviteNote(errorText(e, "Couldn't send the invitation again."));
+    } finally {
+      setBusyInvite("");
+    }
+  };
 
   const allMembers = useMemo<TeamMember[]>(() => {
     if (!user) return members;
@@ -176,34 +204,8 @@ export default function Team() {
           adminLabel={user?.role === "smo" ? "SMO Admin" : user?.role === "site" ? "Site Admin" : "Org Admin"}
         />
 
-        <View style={s.search}>
-          <Search size={17} color={colors.mutedFg} />
-          <TextInput
-            testID="team-search"
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search by name"
-            placeholderTextColor={colors.mutedFg}
-            autoCapitalize="none"
-            style={s.searchInput}
-          />
-        </View>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={s.filters}
-        >
-          <FilterChip label={`All ${allMembers.length}`} active={role === "all"} onPress={() => setRole("all")} />
-          {roles.map((item) => (
-            <FilterChip
-              key={item}
-              label={`${roleFilter[item]} ${allMembers.filter((member) => member.role === item).length}`}
-              active={role === item}
-              onPress={() => setRole(item)}
-            />
-          ))}
-        </ScrollView>
+        <SearchBox testID="team-search" value={query} onChange={setQuery} placeholder="Search by name" />
+        <Chips value={role} onChange={setRole} items={[{ key: "all", label: `All ${allMembers.length}` }, ...roles.map((item) => ({ key: item, label: `${roleMany(item)} ${allMembers.filter((member) => member.role === item).length}` }))]} />
 
         {loading ? (
           <View style={s.loading}>
@@ -249,8 +251,8 @@ export default function Team() {
                             <Body weight="600" numberOfLines={1} style={s.memberName}>{name}</Body>
                             {isYou ? <View style={s.youPill}><Small weight="700" color={colors.primary}>You</Small></View> : null}
                           </View>
-                          <Small numberOfLines={1} style={s.meta}>{roleLabel[member.role] || member.role.toUpperCase()}</Small>
-                          {detail && detail !== roleLabel[member.role] ? <Small numberOfLines={1}>{detail}</Small> : null}
+                          <Small numberOfLines={1} style={s.meta}>{roleOne(member.role)}</Small>
+                          {detail && detail !== roleOne(member.role) ? <Small numberOfLines={1}>{detail}</Small> : null}
                         </View>
                       </Pressable>
                       {!isYou ? (
@@ -276,6 +278,29 @@ export default function Team() {
           ))
         )}
 
+        {invited.length || inviteNote ? (
+          <View testID="team-group-invited" style={s.group}>
+            <Body weight="600" style={s.groupTitle}>Invited, not joined yet</Body>
+            {inviteNote ? <Small testID="invite-note" style={s.inviteNote}>{inviteNote}</Small> : null}
+            {invited.length ? (
+              <View style={s.list}>
+                {invited.map((row, index) => (
+                  <View key={row.id} style={[s.invitedRow, index > 0 && s.memberLine]}>
+                    <Body weight="600" numberOfLines={1}>{row.name || row.email}</Body>
+                    <Small numberOfLines={1}>
+                      {[roleOne(row.role), row.name ? row.email : "", row.site].filter(Boolean).join(" · ")}
+                    </Small>
+                    <ActionRow status={memberState(row)} tone={row.status === "invite_expired" ? colors.destructive : colors.warning}>
+                      <TextAction label={busyInvite === row.id && !cancelling ? "Sending…" : "Send again"} disabled={!!busyInvite} testID={`team-resend-${row.invitation_id}`} onPress={() => void onInvite(row, "resend")} />
+                      <TextAction label="Cancel invitation" destructive disabled={!!busyInvite} testID={`team-cancel-${row.invitation_id}`} onPress={() => { setCancelError(""); setCancelling(row); }} />
+                    </ActionRow>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+
         {canInvite ? (
           <Button
             testID="invite-member"
@@ -286,23 +311,35 @@ export default function Team() {
             Invite a member
           </Button>
         ) : null}
+        {canInvite && orgType ? (
+          <Pressable
+            testID="open-org-admin"
+            accessibilityRole="button"
+            onPress={() => router.push(consoleRouteForType(orgType) as never)}
+            style={({ pressed }) => [s.adminLink, pressed && { opacity: 0.7 }]}
+          >
+            <ShieldCheck size={17} color={colors.primary} />
+            <Body weight="600" color={colors.primary}>Open organization admin</Body>
+          </Pressable>
+        ) : null}
       </ScrollView>
+      {cancelling ? (
+        <BlurCard
+          testID="cancel-invitation"
+          icon={TicketX}
+          tone={colors.destructive}
+          title="Cancel this invitation?"
+          message={`The code sent to ${cancelling.email || cancelling.name} stops working. You can invite this person again later.`}
+          error={cancelError}
+          busy={!!busyInvite}
+          actions={[
+            { label: busyInvite ? "Cancelling…" : "Yes, cancel it", go: () => void onInvite(cancelling, "cancel") },
+            { label: "Keep the invitation", go: () => setCancelling(null) },
+          ]}
+          onBack={() => { if (!busyInvite) setCancelling(null); }}
+        />
+      ) : null}
     </ScreenContainer>
-  );
-}
-
-function FilterChip({ label, active, onPress }: {
-  label: string;
-  active: boolean;
-  onPress: () => void;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      style={[s.filter, active && s.filterActive]}
-    >
-      <Small color={active ? colors.primaryFg : colors.mutedFg}>{label}</Small>
-    </Pressable>
   );
 }
 
@@ -316,34 +353,6 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  search: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 13,
-    minHeight: 46,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radii.lg,
-    backgroundColor: colors.card,
-  },
-  searchInput: {
-    flex: 1,
-    color: colors.foreground,
-    fontFamily: fonts.regular,
-    fontSize: 14,
-    paddingVertical: 10,
-  },
-  filters: { gap: 8, paddingVertical: 12 },
-  filter: {
-    paddingHorizontal: 13,
-    paddingVertical: 8,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radii.pill,
-    backgroundColor: colors.card,
-  },
-  filterActive: { backgroundColor: colors.primary, borderColor: colors.primary },
   group: { marginTop: spacing.sm, marginBottom: spacing.md },
   groupTitle: { marginBottom: 10 },
   list: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, borderRadius: 18, paddingHorizontal: 14 },
@@ -373,4 +382,7 @@ const s = StyleSheet.create({
   meta: { marginTop: 2 },
   messageButton: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center", backgroundColor: colors.secondary },
   inviteButton: { marginTop: spacing.md },
+  inviteNote: { marginBottom: 8 },
+  invitedRow: { paddingVertical: 12, gap: 2 },
+  adminLink: { minHeight: 48, marginTop: spacing.sm, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
 });

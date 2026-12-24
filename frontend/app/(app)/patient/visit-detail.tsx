@@ -7,6 +7,7 @@ import { colors, spacing, radii, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Card, Button } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
+import { visitDays, visitStatus } from "@/src/features/patient/visitStatus";
 import { fetchMyBriefVisit } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";
@@ -119,18 +120,18 @@ export default function VisitDetail() {
         <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
             <Eyebrow color={colors.overlay25}>{protocol || "Trial"}</Eyebrow>
-            <View style={s.chip}><Small weight="700" color={colors.primaryFg} style={{ textTransform: "capitalize" }}>{visit.status === "upcoming" ? "Upcoming" : done ? "Completed ✓" : "Scheduled"}</Small></View>
+            <View style={s.chip}><Small weight="700" color={colors.primaryFg}>{visitStatus(visit).label}</Small></View>
           </View>
           <H1 color={colors.primaryFg} style={{ marginTop: spacing.sm, fontSize: 20 }}>Visit {visit.visit_number} · {visit.name}</H1>
           <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", marginTop: spacing.sm }}>
             <View style={s.chipSm}><CalIcon size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} weight="700">{fmtScheduleDate(visit.scheduled_date)}</Small></View>
             {!!scheduledTime && <View style={s.chipSm}><Clock size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} weight="700">{scheduledTime}</Small></View>}
-            <View style={s.chipSm}><Small color={colors.primaryFg} weight="700">{formatVisitTiming(visit)}</Small></View>
+            {!!formatVisitTiming(visit, "") && <View style={s.chipSm}><Small color={colors.primaryFg} weight="700">{formatVisitTiming(visit, "")}</Small></View>}
             {!!site && <View style={s.chipSm}><Building2 size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} weight="700">{site}</Small></View>}
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: spacing.sm }}>
             <Info size={14} color={colors.primaryFg} />
-            <Small color={colors.primaryFg}>Visit window: {windowLabel}</Small>
+            <Small color={colors.primaryFg}>{visitDays(visit) || `Visit window: ${windowLabel}`}</Small>
           </View>
           {!!siteLine && (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: spacing.sm }}>

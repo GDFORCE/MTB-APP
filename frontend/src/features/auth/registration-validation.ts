@@ -33,6 +33,8 @@ function checkNsn(dial: string, digits: string): boolean {
 function nationalDigits(value: string, dial: string) {
   let digits = value.replace(/\D/g, "");
   if (digits.startsWith(`00${dial}`)) digits = digits.slice(2 + dial.length);
+  // 9123456789 is a whole Indian number that happens to start with 91.
+  else if ((dial === "91" || dial.startsWith("1")) && checkNsn(dial, digits)) return digits;
   else if (digits.startsWith(dial) && digits.length > dial.length + 4) digits = digits.slice(dial.length);
   if (digits.length > 1 && digits.startsWith("0")) digits = digits.replace(/^0+/, "");
   return digits;
@@ -103,6 +105,7 @@ export function validateRegistration(
 
   const errors: RegistrationErrors = {};
   required(fields, errors, "fullName", "Full name");
+  if (!errors.fullName && !/\p{L}/u.test(fields.fullName)) errors.fullName = "Enter your full name in letters.";
 
   if (!normalized.phone) {
     errors.phone = fields.phone?.trim() ? phoneHint(phoneCountry) : "Phone number is required.";
@@ -128,6 +131,7 @@ export function validateRegistration(
   } else {
     required(fields, errors, "designation", "Designation");
     required(fields, errors, "orgName", variant === "smo" ? "SMO name" : "Organization name");
+    if (!errors.orgName && !/[\p{L}\p{N}]/u.test(fields.orgName)) errors.orgName = "Enter the name in letters or numbers.";
     required(fields, errors, "orgAddress", variant === "smo" ? "SMO address" : "Organization address");
     if (variant === "site") {
       required(fields, errors, "hospitalType", "Hospital type");

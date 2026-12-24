@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -13,7 +13,9 @@ import { Body, Button, Card, Eyebrow, Small } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
-import { useOrgContext } from "@/src/components/org-admin-kit";
+import { useOrgContext, type OrgSite } from "@/src/components/org-admin-kit";
+import { HospitalPicker } from "@/src/features/org-admin/MembersTab";
+import { errorText } from "@/src/api/errorText";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
 
@@ -21,7 +23,7 @@ type InviteRole = "pi" | "crc" | "sponsor" | "cro";
 
 const roleNames: Record<InviteRole, string> = {
   pi: "Principal Investigator",
-  crc: "Research Coordinator",
+  crc: "Study Coordinator",
   sponsor: "Sponsor",
   cro: "CRO",
 };
@@ -48,6 +50,16 @@ export default function InviteMember() {
   const [designation, setDesignation] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  // An SMO's people work at one or more of its hospitals, or in its office; everyone else works at the organization itself.
+  const isSmo = orgType === "smo";
+  const [sites, setSites] = useState<string[] | null>(null);
+  const [places, setPlaces] = useState<string[]>([]);
+  useEffect(() => {
+    if (!isSmo || !orgId) return;
+    api.get<OrgSite[]>(`/org/${orgId}/sites`)
+      .then((r) => setSites(r.data.map((x) => x.name)))
+      .catch((e) => setError(errorText(e, "Couldn't load your hospitals. Go back and try again.")));
+  }, [isSmo, orgId]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [invite, setInvite] = useState<{
@@ -72,6 +84,10 @@ export default function InviteMember() {
       setError(orgError || "Your organization is still loading. Please try again.");
       return;
     }
+    if (isSmo && !places.length) {
+      setError("Choose where this person works.");
+      return;
+    }
     setLoading(true);
     setError("");
     try {
@@ -81,6 +97,7 @@ export default function InviteMember() {
         email: normalizedEmail || undefined,
         phone: normalizedPhone || undefined,
         role,
+        sites: isSmo ? places : undefined,
       };
       const response = await api.post(`/org/${orgId}/members/invite`, payload);
       setInvite(response.data);
@@ -150,6 +167,7 @@ export default function InviteMember() {
               setDesignation("");
               setEmail("");
               setPhone("");
+              setPlaces([]);
             }}
           >
             Invite another member
@@ -239,6 +257,13 @@ export default function InviteMember() {
             keyboardType="phone-pad"
             testID="member-invite-phone"
           />
+          {isSmo && sites ? (
+            <View style={s.field}>
+              <Small color={colors.foreground} style={s.fieldLabel}>Where does this person work?</Small>
+              <Small style={{ marginBottom: 10 }}>Tick one or more hospitals.</Small>
+              <HospitalPicker sites={sites} value={places} onChange={(x) => { setPlaces(x); setError(""); }} />
+            </View>
+          ) : null}
           {isOrgAdmin && orgError ? (
             <Small color={colors.destructive} style={s.error}>
               {orgError}

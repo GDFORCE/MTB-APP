@@ -137,7 +137,9 @@ export function flagEmoji(code: string): string {
  * Calling codes are 1–4 digits, so we match longest-first.
  */
 export function splitE164(value = ""): { country: Country; national: string } {
-  const digits = String(value).replace(/\D/g, "");
+  // Without a "+", a leading 00 means abroad and a leading 0 is only the Indian trunk 0.
+  const typed = String(value).replace(/\D/g, "");
+  const digits = /^\s*\+/.test(String(value)) ? typed : typed.replace(/^00/, "").replace(/^0(?=\d{10}$)/, "");
   if (String(value).trim().startsWith("+") || digits.length > 10) {
     for (let len = 4; len >= 1; len--) {
       const hit = BY_DIAL[digits.slice(0, len)];

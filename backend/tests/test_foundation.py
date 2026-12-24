@@ -604,7 +604,7 @@ class TestAddPatientFields:
                 r = await cli.post('/api/patients', headers=headers, json={
                     'full_name': f'Fields Patient {RUN_ID}',
                     'email': f'test-{RUN_ID}-fields@example.com',
-                    'phone': '+910000000000', 'trial_id': trial_id,
+                    'phone': '+919000000001', 'trial_id': trial_id,
                     'subject_id': subj, 'dob': '1990-01-01', 'gender': 'Female',
                     'language': 'Hindi', 'avatar_initials': 'FPT',
                     'baseline_date': baseline,

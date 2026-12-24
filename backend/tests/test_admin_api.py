@@ -234,6 +234,28 @@ class TestAdminUsers:
                 assert patient['full_name'] not in str(masked)
         run(flow())
 
+    def test_the_password_email_opens_from_any_mail_app(self, monkeypatch):
+        import admin_routes
+        import otp_service
+        token = 'T' * 43
+        monkeypatch.delenv('PASSWORD_RESET_URL', raising=False)
+        monkeypatch.delenv('RENDER_EXTERNAL_URL', raising=False)
+        assert admin_routes._password_link(token) == f'mytrialboard://reset-password?token={token}'
+        monkeypatch.setenv('RENDER_EXTERNAL_URL', 'https://api.example.com')
+        link = admin_routes._password_link(token)
+        assert link == f'https://api.example.com/api/open/password#token={token}'
+        subject, text, html = otp_service.build_password_email(link, admin_routes.ACCOUNT_SETUP_TTL_MIN, 'Kiran <b>Das')
+        assert 'account is ready' in subject and link in text and f'href="{link}"' in html
+        assert '3 days' in text and 'Kiran &lt;b&gt;Das' in html
+        assert '30 minutes' in otp_service.build_password_email(link, 30)[1]
+
+        async def flow():
+            async with make_client() as cli:
+                page = await cli.get('/api/open/password')
+                assert page.status_code == 200 and page.headers['content-type'].startswith('text/html')
+                assert 'mytrialboard://reset-password?token=' in page.text
+        run(flow())
+
     def test_create_user_with_invite(self, actors, monkeypatch):
         """Admin user creation NEVER returns a credential — it emails a
         single-use setup link and reports only masked delivery metadata."""
@@ -241,7 +263,7 @@ class TestAdminUsers:
         sent = []
         monkeypatch.setattr(
             otp_service, 'send_password_reset_email',
-            lambda email, link, ttl: sent.append((email, link, ttl)))
+            lambda email, link, ttl, **k: sent.append((email, link, ttl)))
         async def flow():
             async with make_client() as cli:
                 email = f'adm-{RUN_ID}-created@example.com'
@@ -251,7 +273,8 @@ class TestAdminUsers:
                 assert r.status_code == 200, r.text
                 j = r.json()
                 assert j['user']['status'] == 'Pending Verification'
-                assert j['invitation'] and j['invitation']['invite_link']
+                # The setup link is the way in: a sign-up code would find the email taken.
+                assert 'invitation' not in j
                 # No plaintext credential anywhere in the response.
                 assert 'temp_password' not in r.text
                 setup = j['password_setup']
@@ -273,7 +296,7 @@ class TestAdminUsers:
         """If the setup email cannot be delivered, no orphan user, invitation,
         or reset token may remain."""
         import otp_service
-        def boom(email, link, ttl):
+        def boom(email, link, ttl, **k):
             raise otp_service.OTPDeliveryError('smtp down')
         monkeypatch.setattr(otp_service, 'send_password_reset_email', boom)
         async def flow():
@@ -358,7 +381,7 @@ class TestAdminUsers:
         sent = []
         monkeypatch.setattr(
             otp_service, 'send_password_reset_email',
-            lambda email, link, ttl: sent.append((email, link, ttl)))
+            lambda email, link, ttl, **k: sent.append((email, link, ttl)))
         NEW_PW = f'NewPassw0rd!{RUN_ID}'
         def token_of(link):
             return link.split('token=')[1]
@@ -509,8 +532,12 @@ class TestAdminOrgs:
     def test_duplicates_detects_normalized_collisions(self, actors):
         h = actors['admin1'][1]
         self._mk_org(h, f'ADMORG-{RUN_ID} Dup Hospital')
-        self._mk_org(h, f'admorg-{RUN_ID} dup  hospital')
         async def flow():
+            # Only rows from before the name check can clash: a second one is refused now.
+            twin = {'id': str(uuid.uuid4()), 'name': f'admorg-{RUN_ID} dup  hospital', 'type': 'site',
+                    'status': 'Active', 'created_at': server.now()}
+            _org_ids.append(twin['id'])
+            await server.db.organizations.insert_one(twin)
             async with make_client() as cli:
                 r = await cli.get('/api/admin/organizations/duplicates', headers=h)
                 assert r.status_code == 200, r.text

@@ -11,6 +11,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -18,11 +19,13 @@ import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Circle } from "react-native-svg";
 import {
-  Activity, AlertTriangle, Bell, Check, ChevronRight, Clock,
+  AlertTriangle, Bell, Check, ChevronRight, Clock,
   MessageCircle, RefreshCw, WifiOff,
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { MyTrialsCard } from "@/src/features/patient/components/MyTrialsCard";
+import { activeTrialId, fetchMyTrials, type MyTrials } from "@/src/features/patient/myTrials";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
@@ -34,12 +37,11 @@ const C = {
   dawnFrom: "#2A6FD0", dawnMid: "#1B5FC1", dawnTo: "#0D2A4F",
 };
 const DAWN = [C.dawnFrom, C.dawnMid, C.dawnTo] as const;
-type SourceKey = "visits" | "notifications" | "adherence" | "trial";
+type SourceKey = "visits" | "notifications" | "trial";
 type SourceState = Record<SourceKey, "loading" | "ready" | "error">;
 const INITIAL_SOURCES: SourceState = {
   visits: "loading",
   notifications: "loading",
-  adherence: "loading",
   trial: "loading",
 };
 
@@ -83,8 +85,8 @@ export default function PatientDashboard() {
   const unread = useUnreadCount();
   const [visits, setVisits] = useState<any[]>([]);
   const [notifs, setNotifs] = useState<any[]>([]);
-  const [adherence, setAdherence] = useState<any>(null);
   const [trial, setTrial] = useState<any>(null);
+  const [mine, setMine] = useState<MyTrials | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -93,20 +95,18 @@ export default function PatientDashboard() {
 
   const load = useCallback(async (refresh = false) => {
     if (refresh) setRefreshing(true);
-    else setLoading(true);
     setError("");
-    const [visitResult, notificationResult, adherenceResult, trialResult] = await Promise.allSettled([
+    const [visitResult, notificationResult, trialResult, mineResult] = await Promise.allSettled([
       // A patient on the trial's reviewed protocol schedule has no visit rows on
       // the server; their visits are computed from their record instead.
       fetchMyVisits(),
       api.get("/notifications"),
-      api.get("/adherence"),
       api.get("/trials"),
+      fetchMyTrials(),
     ]);
     const nextSources: SourceState = {
       visits: visitResult.status === "fulfilled" ? "ready" : "error",
       notifications: notificationResult.status === "fulfilled" ? "ready" : "error",
-      adherence: adherenceResult.status === "fulfilled" ? "ready" : "error",
       trial: trialResult.status === "fulfilled" ? "ready" : "error",
     };
     const visitRows = visitResult.status === "fulfilled" && Array.isArray(visitResult.value.data)
@@ -118,9 +118,10 @@ export default function PatientDashboard() {
     if (notificationResult.status === "fulfilled") {
       setNotifs(Array.isArray(notificationResult.value.data) ? notificationResult.value.data : []);
     }
-    if (adherenceResult.status === "fulfilled") setAdherence(adherenceResult.value.data);
+    if (mineResult.status === "fulfilled") setMine(mineResult.value);
     if (trialResult.status === "fulfilled") {
-      const enrolledId = visitRows.find((row: any) => row.trial_id)?.trial_id;
+      // A patient whose visits have no dates yet is still in the trial.
+      const enrolledId = activeTrialId(mineResult.status === "fulfilled" ? mineResult.value : null) || visitRows.find((row: any) => row.trial_id)?.trial_id;
       const enrolledTrial = enrolledId
         ? trialRows.find((row: any) => row.id === enrolledId)
         : trialRows.length === 1 ? trialRows[0] : null;
@@ -128,7 +129,7 @@ export default function PatientDashboard() {
     }
     setSources(nextSources);
     if (Object.values(nextSources).every((state) => state === "error")) {
-      const rejected = [visitResult, notificationResult, adherenceResult, trialResult]
+      const rejected = [visitResult, notificationResult, trialResult]
         .find((result) => result.status === "rejected") as PromiseRejectedResult | undefined;
       setError(
         rejected?.reason?.response?.data?.detail
@@ -139,9 +140,7 @@ export default function PatientDashboard() {
     setRefreshing(false);
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useLive(load);
   useReconnect(load);
 
   const completed = visits.filter(v => v.status === "completed").length;
@@ -159,8 +158,6 @@ export default function PatientDashboard() {
   const initials = user?.avatar_initials
     || fullName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase()
     || "?";
-  const adherenceRate: number | null = sources.adherence === "ready"
-    ? adherence?.rate ?? null : null;
   const trialLine = sources.trial === "ready" && trial
     ? [trial.protocol_id, trial.condition].filter(Boolean).join(" · ") : "";
   const validNextDate = next?.scheduled_date ? new Date(next.scheduled_date) : null;
@@ -272,9 +269,6 @@ export default function PatientDashboard() {
                         : "No visit schedule has been published"}
                 </Text>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-                  {adherenceRate != null && (
-                    <View style={pst.chip}><Activity size={11} color={C.primaryFg} /><Text style={pst.chipText}>{adherenceRate}% adherence</Text></View>
-                  )}
                   {sources.visits === "ready" && next && daysToNext != null && <View style={pst.chip}><Text style={pst.chipText}>Next in {daysToNext} days</Text></View>}
                 </View>
               </View>
@@ -288,7 +282,7 @@ export default function PatientDashboard() {
             title="Dashboard unavailable"
             body={error}
             action="Retry"
-            onAction={() => void load()}
+            onAction={() => void load(true)}
             destructive
           />
         ) : partial ? (
@@ -309,6 +303,8 @@ export default function PatientDashboard() {
           />
         ) : null}
 
+        <MyTrialsCard mine={mine} onChanged={() => void load(true)} />
+
         {/* ── 01 · Next visit ── */}
         <DashboardReveal delay={40} reducedMotion={reducedMotion} style={{ paddingHorizontal: 16, marginTop: 20 }}>
           <SectionHead index="01" label="NEXT VISIT" />
@@ -317,7 +313,7 @@ export default function PatientDashboard() {
           ) : sources.visits === "error" ? (
             <SectionError label="visit schedule" onRetry={() => void load(true)} />
           ) : next && nextDate ? (
-          <Pressable testID="next-visit-card" onPress={() => next.kit ? router.push("/(app)/patient/my-visits") : router.push({ pathname: "/(app)/patient/visit-detail", params: { id: next.id } })}>
+          <Pressable testID="next-visit-card" onPress={() => router.push({ pathname: "/(app)/patient/visit-detail", params: { id: next.id } })}>
             <View style={pst.card}>
               <View style={{ flexDirection: "row", gap: 16 }}>
                 <LinearGradient colors={DAWN as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={pst.dateBlock}>
@@ -504,7 +500,6 @@ function sourceLabel(source: SourceKey) {
   return {
     visits: "Visit schedule",
     notifications: "Notifications",
-    adherence: "Medication adherence",
     trial: "Study details",
   }[source];
 }

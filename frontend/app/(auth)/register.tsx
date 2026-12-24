@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { View, Text, TextInput, StyleSheet, ScrollView, Pressable, Modal, KeyboardAvoidingView, Platform, ActivityIndicator, Linking } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter, useLocalSearchParams } from "expo-router";
+import { Redirect, useRouter, useLocalSearchParams } from "expo-router";
 import { Check, ClipboardCheck, ShieldCheck, Building2, Mail, ChevronDown } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
 import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
 import { codeExpiry } from "@/src/features/auth/otp-verify";
+import { heldInvite, keep, keptValue } from "@/src/features/auth/formMemory";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { AuthHeader } from "@/src/components/AuthHeader";
@@ -21,6 +22,7 @@ import {
 } from "@/src/features/auth/registration-validation";
 import { GoogleHospitalPrediction, GooglePlacePrediction, useGooglePlaces, useHospitalPlaces } from "@/src/features/auth/use-hospital-places";
 import { sanitizeAddress, sanitizeDesignation, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
+import { PrivacyPolicy } from "@/src/features/auth/PrivacyPolicy";
 import { DEFAULT_DEPARTMENT_OPTIONS, sameDepartment, withoutDuplicates } from "@/src/lib/departments";
 
 // ── Role → header label + which form variant to render ──────────────────────
@@ -28,6 +30,11 @@ const labelMap: Record<string, string> = {
   sponsor: "Sponsor", cro: "CRO", smo: "SMO",
   site: "Site / Hospital", pi: "Site / Hospital", crc: "Site / Hospital",
   patient: "Patient",
+};
+// What an invited person joins as; they are not registering the organization.
+const invitedAs: Record<string, string> = {
+  sponsor: "Sponsor", cro: "CRO", smo: "SMO Manager", site: "Site / Hospital administrator",
+  pi: "Principal Investigator (PI)", crc: "Research Team (CRC)", patient: "Patient",
 };
 function variantFor(role?: string): RegistrationVariant {
   if (role === "smo") return "smo";
@@ -85,7 +92,9 @@ interface Org { id: string; name: string; type: string; address?: string; contac
 // `department` (and `departmentOther`, when it is typed) is asked only where the person is a PI.
 type SmoHospital = { name: string; address: string; type: string; role: string; department: string; departmentOther: string; googlePlaceId?: string };
 const EMPTY_HOSPITAL: SmoHospital = { name: "", address: "", type: "", role: "", department: "", departmentOther: "" };
+type FormDraft = { fld: Record<string, string>; phoneCountry: string; smoHospitals: SmoHospital[] };
 const HOSPITAL_ROLES = ["PI", "Research Team", "Administrative"];
+const normalizeOrgName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
 // Map the selected role to the org `type` used to narrow the directory search.
 function orgTypeFor(role?: string): string | undefined {
   if (role === "sponsor") return "sponsor";
@@ -208,8 +217,9 @@ function SmoHospitalFields({
       <Field label="Hospital / Site Name" required error={submitted && !hospital.name.trim() ? "Hospital / site name is required." : undefined}>
         <Input
           value={hospital.name}
+          maxLength={200}
           onChangeText={(name) => {
-            onUpdate({ name: sanitizeOrgName(name), googlePlaceId: undefined });
+            onUpdate({ name: sanitizeOrgName(name), googlePlaceId: undefined, ...(hospital.googlePlaceId ? { address: "" } : {}) });
             setLookupError("");
             setShowSuggestions(true);
           }}
@@ -256,7 +266,7 @@ function SmoHospitalFields({
         )}
       </Field>
       <Field label="Hospital / Site Location" required error={submitted && !hospital.address.trim() ? "Hospital / site location is required." : undefined}>
-        <Input value={hospital.address} onChangeText={(address) => onUpdate({ address: sanitizeAddress(address) })} placeholder="Area, City" />
+        <Input value={hospital.address} maxLength={400} onChangeText={(address) => onUpdate({ address: sanitizeAddress(address) })} placeholder="Area, City" />
         {!!lookupError && <Small color={colors.destructive} style={f.fieldError}>{lookupError}</Small>}
       </Field>
     </>
@@ -319,31 +329,20 @@ function DepartmentFields({ value, options, submitted, onUpdate }: {
 }
 
 export default function Register() {
+  const { invited } = useLocalSearchParams<{ invited?: string }>();
+  // The invitation is kept in memory, not in the address: after a reload its code is entered again.
+  if (invited && !heldInvite()) return <Redirect href="/(auth)/join-invite" />;
+  return <RegisterForm />;
+}
+
+function RegisterForm() {
   const router = useRouter();
-  // `org`/`email` may arrive prefilled when the user came from an accepted invite.
+  const { role, invited } = useLocalSearchParams<{ role: string; invited?: string }>();
+  const [invite] = useState(() => (invited ? heldInvite() : null));
   const {
-    role,
-    org: orgParam,
-    email: emailParam,
-    fullName: fullNameParam,
-    designation: designationParam,
-    phone: phoneParam,
-    dob: dobParam,
-    gender: genderParam,
-    language: languageParam,
-    inviteToken,
-  } = useLocalSearchParams<{
-    role: string;
-    org?: string;
-    email?: string;
-    fullName?: string;
-    designation?: string;
-    phone?: string;
-    dob?: string;
-    gender?: string;
-    language?: string;
-    inviteToken?: string;
-  }>();
+    org: orgParam, email: emailParam, full_name: fullNameParam, designation: designationParam,
+    phone: phoneParam, dob: dobParam, gender: genderParam, language: languageParam, token: inviteToken,
+  } = invite || ({} as Partial<NonNullable<typeof invite>>);
   const variant = variantFor(role);
   const isPatient = variant === "patient";
   const isInvite = !!inviteToken;
@@ -358,10 +357,14 @@ export default function Register() {
     : organizationRegistrationInstructions;
   const inviteEmailLocked = isInvite && !!emailParam;
   const orgNoun = variant === "site" ? "site" : variant === "smo" ? "SMO" : "organization";
-  const entityLabel = labelMap[role as string] || "Sponsor";
+  const entityLabel = (isInvite && invitedAs[role as string]) || labelMap[role as string] || "Sponsor";
+  // Going back to "I am joining as" and returning finds the form as it was left.
+  const memory = `form:${role}`;
+  const [draft] = useState(() => (isInvite ? undefined : keptValue<FormDraft>(memory)));
   const needsSmoHospitals = variant === "smo" && !isInvite;
 
   const [fld, setFld] = useState<Record<string, string>>(() => {
+    if (draft) return draft.fld;
     const base = initFields(variant);
     // Invite prefills are real user data (not demo defaults) — always apply them.
     if (orgParam) base.orgName = String(orgParam);
@@ -378,12 +381,15 @@ export default function Register() {
   // Dialling country for the phone field, kept beside `fld` because `initFields`
   // blanks every shape key and this one needs a real default.
   const [phoneCountry, setPhoneCountry] = useState(
-    () => (phoneParam ? splitE164(String(phoneParam)).country.code : DEFAULT_COUNTRY_CODE),
+    () => draft?.phoneCountry || (phoneParam ? splitE164(String(phoneParam)).country.code : DEFAULT_COUNTRY_CODE),
   );
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
   const [availabilityErrors, setAvailabilityErrors] = useState<RegistrationErrors>({});
-  const [smoHospitals, setSmoHospitals] = useState<SmoHospital[]>([EMPTY_HOSPITAL]);
+  const [smoHospitals, setSmoHospitals] = useState<SmoHospital[]>(draft?.smoHospitals || [EMPTY_HOSPITAL]);
+  useEffect(() => {
+    if (!isInvite) keep(memory, { fld, phoneCountry, smoHospitals } satisfies FormDraft);
+  }, [isInvite, memory, fld, phoneCountry, smoHospitals]);
   const [departmentOptions, setDepartmentOptions] = useState(DEFAULT_DEPARTMENT_OPTIONS);
   const up = (k: string) => (v: string) => {
     setFld((s) => ({ ...s, [k]: v }));
@@ -538,9 +544,13 @@ export default function Register() {
     ? typedDepartmentMissing(fld)
     : needsSmoHospitals && smoHospitals.some(typedDepartmentMissing);
   // Everything still in the way of Continue, in words, so that pressing it always gets an answer.
+  const hospitalNames = smoHospitals.map((hospital) => `${normalizeOrgName(hospital.name)}|${normalizeOrgName(hospital.address)}`);
+  const sameHospitalTwice = needsSmoHospitals && smoHospitals.some((hospital, i) =>
+    !!hospital.name.trim() && hospitalNames.indexOf(hospitalNames[i]) !== i);
   const problems = [
     ...Object.values({ ...validation.errors, ...availabilityErrors }),
     !smoHospitalsValid && "Complete the name, location, type and role of every hospital.",
+    sameHospitalTwice && "The same hospital is entered twice. Remove one.",
     customDepartmentMissing && "Department is required.",
     !termsAccepted && "Please accept the Terms & Conditions to continue.",
     !declarationAccepted && "Please accept the declaration to continue.",
@@ -548,7 +558,6 @@ export default function Register() {
   const canContinue = problems.length === 0;
   const fieldError = (key: keyof RegistrationErrors) =>
     availabilityErrors[key] || (submitted || touched[key] ? validation.errors[key] : undefined);
-  const normalizeOrgName = (name: string) => name.trim().replace(/\s+/g, " ").toLowerCase();
   const matchedOrg = existingOrgMatch
     || orgMatches.find((o) => normalizeOrgName(o.name) === normalizeOrgName(fld.orgName || ""))
     || null;
@@ -701,7 +710,11 @@ export default function Register() {
 
   const onOrgNameChange = (raw: string) => {
     const v = sanitizeOrgName(raw);
-    setFld((s) => ({ ...s, orgName: v, googlePlaceId: "", addressSource: "manual" }));
+    // Another name typed by hand is another place: Google's address for the first one goes.
+    setFld((s) => ({
+      ...s, orgName: v, googlePlaceId: "", addressSource: "manual",
+      orgAddress: s.addressSource === "google_places" ? "" : s.orgAddress,
+    }));
     setTouched((current) => ({ ...current, orgName: true }));
     setExistingOrgMatch(null);
     setGoogleOrgLookupError("");
@@ -803,17 +816,18 @@ export default function Register() {
           <Rise delay={150}>
             <View style={f.entityBadge}>
               <View style={f.entityIcon}><Building2 size={18} color={colors.accent} /></View>
-              <View>
-                <Text style={f.entityKicker}>Registering as</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={f.entityKicker}>{isInvite ? "You are invited as" : "Registering as"}</Text>
                 <Text style={f.entityLabel}>{entityLabel}</Text>
+                {isInvite && !!orgParam && <Small>{orgParam}</Small>}
               </View>
             </View>
           </Rise>
 
           <Rise delay={200}>
             {/* Common identity fields */}
-            <Field label="Full Name" required error={fieldError("fullName")}><Input value={fld.fullName} onChangeText={(v) => up("fullName")(sanitizeName(v))} style={fieldError("fullName") && f.inputError} /></Field>
-            {!isPatient && <Field label="Designation" required error={fieldError("designation")}><Input value={fld.designation} onChangeText={(v) => up("designation")(sanitizeDesignation(v))} style={fieldError("designation") && f.inputError} /></Field>}
+            <Field label="Full Name" required error={fieldError("fullName")}><Input value={fld.fullName} maxLength={120} onChangeText={(v) => up("fullName")(sanitizeName(v))} style={fieldError("fullName") && f.inputError} /></Field>
+            {!isPatient && <Field label="Designation" required error={fieldError("designation")}><Input value={fld.designation} maxLength={120} onChangeText={(v) => up("designation")(sanitizeDesignation(v))} style={fieldError("designation") && f.inputError} /></Field>}
 
             {isPatient ? (
               <>
@@ -893,6 +907,7 @@ export default function Register() {
                 <Field label={variant === "smo" ? "SMO Name" : "Organization Name"} required error={fieldError("orgName")}>
                   <Input
                     value={fld.orgName}
+                    maxLength={200}
                     onChangeText={isInvite ? undefined : onOrgNameChange}
                     onFocus={isInvite ? undefined : () => setShowOrgSuggestions(true)}
                     editable={!isInvite}
@@ -955,7 +970,7 @@ export default function Register() {
                 {!isInvite && (
                   <>
                     <Field label={variant === "smo" ? "SMO Address" : "Organization Address"} required error={fieldError("orgAddress")}>
-                      <Input value={fld.orgAddress} onChangeText={(v) => up("orgAddress")(sanitizeAddress(v))} multiline placeholder="Building / Street, City, State, PIN" style={[{ height: 64, textAlignVertical: "top" }, fieldError("orgAddress") && f.inputError]} />
+                      <Input value={fld.orgAddress} maxLength={400} onChangeText={(v) => up("orgAddress")(sanitizeAddress(v))} multiline placeholder="Building / Street, City, State, PIN" style={[{ height: 64, textAlignVertical: "top" }, fieldError("orgAddress") && f.inputError]} />
                       {!!googleOrgLookupError && <Small color={colors.destructive} style={f.fieldError}>{googleOrgLookupError}</Small>}
                     </Field>
 
@@ -1086,6 +1101,7 @@ export default function Register() {
           ))}
           <View style={f.quote}>
             <Small color={colors.foreground} style={{ lineHeight: 21 }}>{declarationText}</Small>
+            <PrivacyPolicy />
           </View>
         </ScrollView>
         <View style={f.organizationNoticeFooter}>
@@ -1098,9 +1114,9 @@ export default function Register() {
       {/* Declaration */}
       <ModalCard visible={showDeclaration} dismissible={false} onClose={() => router.back()}>
         <ModalHead icon={<ShieldCheck size={24} color={colors.primary} />} eyebrow="Please confirm" title="Declaration" subtitle="Read and confirm the statement below to continue." />
-        <View style={{ paddingHorizontal: spacing.lg }}>
-          <View style={f.quote}><Small color={colors.foreground} style={{ lineHeight: 21 }}>{declarationText}</Small></View>
-        </View>
+        <ScrollView style={f.organizationNoticeScroll} contentContainerStyle={{ paddingHorizontal: spacing.lg }}>
+          <View style={f.quote}><Small color={colors.foreground} style={{ lineHeight: 21 }}>{declarationText}</Small><PrivacyPolicy /></View>
+        </ScrollView>
         <View style={{ padding: spacing.lg }}>
           <Pressable onPress={() => { setDeclarationAccepted(true); setShowDeclaration(false); }} style={[f.cta, { backgroundColor: colors.primary }]}>
             <Text style={{ fontFamily: fonts.bold, fontSize: 14, color: colors.primaryFg }}>I Agree & Confirm</Text>
@@ -1128,6 +1144,7 @@ export default function Register() {
               <Small style={{ lineHeight: 20 }}>{block.body}</Small>
             </View>
           ))}
+          <PrivacyPolicy />
         </ScrollView>
         <View style={f.organizationNoticeFooter}>
           <Pressable

@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ActivityIndicator, BackHandler, FlatList, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AlertTriangle, ArrowRight, CalendarCheck, ChevronLeft, ChevronRight, Download, FlaskConical, Lock, Menu, Search, SlidersHorizontal, User, UserCog, Users, X } from "lucide-react-native";
+import { ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Small } from "@/src/components/ui";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -21,6 +22,8 @@ const GROUP_LABEL: Record<Group, string> = { day: "Day", patient: "Patient", per
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 type Kind = Scope["kind"] | "history";
 type Fixed = { by: "person" | "organization" | "patient"; id: string; label: string };
+/** Another page that shows the Audit Trail as one of its tabs: its header, and what stands under it. */
+type Frame = { eyebrow: string; title: string; below: React.ReactNode };
 const count = (n: number) => `${n} ${n === 1 ? "action" : "actions"}`;
 const initials = (name: string) => name.replace(/^(Dr|Mr|Mrs|Ms)\.?\s+/i, "").split(/\s+/).map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 const failText = (e: any, fallback: string) => typeof e?.response?.data?.detail === "string" ? e.response.data.detail : fallback;
@@ -33,14 +36,16 @@ function useBack(onBack?: () => void) {
   }, [onBack]);
 }
 
-function Header({ eyebrow, title, onBack, onMenu, onDownload, downloading }: { eyebrow: string; title: string; onBack?: () => void; onMenu?: () => void; onDownload?: () => void; downloading?: boolean }) {
+function Header({ eyebrow, title, onBack, onMenu, onDownload, downloading, frame }: { eyebrow: string; title: string; onBack?: () => void; onMenu?: () => void; onDownload?: () => void; downloading?: boolean; frame?: Frame }) {
+  const save = onDownload ? <Pressable testID="audit-download" accessibilityRole="button" disabled={downloading} onPress={onDownload} style={s.download}>
+    {downloading ? <ActivityIndicator size="small" color={colors.white} /> : <Download size={16} color={colors.white} />}<Small weight="700" color={colors.white}>Download</Small></Pressable> : null;
+  if (frame) return <><ScreenHeader eyebrow={frame.eyebrow} title={frame.title} onBack={onBack} right={save} />{frame.below}</>;
   return (
     <View style={s.header}>
       <Pressable testID={onMenu ? "admin-menu" : "audit-back"} accessibilityRole="button" accessibilityLabel={onMenu ? "Menu" : "Back"} hitSlop={8} onPress={onMenu || onBack} style={s.back}>
         {onMenu ? <Menu size={20} color={colors.white} /> : <ChevronLeft size={22} color={colors.white} />}</Pressable>
       <View style={{ flex: 1, minWidth: 0 }}><Text numberOfLines={1} style={s.eyebrow}>{eyebrow.toUpperCase()}</Text><Text numberOfLines={1} style={s.title}>{title}</Text></View>
-      {onDownload ? <Pressable testID="audit-download" accessibilityRole="button" disabled={downloading} onPress={onDownload} style={s.download}>
-        {downloading ? <ActivityIndicator size="small" color={colors.white} /> : <Download size={16} color={colors.white} />}<Small weight="700" color={colors.white}>Download</Small></Pressable> : null}
+      {save}
     </View>
   );
 }
@@ -65,6 +70,7 @@ function Row({ row, line, inside, who, org, onPress }: { row: Entry; line: boole
           <Small style={{ fontSize: 12 }}>{inside === "day" ? timeText(at) : `${dayText(row.at)}, ${timeText(at)}`}</Small>
         </View>
         {about ? <Small style={{ marginTop: 2 }}>{about}</Small> : null}
+        {!about && !first && row.detail ? <Small style={{ marginTop: 2 }}>{row.detail}</Small> : null}
         {first ? <View style={s.change}>
           {first.from !== null && first.to !== null ? <><Small numberOfLines={1} style={{ textDecorationLine: "line-through", flexShrink: 1 }}>{valueText(first.from) || "Empty"}</Small><Small>→</Small></> : null}
           <Small numberOfLines={1} weight="700" color={colors.foreground} style={{ flexShrink: 1 }}>{first.to === null ? first.what : valueText(first.to) || "Empty"}</Small>
@@ -110,8 +116,8 @@ type Line =
   | { type: "more"; key: string; group: GroupRow }
   | { type: "person"; key: string; group: GroupRow; first: boolean; last: boolean };
 
-function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu }: {
-  scope: Scope | null; kind: Kind; fixed?: Fixed; history?: string; start?: Filters; startArea?: Area | ""; onBack?: () => void; onMenu?: () => void;
+function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu, frame }: {
+  scope: Scope | null; kind: Kind; fixed?: Fixed; history?: string; start?: Filters; startArea?: Area | ""; onBack?: () => void; onMenu?: () => void; frame?: Frame;
 }) {
   const { user } = useAuth();
   const [filters, setFilters] = useState<Filters>({ ...(start ?? NO_FILTERS), ...(fixed ? { [fixed.by]: fixed.id } : {}) });
@@ -207,7 +213,7 @@ function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu }:
   return (
     <SafeAreaView edges={["top"]} style={[s.screen, fixed ? [StyleSheet.absoluteFill, { zIndex: 10, elevation: 10 }] : { flex: 1 }]}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-      <Header eyebrow={eyebrow} title={fixed?.label || (history ? name || "Patient" : "Audit Trail")} onBack={onBack} onMenu={onMenu} onDownload={everyone && !history ? save : undefined} downloading={download === "busy"} />
+      <Header eyebrow={eyebrow} title={fixed?.label || (history ? name || "Patient" : "Audit Trail")} onBack={onBack} onMenu={onMenu} onDownload={everyone && !history ? save : undefined} downloading={download === "busy"} frame={frame} />
       <View style={s.page}>
         {history ? null : <View style={[s.width, { padding: spacing.md, paddingBottom: 4, gap: 12 }]}>
           <View style={{ flexDirection: "row", gap: 10 }}>
@@ -235,7 +241,7 @@ function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu }:
   );
 }
 
-export function AuditTrail({ onBack, onMenu }: { onBack?: () => void; onMenu?: () => void }) {
+export function AuditTrail({ onBack, onMenu, frame }: { onBack?: () => void; onMenu?: () => void; frame?: Frame }) {
   const { user } = useAuth();
   const [scope, setScope] = useState<Scope | null>(null);
   // Until the server answers: the list itself is already right, only the group buttons wait.
@@ -245,7 +251,7 @@ export function AuditTrail({ onBack, onMenu }: { onBack?: () => void; onMenu?: (
     ask(5);
     return () => { live = false; };
   }, []);
-  return <List scope={scope} kind={scope?.kind ?? ((user?.role as string) === "admin" ? "admin" : "mine")} onBack={onBack} onMenu={onMenu} />;
+  return <List scope={scope} kind={scope?.kind ?? ((user?.role as string) === "admin" ? "admin" : "mine")} onBack={onBack} onMenu={onMenu} frame={frame} />;
 }
 
 /** Everyone's actions for one patient, for their PI and CRC. */

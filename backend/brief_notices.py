@@ -154,7 +154,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
                             and _d(v.get("date")) >= today)
             extra = f" Your {visit_label(follow[0][1])} is on {day_label(follow[0][0])}." if follow else ""
             out.append(notice("patient", "P14", f"P14:{(ended or {}).get('date') or 'ended'}", "Study participation ended",
-                              f"Thank you for taking part.{extra}", route="/(app)/patient/my-visits"))
+                              f"Thank you for taking part.{extra}", route="/(app)/patient/my-trial"))
 
     early = remind_days if isinstance(remind_days, int) and 2 <= remind_days <= 14 else VISIT_WEEK_DAYS
     # ---- every live visit

@@ -724,9 +724,9 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
 
     @router.get("/me/brief", dependencies=[Depends(roles("patient"))])
     async def read_mine(asOf: Optional[str] = Query(None), user=Depends(current_user)):
-        mine = await db.patients.find_one({"user_id": user["id"], "brief": {"$exists": True}}, {"_id": 0},
-                                          sort=[("created_at", -1)])
-        if not mine:
+        picked = await db.patients.find_one({"user_id": user["id"], "id": user.get("active_patient_id")}, {"_id": 0})
+        mine = picked or await db.patients.find_one({"user_id": user["id"]}, {"_id": 0}, sort=[("created_at", -1)])
+        if not mine or "brief" not in mine:
             raise HTTPException(404, "Your schedule does not come from a protocol brief")
         return await patient_view(mine, _as_of(asOf))
 

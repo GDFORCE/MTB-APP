@@ -43,6 +43,11 @@ test("the patient app shows dated visits only, and not the ones cancelled becaus
   assert.deepEqual(rows.map((r) => [r.id, r.status, r.scheduled_date]), [
     ["V01#1", "completed", "2027-01-04"], ["V03#1", "completed", "2027-02-13"], ["V06#1", "scheduled", "2027-03-01"]]);
   assert.equal(rows[2].window_end, "2027-03-31");
+  // due from the first day it may take place; one already done never is
+  const dueOn = (asOf: string) => programVisitRows({ patient: { trial_id: "T1" }, schedule: { ...RESULT, asOf } }).map((r) => r.due);
+  assert.deepEqual(dueOn("2027-02-28"), [false, false, false]);
+  assert.deepEqual(dueOn("2027-03-01"), [false, false, true]);
+  assert.deepEqual(dueOn("2027-04-15"), [false, false, true]);
   assert.deepEqual(rows[2].procedures, [{ label: "Physical exam" }]);
   assert.deepEqual(programVisitRows({ patient: { trial_id: "T1" }, schedule: { ...RESULT, error: "x" } }), []);
 });

@@ -27,7 +27,7 @@ export default function EntityType() {
       <AuthHeader
         eyebrow="Step 1 of 6"
         title="I am joining as…"
-        onBack={() => router.back()}
+        onBack={() => (router.canGoBack() ? router.back() : router.replace("/(auth)/welcome"))}
         step={1}
         totalSteps={6}
       />

@@ -11,15 +11,12 @@ import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
 import { holdNewSession } from "@/src/features/auth/newSession";
 import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
-import { registrationEnded, restartRegistration, restartRouteFor } from "@/src/features/auth/restartRegistration";
-
-const RULES: { label: string; test: (p: string) => boolean }[] = [
-  { label: "8+ characters", test: (p) => p.length >= 8 },
-  { label: "Uppercase letter", test: (p) => /[A-Z]/.test(p) },
-  { label: "Lowercase letter", test: (p) => /[a-z]/.test(p) },
-  { label: "Number", test: (p) => /[0-9]/.test(p) },
-  { label: "Special character", test: (p) => /[^A-Za-z0-9]/.test(p) },
-];
+import { useSignUpStep } from "@/src/features/auth/useSignUpStep";
+import { forgetSignUp } from "@/src/features/auth/formMemory";
+import { errorText } from "@/src/api/errorText";
+import { PASSWORD_RULES as RULES } from "@/src/lib/password";
+import { SignUpStoppedPopup } from "@/src/features/auth/SignUpStoppedPopup";
+import { restartRouteFor, signUpStop, type SignUpStop } from "@/src/features/auth/restartRegistration";
 
 export default function SetPassword() {
   const router = useRouter();
@@ -30,6 +27,7 @@ export default function SetPassword() {
     phone?: string;
     channels?: string;
   }>();
+  const goBack = useSignUpStep(registration_id, restartRouteFor(invited));
   const loginIdentifier = String(email || phone || "");
   const channelCount = (() => { try { return (JSON.parse(channels || "[]") as string[]).length || 1; } catch { return 1; } })();
   const totalSteps = channelCount + 4;
@@ -40,7 +38,7 @@ export default function SetPassword() {
   const [showPw, setShowPw] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [err, setErr] = useState("");
-  const [ended, setEnded] = useState(false);
+  const [stop, setStop] = useState<SignUpStop | null>(null);
   const [loading, setLoading] = useState(false);
 
   const metRules = RULES.filter((r) => r.test(password)).length;
@@ -52,7 +50,8 @@ export default function SetPassword() {
   const canContinue = metRules === RULES.length && passwordsMatch && !loading;
 
   const finishRegistration = (data: any) => {
-    holdNewSession({ access_token: data.access_token, refresh_token: data.refresh_token, user: data.user });
+    holdNewSession({ access_token: data.access_token, refresh_token: data.refresh_token, user: data.user }, registration_id);
+    forgetSignUp();
     router.replace("/(auth)/register-success");
   };
 
@@ -69,8 +68,10 @@ export default function SetPassword() {
       const data = (await api.post("/auth/register/complete", { registration_id, password })).data;
       finishRegistration(data);
     } catch (e: any) {
-      setEnded(registrationEnded(e));
-      setErr(e?.response?.data?.detail || "Could not create your account. Please try again.");
+      const stopped = signUpStop(e);
+      setStop(stopped);
+      if (stopped) return;
+      setErr(errorText(e, "Could not create your account. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -79,7 +80,7 @@ export default function SetPassword() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
-        <AuthHeader eyebrow={`Step ${stepNumber} of ${totalSteps}`} title="Set your password" subtitle="This is the last step — your account is created right after." onBack={() => router.back()} step={stepNumber} totalSteps={totalSteps} />
+        <AuthHeader eyebrow={`Step ${stepNumber} of ${totalSteps}`} title="Set your password" subtitle="This is the last step — your account is created right after." onBack={goBack} step={stepNumber} totalSteps={totalSteps} />
 
         <ScrollView contentContainerStyle={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.lg }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           {!!loginIdentifier && (
@@ -176,7 +177,7 @@ export default function SetPassword() {
         </ScrollView>
 
         <View style={s.footer}>
-          <RegistrationNotice message={err} onRestart={ended ? () => restartRegistration(router, channelCount + 2, restartRouteFor(invited)) : undefined} />
+          <RegistrationNotice message={err} />
           <Springy onPress={createAccount} disabled={!canContinue} style={[s.cta, canContinue ? { backgroundColor: colors.primary } : { backgroundColor: colors.surface }]}>
             <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: canContinue ? colors.primaryFg : colors.mutedFg }}>
               {loading
@@ -186,6 +187,7 @@ export default function SetPassword() {
           </Springy>
         </View>
       </KeyboardAvoidingView>
+      {stop && <SignUpStoppedPopup stop={stop} registrationId={registration_id || ""} invited={invited} screensToForm={channelCount + 2} />}
     </SafeAreaView>
   );
 }

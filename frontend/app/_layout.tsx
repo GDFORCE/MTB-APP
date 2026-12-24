@@ -1,4 +1,4 @@
-import { Stack, useRouter, useSegments } from "expo-router";
+import { Stack, usePathname, useRouter, useSegments, type Href } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { useEffect, useState } from "react";
 import { LogBox, StatusBar, StyleSheet, View } from "react-native";
@@ -9,6 +9,8 @@ import { useAppFonts } from "@/src/hooks/use-app-fonts";
 import { AuthProvider, useAuth } from "@/src/auth/AuthContext";
 import { StatusScreen } from "@/src/components/StatusScreen";
 import { NotificationsBridge } from "@/src/notifications/NotificationsBridge";
+import { sessionJustEnded, signedOutShown } from "@/src/auth/signedOutReason";
+import { takeAfterSignIn, wantAfterSignIn } from "@/src/navigation/afterSignIn";
 import { colors } from "@/src/theme/tokens";
 import "@/src/i18n";
 
@@ -16,24 +18,31 @@ LogBox.ignoreAllLogs(true);
 SplashScreen.preventAutoHideAsync();
 
 // Screens outside (auth) that must stay reachable while signed out.
-const PUBLIC_SCREENS = ["session-timeout", "no-internet"];
+const PUBLIC_SCREENS = ["session-timeout", "no-internet", "invite"];
 
 function RouterGuard() {
   const { user, loading } = useAuth();
   const router = useRouter();
   const segments = useSegments();
+  const pathname = usePathname();
   useEffect(() => {
     if (loading) return;
     const first = segments[0] as string | undefined;
     const inAuth = first === "(auth)" || first === undefined || first === "index";
     const isPublic = first !== undefined && PUBLIC_SCREENS.includes(first);
-    if (!user && !inAuth && !isPublic) router.replace("/(auth)/welcome");
+    if (first === "session-timeout") signedOutShown();
+    if (!user && !inAuth && !isPublic) {
+      wantAfterSignIn(pathname);
+      router.replace(sessionJustEnded() ? "/session-timeout" : "/(auth)/welcome");
+    }
     else if (user) {
       // route to the role dashboard if currently on auth screens (covers empty segments too)
       // A signed-in person who forgot their current password resets it from Change Password.
       if (inAuth && (segments as string[])[1] !== "forgot-password") {
         const role = user.role;
-        if ((role as string) === "admin") router.replace("/(app)/admin");
+        const wanted = takeAfterSignIn();
+        if (wanted) router.replace(wanted as Href);
+        else if ((role as string) === "admin") router.replace("/(app)/admin");
         else if (role === "patient") router.replace("/(app)/patient/dashboard");
         else if (role === "site") router.replace("/(app)/site/dashboard");
         else if (role === "smo") router.replace("/(app)/pi/dashboard");
@@ -42,7 +51,7 @@ function RouterGuard() {
         else router.replace("/(app)/sponsor/dashboard");
       }
     }
-  }, [user, loading, segments, router]);
+  }, [user, loading, segments, pathname, router]);
   return null;
 }
 

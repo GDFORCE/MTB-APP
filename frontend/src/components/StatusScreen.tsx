@@ -13,6 +13,8 @@ interface Props {
   message: string;
   actionLabel: string;
   onAction: () => void;
+  secondLabel?: string;
+  onSecond?: () => void;
   testID?: string;
 }
 
@@ -21,7 +23,7 @@ interface Props {
  * layouts: an icon resting in a soft dawn glow over cream paper, eyebrow +
  * display voice, and one springy pill action pinned to the bottom.
  */
-export function StatusScreen({ icon: Icon, eyebrow, title, message, actionLabel, onAction, testID }: Props) {
+export function StatusScreen({ icon: Icon, eyebrow, title, message, actionLabel, onAction, secondLabel, onSecond, testID }: Props) {
   return (
     <SafeAreaView style={s.root}>
       <View style={s.center}>
@@ -51,6 +53,11 @@ export function StatusScreen({ icon: Icon, eyebrow, title, message, actionLabel,
           <RefreshCw size={16} color={colors.primaryFg} />
           <Text style={s.buttonText}>{actionLabel}</Text>
         </Pressable>
+        {!!secondLabel && (
+          <Pressable onPress={onSecond} accessibilityRole="button" style={({ pressed }) => [{ alignItems: "center", paddingVertical: 14 }, pressed && { opacity: 0.6 }]}>
+            <Text style={[s.buttonText, { color: colors.primary }]}>{secondLabel}</Text>
+          </Pressable>
+        )}
       </View>
     </SafeAreaView>
   );

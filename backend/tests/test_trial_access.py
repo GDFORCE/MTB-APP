@@ -109,6 +109,38 @@ async def closed(w, who, trial="own"):
     assert not await server._caller_in_trial(who, w[trial]["id"])
 
 
+def test_an_admin_opens_the_trials_their_own_people_treat_patients_in(w):
+    """No request needed: view only, and only their own organization's patients. Colleagues and other trials stay closed."""
+    async def flow():
+        tid, admin = w["own"]["id"], w["smo_pi"]
+        await closed(w, admin)
+        ours = {"id": str(uuid.uuid4()), "trial_id": tid, "pi_id": None, "crc_id": w["smo_crc"]["id"], "full_name": f"Ours {RUN}",
+                "avatar_initials": "OU", "subject_id": "OURS-1", "status": "active", "email": "", "phone": ""}
+        await db.patients.insert_one(dict(ours))
+        try:
+            opened = (await call("GET", f"/trials/{tid}", admin)).json()
+            assert opened["access"] == "view" and opened["shared_by"] == ""
+            assert tid in [t["id"] for t in (await call("GET", "/trials", admin)).json()]
+            subjects = await call("GET", f"/trials/{tid}/subjects", admin)
+            assert "OURS-1" in subjects.text and "S-1" not in subjects.text.replace("OURS-1", "")
+            assert ours["full_name"] not in subjects.text
+            team = (await call("GET", f"/trials/{tid}/team", admin)).json()
+            assert w["pi"]["id"] not in [m["id"] for m in team]
+            assert (await call("GET", f"/trials/{tid}/recruitment", admin)).json()["recruitment"]["screened"] == 1
+            assert not await server._can_work_on_trial(admin, w["own"])
+            assert (await call("POST", "/patients/invite", admin, json={
+                "full_name": "X Y", "email": "x@example.com", "phone": "+919876543210", "trial_id": tid})).status_code == 403
+            await closed(w, admin, "paid")                       # nobody of the SMO works there
+            plain = {**user("pi", SMO)}
+            await db.users.insert_one(dict(plain))
+            await closed(w, plain)                               # an ordinary doctor of the SMO still needs a share
+            await db.users.delete_one({"id": plain["id"]})
+        finally:
+            await db.patients.delete_one({"id": ours["id"]})
+        await closed(w, admin)
+    run(flow())
+
+
 def test_only_the_picked_colleagues_can_open_it(w):
     async def flow():
         tid = w["own"]["id"]

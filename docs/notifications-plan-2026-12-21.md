@@ -11,7 +11,7 @@ The tables below are the **before** picture. After the build, every row is sent 
 - **What to tell, for brief patients:** `backend/brief_notices.py` (pure). `server.brief_notification_pass` runs every 15 minutes in the reminder worker and replaced the old 14-day brief reminders, which it withdraws. Hooks: enrolment (P1/S8), chat (P13/S16), record saved (S10/S11), analysis finished and brief saved (S13–S15), site assignment and staff invitations (S17), remote audit (S19), invitations pending (S9).
 - **Medicine alarms (P12):** local phone notifications for prescribed doses.
 - **Settings:** `PUSH_SEND`, `EXPO_ACCESS_TOKEN`, `NOTIFY_*` (`backend/.env.example`).
-- **Tests:** `backend/tests/test_notifications.py`, `frontend/tests/medicine-alarms.test.ts`; hook events in `tests/test_brief_routes.py`.
+- **Tests:** `backend/tests/test_notifications.py` (medicine alarms and their test were removed on 2026-12-24); hook events in `tests/test_brief_routes.py`.
 - **Not yet done:** a test on a real phone.
 
 **Status:** **Sent** = the app creates it today. **Partly** = something exists but is missing a piece listed in the row. **Not sent** = nothing is built.

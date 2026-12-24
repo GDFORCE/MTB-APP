@@ -6,8 +6,6 @@
  *   through Expo, so alerts arrive while the app is closed. Sign-out unregisters the phone.
  * - Taps: a notification carries the screen to open (`route` + `params`); tapping it opens that screen and marks the
  *   in-app row read.
- * - Medicine alarms (P12): local notifications the phone schedules itself for the patient's prescribed doses (next 7
- *   days, re-planned whenever the app opens), so they ring with no network. "Later" on a dose rings again in 30 min.
  *
  * Push needs a real build (the APK), not Expo Go, and on Android the Firebase file (google-services.json, see
  * app.config.js). Without it the app still works; only the phone alerts are missing.
@@ -17,7 +15,6 @@ import * as Notifications from "expo-notifications";
 import * as Device from "expo-device";
 import Constants from "expo-constants";
 import { api } from "@/src/api/client";
-import { MED_PREFIX, medicineSlots, type Medication } from "./medicineSlots";
 
 const CHAT_CODES = new Set(["P13", "S16"]);
 let registeredToken: string | null = null;
@@ -41,9 +38,6 @@ async function ensureChannels() {
   await Notifications.setNotificationChannelAsync("urgent", {
     name: "Urgent safety alerts", importance: Notifications.AndroidImportance.MAX, sound: "default",
     vibrationPattern: [0, 400, 200, 400],
-  });
-  await Notifications.setNotificationChannelAsync("medicine", {
-    name: "Medicine reminders", importance: Notifications.AndroidImportance.HIGH, sound: "default",
   });
 }
 
@@ -75,77 +69,32 @@ export async function registerForPush(): Promise<string | null> {
   }
 }
 
-/** Sign-out: this phone stops receiving the account's pushes; its local medicine alarms are removed. */
+/** Sign-out: this phone stops receiving the account's pushes. */
 export async function unregisterPush(): Promise<void> {
   if (Platform.OS === "web") return;
   try {
     if (registeredToken) await api.post("/push/unregister", { token: registeredToken });
   } catch { /* signing out goes on */ }
   registeredToken = null;
-  await cancelMedicineAlarms();
 }
 
 export type NoticeTarget = { route?: string | null; params?: Record<string, string>; notificationId?: string };
 
 export function targetOf(response: Notifications.NotificationResponse): NoticeTarget {
   const data = (response.notification.request.content.data || {}) as any;
-  return { route: data.route || null, params: data.params || {}, notificationId: data.notificationId };
+  return { route: data.route?.replace(/\/patient\/my-visits$/, "/patient/my-trial") || null, params: data.params || {}, notificationId: data.notificationId };
 }
 
-// ------------------------------------------------------------------------------------------------
-// Medicine alarms (local)
-
-const MED_CONTENT = {
-  title: "Time for your medicine",
-  body: "Open the app to log your dose.",       // never the medicine's name on the lock screen
-  data: { route: "/(app)/patient/my-trial", params: { tab: "medications", medTab: "today" }, code: "P12" },
-};
-
-async function cancelMedicineAlarms(onlyPlanned = false) {
+/** The app no longer has medicine alarms (2026-12-24): remove the ones an older version left on this phone. */
+export async function removeMedicineAlarms(): Promise<void> {
   if (Platform.OS === "web") return;
-  const pending = await Notifications.getAllScheduledNotificationsAsync();
-  await Promise.all(pending
-    .filter((n) => n.identifier.startsWith(MED_PREFIX) && !(onlyPlanned && n.identifier.includes(":later:")))
-    .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier)));
-}
-
-/** Re-plan the patient's medicine alarms from their current prescriptions. */
-export async function syncMedicineAlarms(): Promise<number> {
-  if (Platform.OS === "web") return 0;
   try {
-    if (!(await permitted())) return 0;
-    await ensureChannels();
-    // Profile -> Notifications -> "Medicine alarms on this phone" (med_push) off: no alarms at all.
-    const prefs = (await api.get("/preferences").catch(() => ({ data: {} }))).data || {};
-    const meds: Medication[] = prefs.med_push === false ? [] : (await api.get("/medications")).data || [];
-    await cancelMedicineAlarms(true);
-    const slots = medicineSlots(meds, new Date());
-    for (const s of slots) {
-      await Notifications.scheduleNotificationAsync({
-        identifier: s.id, content: MED_CONTENT,
-        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: s.at, channelId: "medicine" },
-      });
-    }
-    return slots.length;
+    const pending = await Notifications.getAllScheduledNotificationsAsync();
+    await Promise.all(pending
+      .filter((n) => n.identifier.startsWith("med:"))
+      .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier)));
+    if (Platform.OS === "android") await Notifications.deleteNotificationChannelAsync("medicine");
   } catch (error) {
-    console.warn("Medicine alarms could not be planned", error);
-    return 0;
+    console.warn("Old medicine alarms could not be removed", error);
   }
-}
-
-/** A dose logged today: "Later" rings again in 30 minutes; any other answer stops that dose's alarms for today. */
-export async function onDoseLogged(medId: string, date: string, time: string, status: string): Promise<void> {
-  if (Platform.OS === "web") return;
-  try {
-    const later = `${MED_PREFIX}${medId}:later:${date}:${time}`;
-    await Notifications.cancelScheduledNotificationAsync(later).catch(() => undefined);
-    if (status === "remind_later") {
-      await Notifications.scheduleNotificationAsync({
-        identifier: later, content: MED_CONTENT,
-        trigger: { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 30 * 60, channelId: "medicine" },
-      });
-    } else {
-      await Notifications.cancelScheduledNotificationAsync(`${MED_PREFIX}${medId}:${date}:${time}`).catch(() => undefined);
-    }
-  } catch { /* the dose is saved; the alarm is a convenience */ }
 }

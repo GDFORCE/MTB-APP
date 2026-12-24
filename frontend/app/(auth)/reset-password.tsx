@@ -16,14 +16,8 @@ import { AuthHeader } from "@/src/components/AuthHeader";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
-
-const RULES: { label: string; test: (p: string) => boolean }[] = [
-  { label: "8+ characters", test: (p) => p.length >= 8 },
-  { label: "Uppercase letter", test: (p) => /[A-Z]/.test(p) },
-  { label: "Lowercase letter", test: (p) => /[a-z]/.test(p) },
-  { label: "Number", test: (p) => /[0-9]/.test(p) },
-  { label: "Special character", test: (p) => /[^A-Za-z0-9]/.test(p) },
-];
+import { errorText } from "@/src/api/errorText";
+import { PASSWORD_RULES as RULES } from "@/src/lib/password";
 
 export default function ResetPasswordLink() {
   const router = useRouter();
@@ -58,7 +52,7 @@ export default function ResetPasswordLink() {
       await api.post("/auth/password-reset-link", { token: rawToken, new_password: password });
       setDone(true);
     } catch (e: any) {
-      setErr(e?.response?.data?.detail || "This password link could not be used. Please request a new one.");
+      setErr(errorText(e, "This password link could not be used. Please request a new one."));
     } finally {
       setLoading(false);
     }
@@ -119,7 +113,7 @@ export default function ResetPasswordLink() {
         <AuthHeader
           eyebrow="Account access"
           title="Set your new password"
-          subtitle="This secure link works once and expires shortly after it was sent."
+          subtitle="This secure link works only once."
           onBack={() => router.replace("/(auth)/sign-in")}
         />
 

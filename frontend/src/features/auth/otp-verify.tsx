@@ -14,6 +14,7 @@ import { api } from "@/src/api/client";
 import { CodeInput } from "@/src/components/CodeInput";
 import { openKeyboard } from "@/src/lib/openKeyboard";
 import { splitE164 } from "@/src/data/countries";
+import { useSignUpStep } from "@/src/features/auth/useSignUpStep";
 import { registrationEnded, restartRegistration } from "@/src/features/auth/restartRegistration";
 
 export const OTP_LEN = 6;
@@ -226,7 +227,8 @@ export function OtpVerifyScreen({
     return () => clearInterval(t);
   }, [running, expiresAt, codeEnded, waitUntil]);
 
-  const goBack = useCallback(() => router.back(), [router]);
+  const leave = useSignUpStep(registrationId, restartRoute);
+  const goBack = useCallback(() => leave(), []); // eslint-disable-line react-hooks/exhaustive-deps
   // Opened on top, so coming back finds the same screen and countdown.
   const contactSupport = () => router.push("/(auth)/help-support");
   const formatTime = (sec: number) => `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`;

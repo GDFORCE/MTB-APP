@@ -153,6 +153,7 @@ export function PhoneField({
           cursorColor={colors.primary}
           editable={editable}
           keyboardType="phone-pad"
+          maxLength={20}
           textContentType="none"
           placeholder={placeholder ?? "Mobile number"}
           placeholderTextColor={colors.mutedFg + "99"}

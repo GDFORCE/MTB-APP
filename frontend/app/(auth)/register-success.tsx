@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { View, Text, StyleSheet, Animated, Easing, ActivityIndicator } from "react-native";
+import { View, Text, StyleSheet, Animated, Easing, ActivityIndicator, BackHandler } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { Redirect, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Path, Circle, Defs, LinearGradient as SvgGrad, Stop, Line } from "react-native-svg";
 import { Check } from "lucide-react-native";
@@ -20,7 +20,7 @@ export default function RegisterSuccess() {
   const { applySession } = useAuth();
   const [opening, setOpening] = useState(false);
   const [sessionError, setSessionError] = useState("");
-  // Empty after a reload: the person then signs in with the new password.
+  // Empty after a reload or when the address is opened by hand: the person signs in with the password.
   const [createdSession] = useState(newSession);
 
   const continueToApp = async () => {
@@ -38,6 +38,12 @@ export default function RegisterSuccess() {
       setOpening(false);
     }
   };
+
+  // The account is made: there is no step to go back to.
+  useEffect(() => {
+    const back = BackHandler.addEventListener("hardwareBackPress", () => true);
+    return () => back.remove();
+  }, []);
 
   // Sunrise choreography: the arc sweeps in, then the sun (the check) rises at its crest.
   const arc = useRef(new Animated.Value(0)).current;
@@ -64,6 +70,8 @@ export default function RegisterSuccess() {
     ],
   };
   const petal = (o: number) => ({ transform: [{ translateY: drift.interpolate({ inputRange: [0, 1], outputRange: [0, o] }) }] });
+
+  if (!createdSession) return <Redirect href="/(auth)/sign-in" />;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>

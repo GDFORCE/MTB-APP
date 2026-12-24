@@ -155,7 +155,7 @@ def test_team_capabilities_patch_remove_and_scope():
             assert removed.json()["removed"] is True
 
         stored = await server.db.users.find_one({"id": crc["id"]}, {"_id": 0})
-        assert stored["status"] == "Suspended"
+        assert stored["status"] == "Deactivated"
         assert stored["force_logout_at"]
         assert await server.db.audit_logs.count_documents({
             "target_id": crc["id"],

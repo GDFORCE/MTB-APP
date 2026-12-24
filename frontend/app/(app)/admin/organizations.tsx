@@ -30,7 +30,7 @@ import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
-import { sanitizeAddress, sanitizeDigits, sanitizeOrgName } from "@/src/lib/validators";
+import { indianMobileDigits, sanitizeAddress, sanitizeOrgName } from "@/src/lib/validators";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 const ORG_TYPES = ["sponsor", "cro", "smo", "site"] as const;
@@ -544,7 +544,7 @@ function OrgFormSheet({ open, org, onClose, onSaved }: {
           </View>
         </FormField>
         <FormField label="Address"><Input value={form.address} onChangeText={(v) => setForm({ ...form, address: sanitizeAddress(v) })} placeholder="Street, city, region" /></FormField>
-        <FormField label="Contact"><Input value={form.contact} onChangeText={(v) => setForm({ ...form, contact: sanitizeDigits(v, 10) })} placeholder="+91-XXXXXXXXXX" keyboardType="phone-pad" /></FormField>
+        <FormField label="Contact"><Input value={form.contact} onChangeText={(v) => setForm({ ...form, contact: indianMobileDigits(v) })} placeholder="+91-XXXXXXXXXX" keyboardType="phone-pad" /></FormField>
         <FormField label="Email"><Input value={form.email} onChangeText={(v) => { setForm({ ...form, email: v }); setErr(null); }} placeholder="contact@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
         <FormField label="Website"><Input value={form.website} onChangeText={(v) => setForm({ ...form, website: v })} placeholder="www.org.com" autoCapitalize="none" /></FormField>
         {err && <RNText style={st.errText}>{err}</RNText>}
@@ -642,7 +642,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
     <Modal visible={open} transparent animationType="slide" onRequestClose={onClose}>
       <View style={st.sheetOverlay}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ maxHeight: "88%" }}>
           <View style={st.sheet}>
             <View style={st.sheetHeader}>
               <RNText style={st.sheetTitle}>{title}</RNText>
@@ -812,7 +812,7 @@ const st = StyleSheet.create({
   retryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 12, paddingVertical: 10, borderRadius: 999, backgroundColor: C.surface },
 
   sheetOverlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.45)", justifyContent: "flex-end" },
-  sheet: { backgroundColor: C.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 16, maxHeight: "88%" },
+  sheet: { backgroundColor: C.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 16, flexShrink: 1 },
   sheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 },
   sheetTitle: { fontFamily: fonts.display, fontSize: 20, color: C.foreground },
   sheetClose: { width: 34, height: 34, borderRadius: 17, backgroundColor: C.surface, alignItems: "center", justifyContent: "center" },

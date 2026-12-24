@@ -25,6 +25,7 @@ import {
   LogOut, Building2, Calendar, BadgeCheck, Clock,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { CurrentPasswordInput } from "@/src/components/CurrentPasswordInput";
 import { changePassword } from "@/src/auth/changePassword";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -219,7 +220,7 @@ function PasswordCard({ showToast }: { showToast: (m: string) => void }) {
   const [showCo, setShowCo] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const strong = next.length >= 8 && /[A-Z]/.test(next) && /[a-z]/.test(next) && /[0-9]/.test(next) && /[^A-Za-z0-9]/.test(next);
+  const strong = Array.from(next).length >= 8 && /[A-Z]/.test(next) && /[a-z]/.test(next) && /[0-9]/.test(next) && /[^A-Za-z0-9]/.test(next);
   const canUpdate = current.length > 0 && strong && next === confirm;
 
   const update = async () => {
@@ -320,6 +321,7 @@ function EditProfileSheet({ open, me, onClose, onSaved, onError }: { open: boole
 function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone" | null; me: Me | null; onClose: () => void; onDone: (m: string) => void }) {
   const [stage, setStage] = useState<"enter" | "verify">("enter");
   const [value, setValue] = useState("");
+  const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -327,7 +329,7 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
   const [resendCount, setResendCount] = useState(0);
   const [showResendCount, setShowResendCount] = useState(false);
 
-  useEffect(() => { if (field) { setStage("enter"); setValue(""); setCode(""); setErr(null); setResendSeconds(0); setResendCount(0); } }, [field]);
+  useEffect(() => { if (field) { setStage("enter"); setValue(""); setPassword(""); setCode(""); setErr(null); setResendSeconds(0); setResendCount(0); } }, [field]);
 
   useEffect(() => {
     if (stage !== "verify" || resendSeconds <= 0) return;
@@ -347,11 +349,11 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
 
   const contact = field === "email" ? cleanEmail(value) : value.trim();
   const start = async () => {
-    if (!field || !value.trim()) return;
+    if (!field || !value.trim() || !password) return;
     if (field === "email" && emailProblem(value)) { setErr(emailProblem(value)); return; }
     setBusy(true); setErr(null);
     try {
-      await api.post("/auth/change-contact/start", { field, value: contact });
+      await api.post("/auth/change-contact/start", { field, value: contact, current_password: password });
       setResendCount(0);
       setResendSeconds(RESEND_COOLDOWN_SEC[field]);
       setStage("verify");
@@ -363,7 +365,7 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
     if (!field || resendSeconds > 0 || resendCount >= MAX_CONTACT_RESENDS || busy) return;
     setBusy(true); setErr(null); setCode("");
     try {
-      await api.post("/auth/change-contact/start", { field, value: contact });
+      await api.post("/auth/change-contact/start", { field, value: contact, current_password: password });
       setResendCount(c => c + 1);
       setResendSeconds(RESEND_COOLDOWN_SEC[field]);
     } catch (e) {
@@ -394,8 +396,12 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
                   keyboardType={field === "email" ? "email-address" : "phone-pad"}
                   placeholder={field === "email" ? "new@email.com" : "+91-XXXXXXXXXX"} />
               </View>
+              <View style={{ gap: 6 }}>
+                <RNText style={st.fieldLabel}>Your password</RNText>
+                <CurrentPasswordInput value={password} onChange={(v) => { setPassword(v); setErr(null); }} disabled={busy} />
+              </View>
               {err && <RNText style={pf.errTxt}>{err}</RNText>}
-              <SheetActions cancelLabel="Cancel" onCancel={onClose} confirmLabel="Send code" onConfirm={start} disabled={!value.trim()} loading={busy} />
+              <SheetActions cancelLabel="Cancel" onCancel={onClose} confirmLabel="Send code" onConfirm={start} disabled={!value.trim() || !password} loading={busy} />
             </>
           ) : (
             <>

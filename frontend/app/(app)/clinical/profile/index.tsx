@@ -4,7 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import {
   AlertTriangle, BarChart2, Bell, Building2, Camera, ChevronRight, FileText, FlaskConical,
-  HelpCircle, KeyRound, Lock, LogOut, MapPin, ScrollText, ShieldCheck,
+  HelpCircle, KeyRound, Lock, LogOut, ScrollText, ShieldCheck,
   UserPen, Users,
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -13,6 +13,7 @@ import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { useAvatarUpload } from "@/src/hooks/use-avatar-upload";
 import { AvatarPickerSheet } from "@/src/components/AvatarPickerSheet";
 import { fetchFileUri } from "@/src/lib/upload";
+import { consoleRouteForType } from "@/src/components/org-admin-kit";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { colors, fonts, shadows } from "@/src/theme/tokens";
 
@@ -64,7 +65,8 @@ export default function ClinicalProfile() {
   const navRole = isCrc ? "crc" : isSite ? "site" : isSmo ? "smo" : "pi";
   const designation = isPi ? "Principal Investigator" : isSmo ? "SMO Operations" : isSite ? "Site Administrator" : "Clinical Research Coordinator";
   const roleLabel = isPi ? "PRINCIPAL INVESTIGATOR" : isSmo ? "SMO" : isSite ? "SITE" : "RESEARCH TEAM";
-  const entity = TYPE_LABEL[user.role] || (isPi ? "Site / Hospital" : "Clinical Site");
+  // What the organization is: an SMO's PI works for an SMO, not for a hospital.
+  const entity = TYPE_LABEL[organization.type || ""] || TYPE_LABEL[user.role] || (loading ? "—" : "Site / Hospital");
   const initials = user.avatar_initials || user.full_name.split(/\s+/).filter(Boolean).map(part => part[0]).slice(0, 2).join("").toUpperCase() || "?";
 
   const sections: { title: string; rows: MenuItem[] }[] = [
@@ -78,7 +80,8 @@ export default function ClinicalProfile() {
       // CRCs have Patients in the bottom bar instead of My Trials, so they keep this row.
       ...(isCrc ? [{ icon: FlaskConical, label: "My Trials", route: "/(app)/clinical/my-trials" }] : []),
       { icon: Users, label: "Organization Members", route: "/(app)/clinical/team" },
-      ...(isSmo && user.org_admin ? [{ icon: MapPin, label: "Managed Hospitals", route: "/(app)/org-admin/smo" }] : []),
+      // Whoever registered the organization runs it, whatever their own role is.
+      ...(user.org_admin && organization.type ? [{ icon: ShieldCheck, label: "Organization Admin", route: consoleRouteForType(organization.type) }] : []),
       ...(user.org_admin || user.role === "pi" ? [{ icon: KeyRound, label: "Trial Access", route: "/(app)/org-admin/trial-access-requests" }] : []),
     ] },
     { title: "REPORTS & SUPPORT", rows: [

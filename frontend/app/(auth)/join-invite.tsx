@@ -1,13 +1,15 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, TextInput, StyleSheet, ScrollView, Pressable, KeyboardAvoidingView, Platform, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { AxiosError } from "axios";
-import { Ticket, ArrowRight, AlertCircle, Clock, XCircle, CheckCircle2 } from "lucide-react-native";
+import { Ticket, ArrowRight, UserCheck, AlertCircle, Clock, XCircle, CheckCircle2 } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { holdInvite } from "@/src/features/auth/formMemory";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { AuthHeader } from "@/src/components/AuthHeader";
+import { BlurCard } from "@/src/components/BlurCard";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 
@@ -27,6 +29,7 @@ interface ResolvedInvite {
   gender?: string;
   language?: string;
   email: string;
+  has_account?: boolean; // this patient already uses the app
   status: string; // pending | expired | cancelled | accepted
   expires_at: string;
 }
@@ -57,9 +60,11 @@ const STATE_INFO: Record<string, { icon: React.ReactNode; title: string; note: s
 
 export default function JoinInvite() {
   const router = useRouter();
-  const [code, setCode] = useState("");
+  // Filled in when the person came by the link in the invitation.
+  const { code: linked } = useLocalSearchParams<{ code?: string }>();
+  const [code, setCode] = useState(() => normalizeInviteCode(linked || ""));
   const [codeFocused, setCodeFocused] = useState(false);
-  const [phase, setPhase] = useState<"idle" | "loading" | "resolved" | "error">("idle");
+  const [phase, setPhase] = useState<"idle" | "loading" | "resolved" | "error" | "account">("idle");
   const [invite, setInvite] = useState<ResolvedInvite | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -67,7 +72,9 @@ export default function JoinInvite() {
   const isAccepted = phase === "resolved" && invite?.status === "accepted";
 
   const onCodeChange = (t: string) => {
-    setCode(normalizeInviteCode(t));
+    // A letter changed in the middle stays as typed: putting the dashes back would move the cursor to the end.
+    const middle = !!code && !t.startsWith(code) && !code.startsWith(t) && Math.abs(t.length - code.length) <= 1;
+    setCode(middle ? t : normalizeInviteCode(t));
     if (phase !== "idle") { setPhase("idle"); setInvite(null); setErrorMsg(""); }
   };
 
@@ -79,22 +86,17 @@ export default function JoinInvite() {
     setErrorMsg("");
     try {
       const res = await api.get<ResolvedInvite>(`/invitations/${encodeURIComponent(token)}`);
+      if (res.data.status === "pending" && res.data.has_account) {
+        setInvite(res.data);
+        setPhase("account");
+        return;
+      }
       if (res.data.status === "pending") {
         setPhase("idle");
+        holdInvite({ ...res.data, token, role: res.data.role || "patient" });
         router.push({
           pathname: "/(auth)/register",
-          params: {
-            inviteToken: token,
-            role: res.data.role || "patient",
-            org: res.data.org || "",
-            email: res.data.email || "",
-            fullName: res.data.full_name || "",
-            designation: res.data.role.trim().toLowerCase() === "patient" ? "" : res.data.designation || "",
-            phone: res.data.phone || "",
-            dob: res.data.dob || "",
-            gender: res.data.gender || "",
-            language: res.data.language || "",
-          },
+          params: { role: res.data.role || "patient", invited: "1" },
         });
         return;
       }
@@ -105,11 +107,20 @@ export default function JoinInvite() {
       setErrorMsg(
         status === 404
           ? "We couldn't find an invitation for that code. Double-check it with the person who invited you."
-          : "Something went wrong while checking this code. Please try again in a moment."
+          : status === 429
+            ? "Too many codes tried. Please wait a minute and try again."
+            : "Something went wrong while checking this code. Please try again in a moment."
       );
       setPhase("error");
     }
   };
+
+  const checked = useRef(false);
+  useEffect(() => {
+    if (!linked || checked.current) return;
+    checked.current = true;
+    void verify();
+  }); // once, for the code that came with the link
 
   const stateInfo = phase === "resolved" && invite && invite.status !== "pending" ? STATE_INFO[invite.status] : null;
 
@@ -120,7 +131,7 @@ export default function JoinInvite() {
           eyebrow="Join your organization"
           title="Enter your invite"
           subtitle="Paste the code from the invitation your site admin sent you. No new site is created — you join theirs."
-          onBack={() => router.back()}
+          onBack={() => (router.canGoBack() ? router.back() : router.replace("/(auth)/welcome"))}
         />
 
         <ScrollView contentContainerStyle={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.lg }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
@@ -194,6 +205,16 @@ export default function JoinInvite() {
           </View>
         )}
       </KeyboardAvoidingView>
+      {phase === "account" && (
+        <BlurCard
+          testID="invite-has-account"
+          icon={UserCheck}
+          title="You already have an account"
+          message={`Sign in to join this new study${invite?.org ? ` at ${invite.org}` : ""}. The invitation is waiting on your Home page.`}
+          actions={[{ label: "Sign In", go: () => { setPhase("idle"); router.push("/(auth)/sign-in"); } }, { label: "Close", go: () => setPhase("idle") }]}
+          onBack={() => setPhase("idle")}
+        />
+      )}
     </SafeAreaView>
   );
 }

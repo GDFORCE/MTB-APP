@@ -9,17 +9,15 @@ import { ChevronLeft } from "lucide-react-native";
 import { colors, spacing, radii, fonts, shadows } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
-import { syncMedicineAlarms } from "@/src/notifications";
 
 // ── Preference shape (server keys) ───────────────────────────────────────────
 // The same keys the rest of the app reads (2026-12-22): the calendars open in calendar_default_view and start the
 // week on week_start; the reminder switches are the ones in Profile -> Notifications (notify_service reads
-// visit_push and visit_remind_days, the phone's medicine alarms read med_push). Optimistic UI + revert-on-error.
+// visit_push and visit_remind_days). Optimistic UI + revert-on-error.
 type Prefs = {
   calendar_default_view: "day" | "week" | "month";
   week_start: "sunday" | "monday";
   visit_push: boolean;
-  med_push: boolean;
   visit_remind_days: number;
 };
 
@@ -27,7 +25,6 @@ const DEFAULTS: Prefs = {
   calendar_default_view: "month",
   week_start: "sunday",
   visit_push: true,
-  med_push: true,
   visit_remind_days: 7,
 };
 
@@ -133,7 +130,6 @@ export default function CalendarSettings() {
           calendar_default_view: data.calendar_default_view ?? p.calendar_default_view,
           week_start: data.week_start ?? p.week_start,
           visit_push: typeof data.visit_push === "boolean" ? data.visit_push : p.visit_push,
-          med_push: typeof data.med_push === "boolean" ? data.med_push : p.med_push,
           visit_remind_days: typeof data.visit_remind_days === "number" ? data.visit_remind_days : p.visit_remind_days,
         }));
       } catch {
@@ -152,7 +148,6 @@ export default function CalendarSettings() {
     setPrefs((p) => ({ ...p, [key]: value }));
     try {
       await api.patch("/preferences", { [key]: value });
-      if (key === "med_push") void syncMedicineAlarms();
     } catch {
       // Only revert if no newer write superseded this one: the key's current
       // value must still equal what THIS request optimistically set.
@@ -161,7 +156,7 @@ export default function CalendarSettings() {
     }
   }, [prefs, showToast]);
 
-  // Medicine alarms and the early visit reminder are the patient's; staff get visit alerts only.
+  // The early visit reminder is the patient's; staff get visit alerts only.
   const isPatient = user?.role === "patient";
 
   return (
@@ -220,12 +215,6 @@ export default function CalendarSettings() {
               <Text style={s.rowLabel}>{isPatient ? "Visit reminders" : "Visit alerts"}</Text>
               <Toggle testID="cs-reminders-visits" on={prefs.visit_push} onToggle={(v) => savePref("visit_push", v)} />
             </View>
-            {isPatient && (
-              <View style={s.toggleRow}>
-                <Text style={s.rowLabel}>Medicine alarms on this phone</Text>
-                <Toggle testID="cs-reminders-meds" on={prefs.med_push} onToggle={(v) => savePref("med_push", v)} />
-              </View>
-            )}
             {isPatient && prefs.visit_push && (
               <>
                 <View style={s.divider} />

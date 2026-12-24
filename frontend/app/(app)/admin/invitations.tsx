@@ -2,7 +2,7 @@
 //
 // Live, admin-gated endpoints (backend/admin_routes.py · INVITATIONS):
 //   list ...... GET  /admin/invitations
-//   create .... POST /admin/invitations {email?, phone?, full_name?, designation?, role, entityType?, organization?, site?}
+//   create .... POST /admin/invitations {email, phone?, full_name?, designation?, role, entityType?, organization?, site?}
 //   resend .... POST /admin/invitations/{id}/resend  → {invite_link, expires_at}
 //   cancel .... POST /admin/invitations/{id}/cancel
 //
@@ -25,7 +25,7 @@ import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
-import { sanitizeDesignation, sanitizeDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
+import { indianMobileDigits, sanitizeDesignation, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 
@@ -45,7 +45,7 @@ const STATUS_FILTERS: { key: string; label: string }[] = [
   { key: "accepted", label: "Accepted" }, { key: "expired", label: "Expired" },
   { key: "cancelled", label: "Cancelled" },
 ];
-const CREATE_ROLES = ["sponsor", "cro", "smo", "site", "pi", "crc", "patient"];
+const CREATE_ROLES = ["sponsor", "cro", "smo", "site", "pi", "crc"];
 const ENTITY_TYPES = ["sponsor", "cro", "smo", "site"];
 
 const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
@@ -137,7 +137,7 @@ export default function AdminInvitations() {
     setBusy(true);
     try {
       await api.post(`/admin/invitations/${inv.id}/resend`);
-      showToast(`Invitation resent to ${inv.email || inv.phone || "invitee"}`);
+      showToast(inv.email ? `Invitation resent to ${inv.email}` : "Renewed for 3 days. It has no email: share the code yourself.");
       setSelected(null);
       await load();
     } catch (e) {
@@ -227,7 +227,7 @@ export default function AdminInvitations() {
       />
       <AddInviteSheet
         open={addOpen} onClose={() => setAddOpen(false)}
-        onCreated={(msg) => { setAddOpen(false); showToast(msg); load(); }}
+        onCreated={load}
       />
       <Toast text={toast} anim={toastAnim} />
     </View>
@@ -291,6 +291,7 @@ function InviteDetailSheet({ invite, busy, onClose, onResend, onCancel }: {
             <InfoRow icon={User} label="Role" value={invite.role || "—"} />
             <InfoRow icon={Building2} label="Organization" value={invite.org || "—"} />
             {!!invite.site && <InfoRow icon={Building2} label="Site" value={invite.site} />}
+            {!!invite.token && invite.status === "pending" && <InfoRow icon={Link2} label="Invitation code" value={invite.token} />}
             <InfoRow icon={Calendar} label="Invited" value={fmtDate(invite.created_at)} />
             {invite.status === "accepted" ? (
               <InfoRow icon={CheckCircle2} label="Accepted" value={fmtDate(invite.accepted_at)} />
@@ -335,53 +336,59 @@ function InviteDetailSheet({ invite, busy, onClose, onResend, onCancel }: {
 }
 
 // ── Create sheet ─────────────────────────────────────────────────────────────
-function AddInviteSheet({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (msg: string) => void }) {
+function AddInviteSheet({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
   const [form, setForm] = useState(EMPTY_INVITE_FORM);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [inviteLink, setInviteLink] = useState<string | null>(null);
-  useEffect(() => { if (open) { setForm(EMPTY_INVITE_FORM); setErr(null); setInviteLink(null); } }, [open]);
+  const [created, setCreated] = useState<{ link: string; code: string; email: string } | null>(null);
+  useEffect(() => { if (open) { setForm(EMPTY_INVITE_FORM); setErr(null); setCreated(null); } }, [open]);
 
   const email = cleanEmail(form.email);
-  const valid = email.length > 0 || form.phone.trim().length > 0;
+  const valid = email.length > 0;
 
   const submit = async () => {
-    if (!valid) { setErr("A valid email or phone is required"); return; }
-    if (email && emailProblem(email)) { setErr(emailProblem(email)); return; }
+    if (!valid) { setErr("Enter the person's email: the code is sent there"); return; }
+    if (emailProblem(email)) { setErr(emailProblem(email)); return; }
+    if (form.phone && form.phone.length !== 10) { setErr("Enter all 10 digits of the phone number"); return; }
+    if (!form.organization.trim()) { setErr("Enter the organization this person joins"); return; }
     setSaving(true); setErr(null);
     try {
       const res = await api.post("/admin/invitations", {
-        email: email || undefined, phone: form.phone.trim() || undefined,
+        email, phone: form.phone.trim() || undefined,
         full_name: form.full_name.trim(), designation: form.designation.trim(),
         role: form.role, entityType: form.entityType,
         organization: form.organization.trim(), site: form.site.trim(),
       });
-      setInviteLink(res.data?.invite_link || null);
-      onCreated(`Invitation created for ${email || form.phone.trim()}`);
+      // The code stays on screen until the admin closes it, so it can also be shared by hand.
+      setCreated({ link: res.data?.invite_link || "", code: res.data?.token || "", email });
+      onCreated();
     } catch (e) {
       setErr(errMsg(e, "Couldn't create invitation"));
     } finally { setSaving(false); }
   };
 
   return (
-    <Sheet open={open} onClose={onClose} title="New invitation">
-      {inviteLink ? (
+    <Sheet open={open} onClose={onClose} title={created ? "Invitation created" : "New invitation"}>
+      {created ? (
         <View style={{ gap: 12 }}>
           <View style={st.infoBanner}>
             <CheckCircle2 size={15} color={C.success} />
-            <RNText style={st.infoBannerTxt}>Invitation created. Share the link below with the invitee.</RNText>
+            <RNText testID="admin-invite-sent" style={st.infoBannerTxt}>{`Invitation emailed to ${created.email}. You can also share the code yourself.`}</RNText>
           </View>
           <View style={st.linkBox}>
             <Link2 size={16} color={C.mutedFg} />
-            <RNText style={st.linkTxt} numberOfLines={2}>{inviteLink}</RNText>
+            <View style={{ flex: 1, gap: 4 }}>
+              <RNText testID="admin-invite-code" selectable style={st.infoValue}>Code: {created.code}</RNText>
+              <RNText selectable style={st.linkTxt}>{created.link}</RNText>
+            </View>
           </View>
           <Pressable onPress={onClose} style={[st.confirmBtn, { backgroundColor: C.primary }]}><RNText style={st.confirmBtnTxt}>Done</RNText></Pressable>
         </View>
       ) : (
         <View style={{ gap: 12 }}>
           <FormField label="Full name"><Input value={form.full_name} onChangeText={(v) => setForm({ ...form, full_name: sanitizeName(v) })} placeholder="Dr. Jane Doe" /></FormField>
-          <FormField label="Email"><Input value={form.email} onChangeText={(v) => { setForm({ ...form, email: v }); setErr(null); }} placeholder="jane@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
-          <FormField label="Phone"><Input value={form.phone} onChangeText={(v) => setForm({ ...form, phone: sanitizeDigits(v, 10) })} placeholder="+91-XXXXXXXXXX" keyboardType="phone-pad" /></FormField>
+          <FormField label="Email *"><Input value={form.email} onChangeText={(v) => { setForm({ ...form, email: v }); setErr(null); }} placeholder="jane@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
+          <FormField label="Phone (optional)"><Input value={form.phone} onChangeText={(v) => setForm({ ...form, phone: indianMobileDigits(v) })} placeholder="10-digit mobile number" keyboardType="phone-pad" /></FormField>
           <FormField label="Designation"><Input value={form.designation} onChangeText={(v) => setForm({ ...form, designation: sanitizeDesignation(v) })} placeholder="Principal Investigator" /></FormField>
           <FormField label="Role">
             <View style={st.chipWrap}>
@@ -417,13 +424,13 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
     <Modal visible={open} transparent animationType="slide" onRequestClose={onClose}>
       <View style={st.sheetOverlay}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ maxHeight: "88%" }}>
           <View style={st.sheet}>
             <View style={st.sheetHeader}>
               <RNText style={st.sheetTitle}>{title}</RNText>
               <Pressable onPress={onClose} hitSlop={10} style={st.sheetClose}><X size={18} color={C.mutedFg} /></Pressable>
             </View>
-            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 24 }}>
+            <ScrollView key={title} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 24 }}>
               {children}
             </ScrollView>
           </View>
@@ -564,7 +571,7 @@ const st = StyleSheet.create({
   retryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 12, paddingVertical: 10, borderRadius: 999, backgroundColor: C.surface },
 
   sheetOverlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.45)", justifyContent: "flex-end" },
-  sheet: { backgroundColor: C.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 16, maxHeight: "88%" },
+  sheet: { backgroundColor: C.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 16, flexShrink: 1 },
   sheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 },
   sheetTitle: { fontFamily: fonts.display, fontSize: 20, color: C.foreground },
   sheetClose: { width: 34, height: 34, borderRadius: 17, backgroundColor: C.surface, alignItems: "center", justifyContent: "center" },

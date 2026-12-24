@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 
 from . import correlation
@@ -37,6 +38,17 @@ class CorrelationFilter(logging.Filter):
         return True
 
 
+class LinkCodeFilter(logging.Filter):
+    """The server's list of requests names every address; the code of an invitation or a chat link in it is a key."""
+
+    _code = re.compile(r"(/invitations/|/conversations/join/)[^/?\s]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._code.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         body = {
@@ -66,3 +78,6 @@ def configure(*, json_logs: bool = False, level: int = logging.INFO) -> None:
         if json_logs:
             handler.setFormatter(JsonFormatter())
     root.setLevel(level)
+    requests = logging.getLogger("uvicorn.access")
+    if not any(isinstance(item, LinkCodeFilter) for item in requests.filters):
+        requests.addFilter(LinkCodeFilter())

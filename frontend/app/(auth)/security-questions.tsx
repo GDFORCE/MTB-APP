@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { View, Text, TextInput, StyleSheet, ScrollView, Pressable, Modal, KeyboardAvoidingView, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
@@ -10,7 +10,11 @@ import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
 import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
-import { registrationEnded, restartRegistration, restartRouteFor } from "@/src/features/auth/restartRegistration";
+import { useSignUpStep } from "@/src/features/auth/useSignUpStep";
+import { keep, keptValue } from "@/src/features/auth/formMemory";
+import { errorText } from "@/src/api/errorText";
+import { SignUpStoppedPopup } from "@/src/features/auth/SignUpStoppedPopup";
+import { restartRouteFor, signUpStop, type SignUpStop } from "@/src/features/auth/restartRegistration";
 
 // Every role uses the same ordered catalogue. Each registration chooses one
 // question from each group, giving users variety across personal history,
@@ -76,15 +80,20 @@ export default function SecurityQuestions() {
     phone?: string;
     channels?: string;
   }>();
+  const goBack = useSignUpStep(registration_id, restartRouteFor(invited));
   const channelCount = (() => { try { return (JSON.parse(channels || "[]") as string[]).length || 1; } catch { return 1; } })();
   const totalSteps = channelCount + 4;
   const stepNumber = channelCount + 3;
 
-  const [questions, setQuestions] = useState<string[]>(["", "", ""]);
-  const [answers, setAnswers] = useState<string[]>(["", "", ""]);
+  // Going back a step and returning opens this screen anew: what was typed comes back.
+  const memory = `questions:${registration_id}`;
+  const [typed] = useState(() => keptValue<{ questions: string[]; answers: string[] }>(memory));
+  const [questions, setQuestions] = useState<string[]>(typed?.questions || ["", "", ""]);
+  const [answers, setAnswers] = useState<string[]>(typed?.answers || ["", "", ""]);
+  useEffect(() => keep(memory, { questions, answers }), [memory, questions, answers]);
   const [revealed, setRevealed] = useState<boolean[]>([false, false, false]);
   const [err, setErr] = useState("");
-  const [ended, setEnded] = useState(false);
+  const [stop, setStop] = useState<SignUpStop | null>(null);
   const [loading, setLoading] = useState(false);
   const startingRef = useRef(false);
 
@@ -116,8 +125,10 @@ export default function SecurityQuestions() {
         },
       });
     } catch (e: any) {
-      setEnded(registrationEnded(e));
-      setErr(e?.response?.data?.detail || "Could not save your security questions. Please try again.");
+      const stopped = signUpStop(e);
+      setStop(stopped);
+      if (stopped) return;
+      setErr(errorText(e, "Could not save your security questions. Please try again."));
     } finally {
       startingRef.current = false;
       setLoading(false);
@@ -127,7 +138,7 @@ export default function SecurityQuestions() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
-        <AuthHeader eyebrow={`Step ${stepNumber} of ${totalSteps}`} title="Only you would know" subtitle="Three security questions help us verify it's you and recover your account if it's ever locked." onBack={() => router.back()} step={stepNumber} totalSteps={totalSteps} />
+        <AuthHeader eyebrow={`Step ${stepNumber} of ${totalSteps}`} title="Only you would know" subtitle="Three security questions help us verify it's you and recover your account if it's ever locked." onBack={goBack} step={stepNumber} totalSteps={totalSteps} />
 
         <ScrollView contentContainerStyle={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.lg }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           {questions.map((selected, i) => (
@@ -146,6 +157,7 @@ export default function SecurityQuestions() {
                     placeholder="Your answer"
                     placeholderTextColor={colors.mutedFg + "8C"}
                     autoCapitalize="none"
+                    maxLength={200}
                     style={[s.input, { paddingRight: 44 }]}
                   />
                   <Pressable onPress={() => toggle(i)} hitSlop={8} style={s.eye}>
@@ -162,12 +174,13 @@ export default function SecurityQuestions() {
         </ScrollView>
 
         <View style={s.footer}>
-          <RegistrationNotice message={err} onRestart={ended ? () => restartRegistration(router, channelCount + 1, restartRouteFor(invited)) : undefined} />
+          <RegistrationNotice message={err} />
           <Springy onPress={submit} disabled={!allComplete} style={[s.cta, allComplete ? { backgroundColor: colors.primary } : { backgroundColor: colors.surface }]}>
             <Text style={{ fontFamily: fonts.bold, fontSize: 15, color: allComplete ? colors.primaryFg : colors.mutedFg }}>{loading ? "Saving…" : "Continue"}</Text>
           </Springy>
         </View>
       </KeyboardAvoidingView>
+      {stop && <SignUpStoppedPopup stop={stop} registrationId={registration_id || ""} invited={invited} screensToForm={channelCount + 1} />}
     </SafeAreaView>
   );
 }

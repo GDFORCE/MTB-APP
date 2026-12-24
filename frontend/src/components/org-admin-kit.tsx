@@ -1,15 +1,5 @@
-// Org-admin console shared kit — Task 6.6.
-//
-// The three organization-admin consoles (Sponsor/CRO · Site · SMO) all compose
-// the same ceremony pieces so the admin experience reads as one family:
-//   • ConsoleHeader     — the command header + pulse rail
-//   • DeckTabs          — segmented rail
-//   • TeamRoster        — invite / delete / make-admin / assign-site
-//   • TransferOwnershipSheet — successor → reason → handover → propose (backend
-//                         records a PENDING transfer; the successor accepts
-//                         out-of-band, so we never fake acceptance here)
-//   • AuditTrail        — grouped by trial or shown as a timeline
-//   • DelegationGate    — "create trials once delegated"
+// Shared pieces of the organization screens: the organization's types, sheets and form fields, ownership transfer,
+// editing a trial and asking for one. The Organization admin page itself is src/features/org-admin/.
 //
 // Everything is wired to the live org endpoints in backend/org_routes.py. All
 // patient data arrives already masked (SUBJ-xxx + initials) — the consoles
@@ -20,20 +10,12 @@ import {
   View, ScrollView, Pressable, StyleSheet, Text as RNText, TextInput, Modal,
   ActivityIndicator, Animated, Platform, KeyboardAvoidingView,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
-import {
-  X, ChevronLeft, ShieldCheck, Clock, ChevronDown, Check, UserPlus, Trash2,
-  UserMinus, Send, ArrowRightLeft, FlaskConical, Building2, KeyRound, Landmark,
-  GraduationCap, FileSignature, Stamp, RefreshCcw, AlertTriangle, MapPin,
-  PenLine, Archive, ArchiveRestore, FolderOpen,
-} from "lucide-react-native";
-import { useRouter } from "expo-router";
+import { X, Check, UserMinus, ArrowRightLeft, Stamp, RefreshCcw, AlertTriangle } from "lucide-react-native";
 import { colors as C, dawnGradient, fonts } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
-import { cleanEmail, emailProblem } from "@/src/lib/email";
-import { sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
+import { roleOne } from "@/src/features/org-admin/model";
 
 const W = { w10: "rgba(255,255,255,0.10)", w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w60: "rgba(255,255,255,0.60)", w70: "rgba(255,255,255,0.70)", w75: "rgba(255,255,255,0.75)" };
 
@@ -57,31 +39,22 @@ export const avatarTone = (n: string) => {
 };
 
 // ── shared types (mirror backend/org_routes.py shapes) ───────────────────────
-export type MemberStatus = "active" | "invited" | "deactivated" | "rejected";
+export type MemberStatus = "active" | "invited" | "invite_expired" | "deactivated" | "rejected";
 export interface OrgMember {
   id: string;
+  /** Set on someone who is invited and has not joined yet. */
+  invitation_id?: string;
   name: string;
   email?: string;
   designation?: string;
   role: string;
+  /** Where the person works, as one line; ``sites`` are the hospitals one by one. */
   site?: string;
+  sites?: string[];
   department?: string;
   admin: boolean;
   status: MemberStatus;
   you?: boolean;
-}
-
-// audit-trail row: backend returns `kind` as the audit category e.g.
-// "org.member_invite"; `trial` is a trial id (groups the entry) or null.
-export interface AuditEntry {
-  id: string;
-  at: string;      // iso timestamp
-  actor: string;
-  action: string;
-  detail?: string;
-  kind: string;
-  trial?: string | null;
-  status?: string;
 }
 
 export interface OrgSite { id: string; name: string; address?: string }
@@ -117,6 +90,8 @@ export interface OrgTrial {
   drug?: string | null;
   recruitment_status?: string | null;
   accessLevel: "full" | "restricted";
+  /** Another organization's trial, open because our people have patients in it: only those patients are given. */
+  ownPatientsOnly?: boolean;
   createdBy?: string;
   enrolled?: number;
   target?: number | null;
@@ -221,7 +196,7 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
     <Modal visible={open} transparent animationType="slide" onRequestClose={onClose}>
       <View style={k.sheetOverlay}>
         <Pressable style={{ flex: 1 }} onPress={onClose} />
-        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
+        <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={{ maxHeight: "88%" }}>
           <View style={k.sheet}>
             <View style={k.sheetHeader}>
               <RNText style={k.sheetTitle}>{title}</RNText>
@@ -290,245 +265,6 @@ export function EmptyCard({ icon: Icon, title, subtitle }: { icon?: any; title: 
   );
 }
 
-// ── ConfirmDialog ────────────────────────────────────────────────────────────
-export interface ConfirmState { title: string; body: string; confirmLabel: string; onConfirm: () => void }
-export function ConfirmDialog({ confirm, onCancel, busy }: { confirm: ConfirmState | null; onCancel: () => void; busy?: boolean }) {
-  return (
-    <Modal visible={!!confirm} transparent animationType="fade" onRequestClose={onCancel}>
-      <View style={k.centerOverlay}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onCancel} />
-        {confirm && (
-          <View style={k.dialog}>
-            <View style={[k.dialogIcon, { backgroundColor: "rgba(194,48,48,0.10)" }]}><Trash2 size={22} color={C.destructive} /></View>
-            <RNText style={k.dialogTitle}>{confirm.title}</RNText>
-            <RNText style={k.dialogBody}>{confirm.body}</RNText>
-            <View style={{ marginTop: 18, gap: 10, width: "100%" }}>
-              <Pressable onPress={busy ? undefined : confirm.onConfirm} style={[k.dialogDanger, busy && { opacity: 0.6 }]}>
-                {busy ? <ActivityIndicator color={C.destructiveFg} size="small" /> : <RNText style={k.dialogDangerTxt}>{confirm.confirmLabel}</RNText>}
-              </Pressable>
-              <Pressable onPress={onCancel} style={{ paddingVertical: 10, alignItems: "center" }}><RNText style={k.dialogCancelTxt}>Cancel</RNText></Pressable>
-            </View>
-          </View>
-        )}
-      </View>
-    </Modal>
-  );
-}
-
-// ── ConsoleHeader ────────────────────────────────────────────────────────────
-export function ConsoleHeader({ eyebrow, org, roleLabel, note, glow, pulse, onBack }: {
-  eyebrow: string; org: string; roleLabel: string; note?: string; glow?: string;
-  pulse: { value: number | string; label: string; onPress?: () => void }[]; onBack: () => void;
-}) {
-  return (
-    <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={k.header}>
-      <View pointerEvents="none" style={[k.headerGlow, { backgroundColor: glow || "rgba(11,128,116,0.30)" }]} />
-      <SafeAreaView edges={["top"]}>
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Pressable onPress={onBack} hitSlop={8} style={k.iconBtn}><ChevronLeft size={22} color={C.primaryFg} /></Pressable>
-          <View style={k.roleBadge}><ShieldCheck size={13} color={C.primaryFg} /><RNText style={k.roleBadgeTxt}>{roleLabel}</RNText></View>
-        </View>
-        <RNText style={k.headerEyebrow} numberOfLines={1}>{eyebrow}</RNText>
-        <RNText style={k.headerTitle} numberOfLines={2}>{org}</RNText>
-        {!!note && <RNText style={k.headerNote}>{note}</RNText>}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, marginTop: 14 }}>
-          {pulse.map((p) => (
-            <Pressable key={p.label} onPress={p.onPress} disabled={!p.onPress} style={k.pulseTile}>
-              <RNText style={k.pulseValue}>{p.value}</RNText>
-              <RNText style={k.pulseLabel}>{p.label}</RNText>
-            </Pressable>
-          ))}
-        </ScrollView>
-      </SafeAreaView>
-    </LinearGradient>
-  );
-}
-
-// ── DeckTabs ─────────────────────────────────────────────────────────────────
-export function DeckTabs({ tabs, active, onChange, activeColor = C.primary }: {
-  tabs: { key: string; label: string; count?: number }[]; active: string; onChange: (k: string) => void; activeColor?: string;
-}) {
-  return (
-    <View style={k.deck}>
-      {tabs.map((t) => {
-        const on = active === t.key;
-        return (
-          <Pressable key={t.key} onPress={() => onChange(t.key)} style={[k.deckTab, on && { backgroundColor: activeColor }]}>
-            <RNText style={[k.deckTabTxt, on && { color: C.primaryFg }]}>{t.label}</RNText>
-            {typeof t.count === "number" && <RNText style={[k.deckCount, on && { color: W.w75 }]}>{t.count}</RNText>}
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
-// ── MemberStatusPill ─────────────────────────────────────────────────────────
-const STATUS_STYLE: Record<MemberStatus, { bg: string; fg: string; label: string }> = {
-  active: { bg: "rgba(30,122,70,0.14)", fg: C.success, label: "Active" },
-  invited: { bg: "rgba(178,106,0,0.16)", fg: C.warning, label: "Invited" },
-  deactivated: { bg: C.surface, fg: C.mutedFg, label: "Deactivated" },
-  rejected: { bg: C.surface, fg: C.mutedFg, label: "Declined" },
-};
-export function MemberStatusPill({ status }: { status: MemberStatus }) {
-  const s = STATUS_STYLE[status] || STATUS_STYLE.active;
-  return (
-    <View style={[k.statusPill, { backgroundColor: s.bg }]}>
-      {status === "invited" && <Clock size={10} color={s.fg} />}
-      <RNText style={[k.statusPillTxt, { color: s.fg }]}>{s.label}</RNText>
-    </View>
-  );
-}
-
-// ── AuditTrail ───────────────────────────────────────────────────────────────
-const ORG_GROUP = "__org__";
-function auditVisual(kind: string): { icon: any; bg: string; fg: string } {
-  const kd = (kind || "").toLowerCase();
-  if (kd.includes("invite")) return { icon: Send, bg: "rgba(45,108,181,0.14)", fg: C.info };
-  if (kd.includes("remove") || kd.includes("delete")) return { icon: UserMinus, bg: "rgba(194,48,48,0.10)", fg: C.destructive };
-  if (kd.includes("make_admin") || kd.includes("admin")) return { icon: ShieldCheck, bg: "rgba(11,128,116,0.16)", fg: C.accent };
-  if (kd.includes("transfer")) return { icon: ArrowRightLeft, bg: "rgba(94,77,178,0.14)", fg: C.violet };
-  if (kd.includes("access")) return { icon: KeyRound, bg: "rgba(178,106,0,0.16)", fg: C.warning };
-  if (kd.includes("site")) return { icon: Building2, bg: "rgba(27,95,193,0.10)", fg: C.primary };
-  if (kd.includes("delegation")) return { icon: Landmark, bg: "rgba(178,106,0,0.16)", fg: C.warning };
-  return { icon: FlaskConical, bg: "rgba(30,122,70,0.14)", fg: C.success };
-}
-function relTime(iso: string): string {
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso || "";
-  return d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-}
-function AuditRows({ entries }: { entries: AuditEntry[] }) {
-  return (
-    <View style={{ gap: 8 }}>
-      {entries.map((e) => {
-        const v = auditVisual(e.kind);
-        return (
-          <View key={e.id} style={k.auditRow}>
-            <View style={[k.auditDot, { backgroundColor: v.bg }]}><v.icon size={15} color={v.fg} /></View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <RNText style={k.auditAction}>{e.action || e.kind}</RNText>
-              {!!e.detail && <RNText style={k.auditDetail}>{e.detail}</RNText>}
-              <RNText style={k.auditMeta}>{e.actor || "System"} · {relTime(e.at)}</RNText>
-            </View>
-          </View>
-        );
-      })}
-    </View>
-  );
-}
-export function AuditTrail({ entries, loading, error, onRetry }: { entries: AuditEntry[]; loading?: boolean; error?: string | null; onRetry?: () => void }) {
-  const [view, setView] = useState<"trial" | "time">("trial");
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const groups = useMemo(() => {
-    const map = new Map<string, AuditEntry[]>();
-    for (const e of entries) {
-      const key = e.trial || ORG_GROUP;
-      const list = map.get(key);
-      if (list) list.push(e); else map.set(key, [e]);
-    }
-    return [...map.entries()];
-  }, [entries]);
-
-  if (loading) return <Loading label="Loading audit trail…" />;
-  if (error) return <ErrorCard message={error} onRetry={onRetry} />;
-  if (entries.length === 0) return <EmptyCard icon={Stamp} title="Nothing recorded yet" subtitle="Every admin action — invites, removals, transfers — lands here automatically." />;
-
-  const toggle = (key: string) => setCollapsed((prev) => {
-    const next = new Set(prev);
-    if (next.has(key)) next.delete(key); else next.add(key);
-    return next;
-  });
-
-  return (
-    <View>
-      <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
-        {([{ key: "trial", label: "By trial" }, { key: "time", label: "Timeline" }] as const).map((v) => (
-          <Pressable key={v.key} onPress={() => setView(v.key)} style={[k.miniTab, view === v.key && { backgroundColor: C.primary, borderColor: C.primary }]}>
-            <RNText style={[k.miniTabTxt, view === v.key && { color: C.primaryFg }]}>{v.label}</RNText>
-          </Pressable>
-        ))}
-      </View>
-      {view === "time" ? (
-        <AuditRows entries={entries} />
-      ) : (
-        <View style={{ gap: 10 }}>
-          {groups.map(([key, list]) => {
-            const isOrg = key === ORG_GROUP;
-            const open = !collapsed.has(key);
-            return (
-              <View key={key} style={k.auditGroup}>
-                <Pressable onPress={() => toggle(key)} style={k.auditGroupHead}>
-                  <View style={[k.auditGroupIcon, { backgroundColor: isOrg ? "rgba(27,95,193,0.10)" : "rgba(11,128,116,0.14)" }]}>
-                    {isOrg ? <Building2 size={17} color={C.primary} /> : <FlaskConical size={17} color={C.accent} />}
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <RNText style={k.auditGroupTitle} numberOfLines={1}>{isOrg ? "Organization & team" : key}</RNText>
-                    <RNText style={k.auditGroupSub}>{list.length} change{list.length === 1 ? "" : "s"} recorded</RNText>
-                  </View>
-                  <View style={k.auditGroupCount}><RNText style={k.auditGroupCountTxt}>{list.length}</RNText></View>
-                  <ChevronDown size={16} color={C.mutedFg} style={{ transform: [{ rotate: open ? "180deg" : "0deg" }] }} />
-                </Pressable>
-                {open && <View style={k.auditGroupBody}><AuditRows entries={list} /></View>}
-              </View>
-            );
-          })}
-        </View>
-      )}
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 16 }}>
-        <ShieldCheck size={12} color={C.mutedFg} />
-        <RNText style={k.auditFooter}>Full audit trail is captured and cannot be edited</RNText>
-      </View>
-    </View>
-  );
-}
-
-// ── DelegationGate ───────────────────────────────────────────────────────────
-export function DelegationGate({ open, delegated, onClose, onRequest, onProceed, busy }: {
-  open: boolean; delegated: boolean; onClose: () => void; onRequest: () => void; onProceed: () => void; busy?: boolean;
-}) {
-  const rows = [
-    { ok: delegated, icon: FileSignature, label: "Delegated by your organization", sub: delegated ? "Delegation log signed" : "Awaiting sign-off from the platform admin" },
-    { ok: true, icon: GraduationCap, label: "Protocol training completed", sub: "Certificate on file" },
-  ];
-  return (
-    <Modal visible={open} transparent animationType="fade" onRequestClose={onClose}>
-      <View style={k.centerOverlay}>
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-        <View style={k.dialog}>
-          <View style={[k.dialogIcon, { backgroundColor: delegated ? "rgba(30,122,70,0.14)" : "rgba(178,106,0,0.16)" }]}>
-            <Landmark size={22} color={delegated ? C.success : C.warning} />
-          </View>
-          <RNText style={k.dialogTitle}>{delegated ? "You're cleared to create trials" : "Delegation required"}</RNText>
-          <RNText style={k.dialogBody}>
-            {delegated ? "Delegation and training are both on file. You can create this trial." : "Creating trials needs delegation and completed training before you can proceed."}
-          </RNText>
-          <View style={{ marginTop: 14, gap: 8, width: "100%" }}>
-            {rows.map((r) => (
-              <View key={r.label} style={k.gateRow}>
-                <View style={[k.gateRowIcon, { backgroundColor: r.ok ? "rgba(30,122,70,0.14)" : C.surface }]}>
-                  <r.icon size={16} color={r.ok ? C.success : C.mutedFg} />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <RNText style={k.gateRowLabel}>{r.label}</RNText>
-                  <RNText style={k.gateRowSub}>{r.sub}</RNText>
-                </View>
-                <View style={[k.gateCheck, r.ok ? { backgroundColor: C.success } : { borderWidth: 1, borderColor: C.border }]}>
-                  {r.ok && <Check size={12} color={C.primaryFg} />}
-                </View>
-              </View>
-            ))}
-          </View>
-          <View style={{ marginTop: 18, gap: 10, width: "100%" }}>
-            <PrimaryButton label={delegated ? "Continue to new trial" : "Request delegation"} loading={busy} onPress={delegated ? onProceed : onRequest} />
-            <Pressable onPress={onClose} style={{ paddingVertical: 10, alignItems: "center" }}><RNText style={k.dialogCancelTxt}>Not now</RNText></Pressable>
-          </View>
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
 // ── TransferOwnershipSheet ───────────────────────────────────────────────────
 // Backend records a PENDING transfer + notifies the successor, who accepts
 // out-of-band. So the ceremony collects successor → reason → handover → review,
@@ -590,7 +326,7 @@ export function TransferOwnershipSheet({ open, members, fromName, preset, onClos
                 <View style={[k.avatar, { backgroundColor: tone.bg }]}><RNText style={[k.avatarTxt, { color: tone.fg }]}>{initialsOf(m.name)}</RNText></View>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <RNText style={k.rowName} numberOfLines={1}>{stripTitle(m.name)}</RNText>
-                  <RNText style={k.rowSub} numberOfLines={1}>{m.role}{m.site ? ` · ${m.site}` : ""}</RNText>
+                  <RNText style={k.rowSub} numberOfLines={1}>{roleOne(m.role)}{m.site ? ` · ${m.site}` : ""}</RNText>
                 </View>
                 <View style={[k.radio, on && { borderColor: C.accent, backgroundColor: C.accent }]}>{on && <Check size={12} color={C.primaryFg} />}</View>
               </Pressable>
@@ -767,228 +503,6 @@ export function OwnershipTransferCard({ adminLabel = "Org Admin" }: {
   );
 }
 
-export interface InviteConfig { roles: string[]; sites?: string[] }
-export function TeamRoster({ members, sites, roleFilters, inviteConfig, accentColor = C.primary, allowAssignSite, showToast, onReload, onInvite, onDelete, onMakeAdmin, onAssignSite }: {
-  members: OrgMember[];
-  sites?: string[];
-  roleFilters?: string[];
-  inviteConfig: InviteConfig;
-  accentColor?: string;
-  allowAssignSite?: boolean;
-  showToast: (m: string) => void;
-  onReload: () => void;
-  onInvite: (payload: { email: string; full_name: string; designation: string; role: string; site?: string }) => Promise<void>;
-  onDelete: (m: OrgMember) => Promise<void>;
-  onMakeAdmin: (m: OrgMember) => Promise<void>;
-  onAssignSite: (m: OrgMember, site: string) => Promise<void>;
-}) {
-  const [siteFilter, setSiteFilter] = useState<string | null>(null);
-  const [roleFilter, setRoleFilter] = useState<string | null>(null);
-  const [invite, setInvite] = useState(false);
-  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
-  const [assignFor, setAssignFor] = useState<OrgMember | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const visible = members.filter((m) => {
-    if (m.status === "rejected") return false;
-    const bySite = !siteFilter || m.site === siteFilter;
-    const byRole = !roleFilter || m.role === roleFilter;
-    return bySite && byRole;
-  });
-
-  const doDelete = (m: OrgMember) => setConfirm({
-    title: "Deactivate organization member?",
-    body: `${stripTitle(m.name)} will lose access to the organization and its trials. The record is retained.`,
-    confirmLabel: "Deactivate organization member",
-    onConfirm: async () => {
-      setBusy(true);
-      try { await onDelete(m); showToast(`${stripTitle(m.name)} deactivated`); setConfirm(null); onReload(); }
-      catch (e) { showToast(errMsg(e, "Couldn't deactivate organization member")); }
-      finally { setBusy(false); }
-    },
-  });
-
-  const doMakeAdmin = (m: OrgMember) => setConfirm({
-    title: "Grant org-admin?",
-    body: `${stripTitle(m.name)} will be able to administer the whole organization.`,
-    confirmLabel: "Grant admin",
-    onConfirm: async () => {
-      setBusy(true);
-      try { await onMakeAdmin(m); showToast(`${stripTitle(m.name)} is now an org admin`); setConfirm(null); onReload(); }
-      catch (e) { showToast(errMsg(e, "Couldn't grant admin")); }
-      finally { setBusy(false); }
-    },
-  });
-
-  return (
-    <View>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-        <RNText style={k.rosterCount}>{visible.length} organization member{visible.length === 1 ? "" : "s"}</RNText>
-        <Pressable onPress={() => setInvite(true)} style={[k.invitePill, { backgroundColor: accentColor }]}>
-          <UserPlus size={14} color={C.primaryFg} /><RNText style={k.invitePillTxt}>Invite organization member</RNText>
-        </Pressable>
-      </View>
-
-      {(sites || roleFilters) && (
-        <View style={{ gap: 8, marginBottom: 12 }}>
-          {sites && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              <FilterChip label="All sites" active={!siteFilter} onPress={() => setSiteFilter(null)} />
-              {sites.map((s) => <FilterChip key={s} label={s} active={siteFilter === s} onPress={() => setSiteFilter(siteFilter === s ? null : s)} />)}
-            </ScrollView>
-          )}
-          {roleFilters && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              <FilterChip label="All roles" active={!roleFilter} onPress={() => setRoleFilter(null)} />
-              {roleFilters.map((r) => <FilterChip key={r} label={r} active={roleFilter === r} onPress={() => setRoleFilter(roleFilter === r ? null : r)} />)}
-            </ScrollView>
-          )}
-        </View>
-      )}
-
-      <View style={{ gap: 8 }}>
-        {visible.map((m) => {
-          const tone = avatarTone(m.name);
-          const actionable = !m.you && m.status === "active" && !m.admin && !m.id.startsWith("invite:");
-          return (
-            <View key={m.id} style={[k.memberRow, m.status === "deactivated" && { opacity: 0.55 }]}>
-              <View style={[k.avatar, { backgroundColor: tone.bg }]}><RNText style={[k.avatarTxt, { color: tone.fg }]}>{initialsOf(m.name)}</RNText></View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <RNText style={k.rowName} numberOfLines={1}>{stripTitle(m.name) || m.email}</RNText>
-                  {m.you && <View style={k.youPill}><RNText style={k.youPillTxt}>You</RNText></View>}
-                  {m.admin && <View style={k.adminPill}><ShieldCheck size={10} color={C.accent} /><RNText style={k.adminPillTxt}>Admin</RNText></View>}
-                </View>
-                <RNText style={k.rowSub} numberOfLines={1}>{[m.role, m.department, m.site].filter(Boolean).join(" · ") || m.email}</RNText>
-              </View>
-              <MemberStatusPill status={m.status} />
-              {actionable && (
-                <View style={{ flexDirection: "row", gap: 2 }}>
-                  {allowAssignSite && <Pressable onPress={() => setAssignFor(m)} hitSlop={6} style={k.rowIconBtn}><MapPin size={16} color={C.violet} /></Pressable>}
-                  <Pressable onPress={() => doMakeAdmin(m)} hitSlop={6} style={k.rowIconBtn}><ShieldCheck size={16} color={C.accent} /></Pressable>
-                  <Pressable onPress={() => doDelete(m)} hitSlop={6} style={k.rowIconBtn}><Trash2 size={16} color={C.destructive} /></Pressable>
-                </View>
-              )}
-            </View>
-          );
-        })}
-        {visible.length === 0 && <EmptyCard icon={UserPlus} title="No organization members yet" subtitle="Invite your first organization member to get started." />}
-      </View>
-
-      {invite && (
-        <InviteMemberSheet
-          config={inviteConfig}
-          onClose={() => setInvite(false)}
-          onSend={async (payload) => { await onInvite(payload); showToast(`Invite sent to ${payload.email}`); setInvite(false); onReload(); }}
-        />
-      )}
-      {assignFor && sites && (
-        <AssignSiteSheet
-          member={assignFor} sites={sites}
-          onClose={() => setAssignFor(null)}
-          onAssign={async (site) => { await onAssignSite(assignFor, site); showToast(`${stripTitle(assignFor.name)} assigned to ${site}`); setAssignFor(null); onReload(); }}
-        />
-      )}
-      <ConfirmDialog confirm={confirm} onCancel={() => setConfirm(null)} busy={busy} />
-    </View>
-  );
-}
-
-function FilterChip({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  return (
-    <Pressable onPress={onPress} style={[k.filterChip, active && { backgroundColor: C.primary, borderColor: C.primary }]}>
-      <RNText style={[k.filterChipTxt, active && { color: C.primaryFg }]}>{label}</RNText>
-    </Pressable>
-  );
-}
-
-function InviteMemberSheet({ config, onClose, onSend }: { config: InviteConfig; onClose: () => void; onSend: (p: { email: string; full_name: string; designation: string; role: string; site?: string }) => Promise<void> }) {
-  const [name, setName] = useState("");
-  const [designation, setDesignation] = useState("");
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState(config.roles[0]);
-  const [site, setSite] = useState(config.sites?.[0] ?? "");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const valid = cleanEmail(email).length > 0;
-
-  const submit = async () => {
-    if (!valid) { setErr("A valid email is required"); return; }
-    if (emailProblem(email)) { setErr(emailProblem(email)); return; }
-    setBusy(true); setErr(null);
-    try { await onSend({ email: cleanEmail(email), full_name: name.trim(), designation: designation.trim(), role, site: config.sites ? site : undefined }); }
-    catch (e) { setErr(errMsg(e, "Couldn't send the invite")); }
-    finally { setBusy(false); }
-  };
-
-  return (
-    <Sheet open onClose={onClose} title="Invite organization member">
-      <View style={{ gap: 12 }}>
-        <Field label="Full name"><KitInput value={name} onChangeText={(v: string) => setName(sanitizeName(v))} placeholder="Enter member's name" /></Field>
-        <Field label="Designation"><KitInput value={designation} onChangeText={(v: string) => setDesignation(sanitizeDesignation(v))} placeholder="e.g. Research Associate" /></Field>
-        <Field label="Email ID" required><KitInput value={email} onChangeText={(v: string) => { setEmail(v); setErr(null); }} placeholder="member@example.com" keyboardType="email-address" autoCapitalize="none" /></Field>
-        <Field label="Role">
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {config.roles.map((r) => (
-              <Pressable key={r} onPress={() => setRole(r)} style={[k.chip, role === r && k.chipActive]}>
-                <RNText style={[k.chipTxt, role === r && k.chipTxtActive]}>{r}</RNText>
-              </Pressable>
-            ))}
-          </View>
-        </Field>
-        {config.sites && (
-          <Field label="Site" required>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              {config.sites.map((s) => (
-                <Pressable key={s} onPress={() => setSite(s)} style={[k.chip, site === s && k.chipActive]}>
-                  <RNText style={[k.chipTxt, site === s && k.chipTxtActive]}>{s}</RNText>
-                </Pressable>
-              ))}
-            </View>
-          </Field>
-        )}
-        {err && <RNText style={k.errText}>{err}</RNText>}
-        <PrimaryButton label="Send invite" disabled={!valid} loading={busy} onPress={submit} />
-      </View>
-    </Sheet>
-  );
-}
-
-function AssignSiteSheet({ member, sites, onClose, onAssign }: { member: OrgMember; sites: string[]; onClose: () => void; onAssign: (site: string) => Promise<void> }) {
-  const [site, setSite] = useState(member.site || sites[0] || "");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const submit = async () => {
-    if (!site) return;
-    setBusy(true); setErr(null);
-    try { await onAssign(site); } catch (e) { setErr(errMsg(e, "Couldn't assign site")); } finally { setBusy(false); }
-  };
-  return (
-    <Sheet open onClose={onClose} title={`Assign ${stripTitle(member.name)}`}>
-      <View style={{ gap: 12 }}>
-        <RNText style={k.helpTxt}>Move this member to any hospital in your network.</RNText>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {sites.map((s) => (
-            <Pressable key={s} onPress={() => setSite(s)} style={[k.chip, site === s && k.chipActive]}>
-              <RNText style={[k.chipTxt, site === s && k.chipTxtActive]}>{s}</RNText>
-            </Pressable>
-          ))}
-        </View>
-        {err && <RNText style={k.errText}>{err}</RNText>}
-        <PrimaryButton label="Assign site" disabled={!site} loading={busy} onPress={submit} bg={C.violet} gradient={false} />
-      </View>
-    </Sheet>
-  );
-}
-
-// ── styles ───────────────────────────────────────────────────────────────────
-// ── TrialAdminActions ────────────────────────────────────────────────────────
-// Permission-gated owner actions on an org-console trial card: Edit (PATCH
-// /org/{orgId}/trials/{id}), Archive/Unarchive (POST …/archive) and protocol
-// Documents & version history (deep-links into the trial-summary record).
-// Renders nothing when the backend grants none of the three permissions.
-const TRIAL_STATUSES = ["active", "completed", "terminated"] as const;
-
 /** Ask another organization to open one trial: the reason is the asker's own words. */
 export function RequestAccessSheet({ trial, onClose, onSend }: {
   trial: OrgTrial; onClose: () => void; onSend: (reason: string) => Promise<void>;
@@ -1013,138 +527,52 @@ export function RequestAccessSheet({ trial, onClose, onSend }: {
   );
 }
 
-export function TrialAdminActions({ trial, orgId, showToast, onChanged }: {
-  trial: OrgTrial; orgId: string; showToast: (msg: string) => void; onChanged: () => void;
-}) {
-  const router = useRouter();
-  const perms = trial.permissions || {};
-  const [editOpen, setEditOpen] = useState(false);
-  const [form, setForm] = useState({ title: "", duration: "", target: "", recruitment: "", status: "active" });
+const TRIAL_STATUSES = ["active", "completed", "terminated"] as const;
+
+/** The trial's own details, changed by the organization that owns it. */
+export function EditTrialSheet({ trial, orgId, onClose, onSaved }: { trial: OrgTrial; orgId: string; onClose: () => void; onSaved: () => void }) {
+  const goal = trial.target ?? trial.target_enrollment;
+  const [form, setForm] = useState({
+    title: trial.title || "", duration: trial.duration || "", target: typeof goal === "number" ? String(goal) : "",
+    recruitment: trial.recruitment_status || "", status: trial.status || "active",
+  });
   const [saving, setSaving] = useState(false);
-  const [editErr, setEditErr] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  if (!perms.canEdit && !perms.canArchive && !perms.canManageDocuments) return null;
-
-  const openEdit = () => {
-    setForm({
-      title: trial.title || "",
-      duration: trial.duration || "",
-      target: typeof (trial.target ?? trial.target_enrollment) === "number" ? String(trial.target ?? trial.target_enrollment) : "",
-      recruitment: trial.recruitment_status || "",
-      status: trial.status || "active",
-    });
-    setEditErr(null);
-    setEditOpen(true);
-  };
-
-  const saveEdit = async () => {
+  const [error, setError] = useState("");
+  const set = (change: Partial<typeof form>) => { setForm({ ...form, ...change }); setError(""); };
+  const save = async () => {
     const target = form.target.trim();
-    if (target && (!/^\d+$/.test(target))) { setEditErr("Target enrollment must be a whole number"); return; }
-    if (!form.title.trim()) { setEditErr("Title is required"); return; }
-    setSaving(true); setEditErr(null);
+    if (!form.title.trim()) { setError("Enter the trial's title."); return; }
+    if (target && !/^\d+$/.test(target)) { setError("Enter the number of patients as a whole number."); return; }
+    setSaving(true); setError("");
     try {
       const body: Record<string, unknown> = { title: form.title.trim(), status: form.status };
       if (form.duration.trim()) body.duration = form.duration.trim();
       if (form.recruitment.trim()) body.recruitment_status = form.recruitment.trim();
       if (target) body.target_enrollment = Number(target);
       await api.patch(`/org/${orgId}/trials/${trial.id}`, body);
-      setEditOpen(false);
-      showToast("Trial updated");
-      onChanged();
-    } catch (e) {
-      setEditErr(errMsg(e, "Couldn't save the trial changes"));
-    } finally { setSaving(false); }
+      onSaved();
+    } catch (e) { setError(errMsg(e, "Couldn't save the changes.")); setSaving(false); }
   };
-
-  const toggleArchive = () => {
-    const archiving = !trial.archived;
-    setConfirm({
-      title: archiving ? "Archive this trial?" : "Restore this trial?",
-      body: archiving
-        ? `${trial.protocol_id || trial.title || "This trial"} stays readable but is locked against edits until it is restored. The action is audited.`
-        : `${trial.protocol_id || trial.title || "This trial"} becomes editable again. The action is audited.`,
-      confirmLabel: archiving ? "Archive trial" : "Restore trial",
-      onConfirm: async () => {
-        setBusy(true);
-        try {
-          await api.post(`/org/${orgId}/trials/${trial.id}/archive`, { archived: archiving });
-          setConfirm(null);
-          showToast(archiving ? "Trial archived" : "Trial restored");
-          onChanged();
-        } catch (e) {
-          setConfirm(null);
-          showToast(errMsg(e, "Couldn't change the archive state"));
-        } finally { setBusy(false); }
-      },
-    });
-  };
-
-  const actionPill = (label: string, Icon: any, onPress: () => void, tone = C.primary, disabled = false) => (
-    <Pressable
-      key={label}
-      testID={`trial-action-${label.toLowerCase().replace(/\s/g, "-")}-${trial.id}`}
-      onPress={disabled ? undefined : onPress}
-      style={{
-        flexDirection: "row", alignItems: "center", gap: 5,
-        paddingHorizontal: 10, height: 30, borderRadius: 999,
-        borderWidth: 1, borderColor: disabled ? C.border : tone + "55",
-        backgroundColor: disabled ? C.surface : tone + "10",
-        opacity: disabled ? 0.6 : 1,
-      }}
-    >
-      <Icon size={13} color={disabled ? C.mutedFg : tone} />
-      <RNText style={{ fontFamily: fonts.bold, fontSize: 11, color: disabled ? C.mutedFg : tone }}>{label}</RNText>
-    </Pressable>
-  );
-
   return (
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
-      {perms.canEdit && actionPill("Edit", PenLine, openEdit, C.primary, !!trial.archived)}
-      {perms.canArchive && (trial.archived
-        ? actionPill("Unarchive", ArchiveRestore, toggleArchive, C.success)
-        : actionPill("Archive", Archive, toggleArchive, C.warning))}
-      {perms.canManageDocuments && actionPill(
-        "Documents & versions", FolderOpen,
-        () => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } }),
-        C.info,
-      )}
-
-      <Sheet open={editOpen} onClose={() => setEditOpen(false)} title={`Edit ${trial.protocol_id || "trial"}`}>
-        <View style={{ gap: 14 }}>
-          <Field label="Title" required>
-            <KitInput value={form.title} onChangeText={(v) => setForm({ ...form, title: v })} placeholder="Trial title" />
-          </Field>
-          <Field label="Duration">
-            <KitInput value={form.duration} onChangeText={(v) => setForm({ ...form, duration: v })} placeholder="e.g. 24 months" />
-          </Field>
-          <Field label="Target enrollment">
-            <KitInput value={form.target} onChangeText={(v) => setForm({ ...form, target: v })} placeholder="e.g. 120" keyboardType="number-pad" />
-          </Field>
-          <Field label="Recruitment status">
-            <KitInput value={form.recruitment} onChangeText={(v) => setForm({ ...form, recruitment: v })} placeholder="e.g. recruiting" />
-          </Field>
-          <Field label="Trial status">
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              {TRIAL_STATUSES.map((s) => {
-                const on = form.status === s;
-                return (
-                  <Pressable key={s} onPress={() => setForm({ ...form, status: s })}
-                    style={{ paddingHorizontal: 12, height: 32, borderRadius: 999, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: on ? C.primary : C.border, backgroundColor: on ? "rgba(27,95,193,0.08)" : C.card }}>
-                    <RNText style={{ fontFamily: fonts.semibold, fontSize: 12, color: on ? C.primary : C.mutedFg, textTransform: "capitalize" }}>{s}</RNText>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </Field>
-          {editErr && <RNText style={{ color: C.destructive, fontFamily: fonts.semibold, fontSize: 12 }}>{editErr}</RNText>}
-          <PrimaryButton label="Save changes" loading={saving} onPress={saveEdit} />
-        </View>
-      </Sheet>
-
-      <ConfirmDialog confirm={confirm} onCancel={() => setConfirm(null)} busy={busy} />
-    </View>
+    <Sheet open onClose={saving ? () => undefined : onClose} title={`Edit ${trial.protocol_id || "trial"}`}>
+      <View style={{ gap: 14 }}>
+        <Field label="Title" required><KitInput testID="trial-title" value={form.title} onChangeText={(v) => set({ title: v })} multiline placeholder="Trial title" /></Field>
+        <Field label="Patients planned"><KitInput testID="trial-target" value={form.target} onChangeText={(v) => set({ target: v })} placeholder="e.g. 120" keyboardType="number-pad" /></Field>
+        <Field label="How long the trial runs"><KitInput value={form.duration} onChangeText={(v) => set({ duration: v })} placeholder="e.g. 24 months" /></Field>
+        <Field label="Recruitment"><KitInput value={form.recruitment} onChangeText={(v) => set({ recruitment: v })} placeholder="e.g. Recruiting" /></Field>
+        <Field label="Status">
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            {TRIAL_STATUSES.map((x) => (
+              <Pressable key={x} accessibilityRole="button" accessibilityState={{ selected: form.status === x }} onPress={() => set({ status: x })} style={[k.chip, form.status === x && k.chipActive]}>
+                <RNText style={[k.chipTxt, form.status === x && k.chipTxtActive, { textTransform: "capitalize" }]}>{x}</RNText>
+              </Pressable>
+            ))}
+          </View>
+        </Field>
+        {error ? <RNText style={k.errText}>{error}</RNText> : null}
+        <PrimaryButton label="Save changes" loading={saving} onPress={save} gradient={false} />
+      </View>
+    </Sheet>
   );
 }
 
@@ -1153,16 +581,16 @@ export const k = StyleSheet.create({
   toastTxt: { color: C.primaryFg, fontFamily: fonts.medium, fontSize: 13, textAlign: "center" },
 
   sheetOverlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.45)", justifyContent: "flex-end" },
-  sheet: { backgroundColor: C.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 16, maxHeight: "88%" },
+  sheet: { backgroundColor: C.background, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 16, flexShrink: 1 },
   sheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 },
   sheetTitle: { fontFamily: fonts.display, fontSize: 20, color: C.foreground },
   sheetClose: { width: 34, height: 34, borderRadius: 17, backgroundColor: C.surface, alignItems: "center", justifyContent: "center" },
 
-  fieldLabel: { fontFamily: fonts.semibold, fontSize: 12, color: C.foreground },
+  fieldLabel: { fontFamily: fonts.semibold, fontSize: 13, color: C.foreground },
   input: { backgroundColor: C.card, borderRadius: 12, borderWidth: 1, borderColor: C.border, paddingHorizontal: 14, paddingVertical: 12, fontFamily: fonts.regular, fontSize: 14, color: C.foreground },
-  helpTxt: { fontFamily: fonts.regular, fontSize: 12, color: C.mutedFg, lineHeight: 17 },
+  helpTxt: { fontFamily: fonts.regular, fontSize: 13, color: C.mutedFg, lineHeight: 18 },
   centerMuted: { fontFamily: fonts.regular, fontSize: 13, color: C.mutedFg, textAlign: "center", paddingVertical: 24 },
-  errText: { fontFamily: fonts.medium, fontSize: 12, color: C.destructive },
+  errText: { fontFamily: fonts.medium, fontSize: 13, color: C.destructive },
 
   primaryBtn: { paddingVertical: 14, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   primaryBtnTxt: { fontFamily: fonts.bold, fontSize: 15, color: C.primaryFg },
@@ -1175,100 +603,38 @@ export const k = StyleSheet.create({
   retryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 12, paddingVertical: 10, borderRadius: 999, backgroundColor: C.surface },
   emptyIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: C.surface, alignItems: "center", justifyContent: "center", marginBottom: 12 },
   emptyTitle: { fontFamily: fonts.heading, fontSize: 15, color: C.foreground },
-  emptySub: { fontFamily: fonts.regular, fontSize: 12, color: C.mutedFg, marginTop: 4, textAlign: "center", paddingHorizontal: 16, lineHeight: 17 },
+  emptySub: { fontFamily: fonts.regular, fontSize: 13, color: C.mutedFg, marginTop: 4, textAlign: "center", paddingHorizontal: 16, lineHeight: 18 },
 
-  transferCard: { flexDirection: "row", alignItems: "center", gap: 14, borderRadius: 22, padding: 16, overflow: "hidden", marginTop: 16, marginBottom: 2 },
+  transferCard: { flexDirection: "row", alignItems: "center", gap: 14, borderRadius: 22, padding: 16, overflow: "hidden", marginTop: 16, marginBottom: 14 },
   transferCardIcon: { width: 44, height: 44, borderRadius: 16, backgroundColor: W.w15, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: W.w20 },
   transferCardTitle: { fontFamily: fonts.heading, fontSize: 15, color: C.primaryFg },
-  transferCardSub: { fontFamily: fonts.regular, fontSize: 11, color: W.w70, marginTop: 2, lineHeight: 15 },
+  transferCardSub: { fontFamily: fonts.regular, fontSize: 13, color: W.w70, marginTop: 2, lineHeight: 18 },
 
-  centerOverlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.50)", alignItems: "center", justifyContent: "center", paddingHorizontal: 28 },
-  dialog: { width: "100%", maxWidth: 340, backgroundColor: C.background, borderRadius: 24, padding: 20, alignItems: "center" },
-  dialogIcon: { width: 48, height: 48, borderRadius: 16, alignItems: "center", justifyContent: "center", marginBottom: 12 },
-  dialogTitle: { fontFamily: fonts.heading, fontSize: 18, color: C.foreground, textAlign: "center" },
-  dialogBody: { fontFamily: fonts.regular, fontSize: 13, color: C.mutedFg, textAlign: "center", marginTop: 6, lineHeight: 19 },
-  dialogDanger: { paddingVertical: 14, borderRadius: 999, backgroundColor: C.destructive, alignItems: "center", justifyContent: "center" },
-  dialogDangerTxt: { fontFamily: fonts.bold, fontSize: 15, color: C.destructiveFg },
-  dialogCancelTxt: { fontFamily: fonts.semibold, fontSize: 14, color: C.mutedFg },
-
-  header: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 20, borderBottomLeftRadius: 28, borderBottomRightRadius: 28, overflow: "hidden" },
-  headerGlow: { position: "absolute", right: -40, top: -40, width: 150, height: 150, borderRadius: 75, opacity: 0.6 },
-  iconBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: W.w15, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: W.w20 },
-  roleBadge: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, height: 28, borderRadius: 999, backgroundColor: W.w15, borderWidth: 1, borderColor: W.w20 },
-  roleBadgeTxt: { color: C.primaryFg, fontFamily: fonts.semibold, fontSize: 11 },
-  headerEyebrow: { color: W.w60, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.4, marginTop: 12 },
-  headerTitle: { color: C.primaryFg, fontFamily: fonts.display, fontSize: 23, marginTop: 2 },
-  headerNote: { color: W.w75, fontFamily: fonts.regular, fontSize: 12, marginTop: 6 },
-  pulseTile: { minWidth: 82, backgroundColor: W.w10, borderRadius: 16, borderWidth: 1, borderColor: W.w15, paddingVertical: 10, paddingHorizontal: 12, alignItems: "center" },
-  pulseValue: { color: C.primaryFg, fontFamily: fonts.heading, fontSize: 18, fontVariant: ["tabular-nums"] },
-  pulseLabel: { color: W.w60, fontFamily: fonts.regular, fontSize: 9, marginTop: 3, textAlign: "center" },
-
-  deck: { flexDirection: "row", gap: 6, backgroundColor: C.card, borderRadius: 999, borderWidth: 1, borderColor: C.border, padding: 4 },
-  deckTab: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, paddingVertical: 9, borderRadius: 999 },
-  deckTabTxt: { fontFamily: fonts.semibold, fontSize: 12, color: C.mutedFg },
-  deckCount: { fontFamily: fonts.medium, fontSize: 10, color: C.mutedFg, fontVariant: ["tabular-nums"] },
-
-  statusPill: { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 8, height: 20, borderRadius: 10, justifyContent: "center" },
-  statusPillTxt: { fontFamily: fonts.bold, fontSize: 9 },
-
-  miniTab: { paddingHorizontal: 14, height: 30, borderRadius: 999, borderWidth: 1, borderColor: C.border, backgroundColor: C.card, alignItems: "center", justifyContent: "center" },
-  miniTabTxt: { fontFamily: fonts.semibold, fontSize: 11, color: C.mutedFg },
-
-  auditRow: { flexDirection: "row", gap: 12, alignItems: "flex-start", backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 12 },
-  auditDot: { width: 30, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center" },
-  auditAction: { fontFamily: fonts.semibold, fontSize: 13, color: C.foreground },
-  auditDetail: { fontFamily: fonts.regular, fontSize: 11, color: C.mutedFg, marginTop: 2, lineHeight: 16 },
-  auditMeta: { fontFamily: fonts.regular, fontSize: 10, color: C.mutedFg, marginTop: 4, opacity: 0.8 },
-  auditGroup: { backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border, overflow: "hidden" },
-  auditGroupHead: { flexDirection: "row", alignItems: "center", gap: 12, padding: 14 },
-  auditGroupIcon: { width: 36, height: 36, borderRadius: 12, alignItems: "center", justifyContent: "center" },
-  auditGroupTitle: { fontFamily: fonts.semibold, fontSize: 14, color: C.foreground },
-  auditGroupSub: { fontFamily: fonts.regular, fontSize: 10, color: C.mutedFg, marginTop: 1 },
-  auditGroupCount: { minWidth: 24, height: 24, borderRadius: 12, backgroundColor: C.surface, alignItems: "center", justifyContent: "center", paddingHorizontal: 6 },
-  auditGroupCountTxt: { fontFamily: fonts.bold, fontSize: 11, color: C.mutedFg, fontVariant: ["tabular-nums"] },
-  auditGroupBody: { borderTopWidth: 1, borderTopColor: C.border, backgroundColor: C.surface, padding: 12 },
-  auditFooter: { fontFamily: fonts.regular, fontSize: 10, color: C.mutedFg },
-
-  gateRow: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: C.surface, borderRadius: 12, padding: 10 },
-  gateRowIcon: { width: 32, height: 32, borderRadius: 10, alignItems: "center", justifyContent: "center" },
-  gateRowLabel: { fontFamily: fonts.semibold, fontSize: 12, color: C.foreground },
-  gateRowSub: { fontFamily: fonts.regular, fontSize: 10, color: C.mutedFg, marginTop: 1 },
-  gateCheck: { width: 20, height: 20, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  auditFooter: { fontFamily: fonts.regular, fontSize: 12, color: C.mutedFg },
 
   stepDot: { width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center" },
   stepDotTxt: { fontFamily: fonts.bold, fontSize: 11, color: C.mutedFg },
-  stepLabel: { fontFamily: fonts.semibold, fontSize: 8, color: C.mutedFg, letterSpacing: 0.4, textTransform: "uppercase" },
+  stepLabel: { fontFamily: fonts.semibold, fontSize: 11, color: C.mutedFg, letterSpacing: 0.4, textTransform: "uppercase" },
 
   chip: { paddingHorizontal: 14, height: 34, borderRadius: 999, backgroundColor: C.card, borderWidth: 1, borderColor: C.border, alignItems: "center", justifyContent: "center" },
   chipActive: { backgroundColor: C.primary, borderColor: C.primary },
-  chipTxt: { fontFamily: fonts.medium, fontSize: 12, color: C.mutedFg },
+  chipTxt: { fontFamily: fonts.medium, fontSize: 13, color: C.mutedFg },
   chipTxtActive: { color: C.primaryFg },
 
   recordCard: { borderRadius: 12, borderWidth: 1, borderColor: "rgba(11,128,116,0.40)", borderStyle: "dashed", backgroundColor: "rgba(11,128,116,0.06)", padding: 12 },
-  recordEyebrow: { fontFamily: fonts.semibold, fontSize: 10, letterSpacing: 1.2, color: C.accent },
+  recordEyebrow: { fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.2, color: C.accent },
   recordTxt: { fontFamily: fonts.regular, fontSize: 13, color: C.foreground, fontStyle: "italic", marginTop: 4, lineHeight: 18 },
 
   reviewCard: { backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border, padding: 16 },
   reviewNames: { fontFamily: fonts.semibold, fontSize: 14, color: C.foreground, textAlign: "center", marginTop: 12 },
-  reviewLine: { fontFamily: fonts.regular, fontSize: 11, color: C.mutedFg, lineHeight: 16 },
+  reviewLine: { fontFamily: fonts.regular, fontSize: 13, color: C.mutedFg, lineHeight: 18 },
   reviewKey: { fontFamily: fonts.semibold, color: C.foreground },
 
   pickRow: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 12 },
   avatar: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
   avatarTxt: { fontFamily: fonts.bold, fontSize: 13 },
   rowName: { fontFamily: fonts.semibold, fontSize: 14, color: C.foreground },
-  rowSub: { fontFamily: fonts.regular, fontSize: 11, color: C.mutedFg, marginTop: 1 },
+  rowSub: { fontFamily: fonts.regular, fontSize: 13, color: C.mutedFg, marginTop: 1 },
   radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 1, borderColor: C.border, alignItems: "center", justifyContent: "center" },
 
-  rosterCount: { fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 0.8, color: C.mutedFg, textTransform: "uppercase" },
-  invitePill: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, height: 34, borderRadius: 999 },
-  invitePillTxt: { fontFamily: fonts.bold, fontSize: 12, color: C.primaryFg },
-  filterChip: { paddingHorizontal: 12, height: 30, borderRadius: 999, borderWidth: 1, borderColor: C.border, backgroundColor: C.card, alignItems: "center", justifyContent: "center" },
-  filterChipTxt: { fontFamily: fonts.semibold, fontSize: 11, color: C.mutedFg },
-  memberRow: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 12 },
-  youPill: { paddingHorizontal: 7, height: 18, borderRadius: 9, backgroundColor: C.surface, alignItems: "center", justifyContent: "center" },
-  youPillTxt: { fontFamily: fonts.semibold, fontSize: 9, color: C.mutedFg },
-  adminPill: { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 7, height: 18, borderRadius: 9, backgroundColor: "rgba(11,128,116,0.16)", justifyContent: "center" },
-  adminPillTxt: { fontFamily: fonts.semibold, fontSize: 9, color: C.accent },
-  rowIconBtn: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
 });

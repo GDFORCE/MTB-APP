@@ -5,6 +5,8 @@ import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setProbe, withApiCache } from './cache';
 import { forgetOffline } from './offline';
+import { plainDetail } from './errorText';
+import { setSignedOutReason } from '../auth/signedOutReason';
 
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 if (!__DEV__ && BASE && !BASE.startsWith('https://')) {
@@ -85,6 +87,20 @@ api.interceptors.request.use(async (config) => {
 let onSessionExpired: (() => void) | null = null;
 export function setSessionExpiredHandler(fn: (() => void) | null) { onSessionExpired = fn; }
 
+// A stopped or removed account: the server says so with this header, and why in words.
+function closedReason(error: any): string {
+  return error?.response?.headers?.['x-account-closed'] ? String(error.response.data?.detail || '') : '';
+}
+let closed = '';
+
+async function endSession(reason: string) {
+  await forgetOffline();
+  await Promise.all([tokenStore.del('access_token'), tokenStore.del('refresh_token')]);
+  setSignedOutReason(reason);
+  onSessionExpired?.();
+  router.replace('/session-timeout');
+}
+
 let refreshPromise: Promise<string | null> | null = null;
 function refreshAccessToken(providedRefreshToken?: string | null): Promise<string | null> {
   if (!refreshPromise) {
@@ -103,6 +119,7 @@ function refreshAccessToken(providedRefreshToken?: string | null): Promise<strin
         return t;
       } catch (error: any) {
         const status = error?.response?.status;
+        closed = closedReason(error);
         if (status === 400 || status === 401 || status === 403) return null;
         throw error;
       }
@@ -118,9 +135,14 @@ api.interceptors.response.use(
   async (error: AxiosError) => {
     const original = error.config as RetriableConfig | undefined;
     const url = original?.url || '';
+    plainDetail(error.response?.data);
     // Never refresh-retry auth endpoints themselves (login/register/refresh/otp…);
     // /auth/me is the one auth route that legitimately runs on an access token.
     const isAuthRoute = url.includes('/auth/') && !url.includes('/auth/me');
+    if (!isAuthRoute && closedReason(error)) {
+      if (await tokenStore.get('access_token')) await endSession(closedReason(error));
+      throw error;
+    }
     if (error.response?.status !== 401 || !original || original._retry || isAuthRoute) throw error;
 
     original._retry = true;
@@ -132,14 +154,10 @@ api.interceptors.response.use(
       return api(original);
     }
     // Refresh failed → hard sign-out; only route to session-timeout if a session existed.
-    await forgetOffline();
-    await Promise.all([
-      tokenStore.del('access_token'),
-      tokenStore.del('refresh_token'),
-    ]);
-    if (hadSession) {
-      onSessionExpired?.();
-      router.replace('/session-timeout');
+    if (hadSession) await endSession(closed);
+    else {
+      await forgetOffline();
+      await tokenStore.del('access_token');
     }
     throw error;
   },

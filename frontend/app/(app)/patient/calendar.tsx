@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { View, Text, ScrollView, Pressable, StyleSheet, StatusBar, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -9,6 +9,8 @@ import {
 } from "lucide-react-native";
 import { colors, spacing, radii, fonts, shadows, dawnGradient } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
+import { useLive } from "@/src/hooks/use-live";
+import { visitStatus } from "@/src/features/patient/visitStatus";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 
@@ -37,7 +39,7 @@ const fmtUTCShort = (iso?: string) => { if (!iso) return ""; const d = parseISO(
 
 type Visit = {
   id: string; name?: string; visit_number?: number; seq?: number;
-  scheduled_date?: string; status?: string;
+  scheduled_date?: string; status?: string; due?: boolean;
   window_start?: string; window_end?: string;
   site?: string; pi_name?: string;
   kit?: boolean; // computed from the reviewed protocol schedule; has no visit-detail page
@@ -54,7 +56,8 @@ function statusMeta(status?: string): { color: string; label: string } {
   }
 }
 // Dominant status for a day → drives the date-cell colour.
-function dayStatusOf(visits: Visit[]): string | null {
+function dayStatusOf(all: Visit[]): string | null {
+  const visits = all.filter(v => v.status !== "cancelled");
   if (!visits.length) return null;
   if (visits.some(v => v.status === "missed" || v.status === "overdue")) return "missed";
   if (visits.some(v => v.status === "upcoming")) return "upcoming";
@@ -84,19 +87,19 @@ export default function PatientCalendar() {
   const [month, setMonth] = useState<Date>(firstOfMonth(today));
   const anchored = useRef(false);
 
-  async function load(isRefresh = false) {
+  const load = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     try {
       const r = await fetchMyVisits();
       setVisits(Array.isArray(r.data) ? r.data : []);
     } catch {
-      setVisits([]);
+      // what is on the screen stays
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }
-  useEffect(() => { load(); }, []);
+  }, []);
+  useLive(load);
 
   // Group visits by day-key (UTC).
   const byDay = useMemo(() => {
@@ -364,7 +367,7 @@ function SelectedDaySection({ title, visits, variant, emptyText, router }: {
 
 // ── Visit card — date tear-block + details (mirrors dashboard Next Visit) ─────
 function VisitCard({ v, variant, router }: { v: Visit; variant: "full" | "week" | "day"; router: ReturnType<typeof useRouter> }) {
-  const meta = statusMeta(v.status);
+  const meta = visitStatus(v);
   const upcoming = v.status === "upcoming";
   const missed = v.status === "missed" || v.status === "overdue";
   const d = v.scheduled_date ? parseISO(v.scheduled_date) : null;
@@ -428,7 +431,7 @@ function VisitCard({ v, variant, router }: { v: Visit; variant: "full" | "week" 
       {variant === "full" && (upcoming || v.status === "scheduled") && (
         <Pressable
           testID={`visit-details-${v.id}`}
-          onPress={() => v.kit ? router.push("/(app)/patient/my-visits") : router.push({ pathname: "/(app)/patient/visit-detail", params: { id: v.id } })}
+          onPress={() => router.push({ pathname: "/(app)/patient/visit-detail", params: { id: v.id } })}
           style={s.cardFooter}
         >
           <Text style={[s.footerText, { color: colors.info }]}>View details →</Text>

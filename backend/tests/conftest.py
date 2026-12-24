@@ -24,6 +24,9 @@ import os as _os
 # turns it back on with monkeypatch.
 _os.environ.setdefault("PUSH_SEND", "0")
 _os.environ.setdefault("NOTIFY_EMAIL", "0")
+_os.environ.setdefault("MSG91_INVITE_TEMPLATE_ID", "")
+# Test accounts are made without a code (POST /auth/register); a running server refuses it.
+_os.environ.setdefault("LEGACY_REGISTER", "1")
 
 import asyncio
 import os
