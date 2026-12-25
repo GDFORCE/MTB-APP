@@ -2,9 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as DocumentPicker from "expo-document-picker";
-import { ArrowRight, Check, FileText, Pencil, ShieldCheck, UploadCloud, X } from "lucide-react-native";
+import { ArrowRight, Check, Copy, FileText, Pencil, ShieldCheck, UploadCloud, X } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { BlurCard } from "@/src/components/BlurCard";
 import { FOCUS as G } from "@/src/features/common/focus";
 import { FlowButton, FlowScreen, FlowSheet, flowStyles as f } from "@/src/features/common/FlowScreen";
 import { fonts } from "@/src/theme/tokens";
@@ -51,7 +52,7 @@ const PHASES = [
   "Phase 3",
   "Phase 3/Phase 4",
   "Phase 4",
-  "Post Marketing Servilliance",
+  "Post Marketing Surveillance",
   "BA/BE",
   "Not applicable",
 ];
@@ -77,8 +78,8 @@ const PHASE_ALIASES: Record<string, string> = {
   "phase3/4": "Phase 3/Phase 4",
   phaseiv: "Phase 4",
   phase4: "Phase 4",
-  postmarketingsurveillance: "Post Marketing Servilliance",
-  postmarketingservilliance: "Post Marketing Servilliance",
+  postmarketingsurveillance: "Post Marketing Surveillance",
+  postmarketingservilliance: "Post Marketing Surveillance",
   "ba/be": "BA/BE",
   babe: "BA/BE",
   bioavailabilitybioequivalence: "BA/BE",
@@ -136,6 +137,9 @@ export default function AddTrial() {
   const [uploadName, setUploadName] = useState("");
   const [showEdit, setShowEdit] = useState(false);
   const [err, setErr] = useState("");
+  // The organization's own trial with this protocol ID (without an id when only the save found it).
+  const [same, setSame] = useState<{ id?: string; protocol_id?: string; title: string } | null>(null);
+  const [duplicateOk, setDuplicateOk] = useState(false);
   const [saving, setSaving] = useState(false);
   const [createdTrialId, setCreatedTrialId] = useState<string | null>(null);
   const [showCreateConfirmation, setShowCreateConfirmation] = useState(true);
@@ -202,13 +206,15 @@ export default function AddTrial() {
     setErr("");
   };
 
-  const lookup = async () => {
+  /** `again`: the person was told the organization already has this trial and wants another one. */
+  const lookup = async (again = false) => {
     const id = protocolId.trim();
     if (!id) return;
     setLookingUp(true);
     setErr("");
     try {
       const response = await api.get(`/protocols/lookup/${encodeURIComponent(id)}`);
+      if (response.data?.existing && !again) { setSame(response.data.existing); return; }
       if (response.data?.found) {
         setProtocolId(response.data.protocol_id || id);
         setDetails(normalized(response.data.details));
@@ -306,7 +312,7 @@ export default function AddTrial() {
     !details.title.trim() ? "Title" : "", !details.phase ? "Phase" : "", !indications.length ? "Indication" : "",
   ].filter(Boolean);
 
-  const save = async () => {
+  const save = async (again = duplicateOk) => {
     if (missingRequired.length) { go("details"); setErr(`Add: ${missingRequired.join(", ")}.`); return; }
     setSaving(true);
     setErr("");
@@ -326,6 +332,7 @@ export default function AddTrial() {
         ctri_number: details.ctri_number.trim(),
         status: details.status,
         recruitment_status: details.status === "active" ? "recruiting" : "closed",
+        allow_duplicate: again,
       });
       const trialId = response.data.id;
       setCreatedTrialId(trialId);
@@ -342,7 +349,9 @@ export default function AddTrial() {
       }
       go("saved");
     } catch (error: any) {
-      setErr(error?.response?.data?.detail || "Could not save this trial.");
+      // Only this save answers 409: the organization already has the protocol ID (a draft, or a colleague was quicker).
+      if (error?.response?.status === 409) setSame({ title: error.response.data?.detail || "" });
+      else setErr(error?.response?.data?.detail || "Could not save this trial.");
     } finally {
       setSaving(false);
     }
@@ -357,11 +366,11 @@ export default function AddTrial() {
       sub="If we have it on record, the details fill in. If not, you upload the protocol PDF.">
       <Text style={[f.label, { marginTop: 32 }]}>Protocol ID</Text>
       <View style={s.lookupRow}>
-        <TextInput testID="trial-proto" value={protocolId} onChangeText={changeProtocolId} onSubmitEditing={lookup}
+        <TextInput testID="trial-proto" value={protocolId} onChangeText={changeProtocolId} onSubmitEditing={() => void lookup()}
           placeholder="Enter protocol ID" placeholderTextColor={G.muted} autoCapitalize="characters"
           style={[f.input, s.lookupInput, !!protocolId && { borderColor: G.accent, borderWidth: 2 }]} />
         <Pressable testID="protocol-lookup" accessibilityRole="button" accessibilityLabel="Look up protocol"
-          disabled={!protocolId.trim() || lookingUp} onPress={lookup}
+          disabled={!protocolId.trim() || lookingUp} onPress={() => void lookup()}
           style={[s.lookupButton, (!protocolId.trim() || lookingUp) && { opacity: 0.4 }]}>
           {lookingUp ? <ActivityIndicator color="#FFFFFF" /> : <ArrowRight size={22} color="#FFFFFF" />}
         </Pressable>
@@ -586,6 +595,13 @@ export default function AddTrial() {
       <FlowButton label="Done" onPress={() => setShowEdit(false)} />
     </FlowSheet>
 
+    {same && <BlurCard testID="same-protocol" icon={Copy} tone={G.accent} title="You already have this trial" onBack={() => setSame(null)}
+      message={same.id ? `Your organization already has ${same.protocol_id}: ${same.title}` : same.title}
+      actions={[
+        ...(same.id ? [{ label: "Open that trial", go: () => { setSame(null); router.replace({ pathname: "/(app)/clinical/trial-summary", params: { id: same.id } }); } }] : []),
+        { label: "Add it again anyway", go: () => { setDuplicateOk(true); setSame(null); void (same.id ? lookup(true) : save(true)); } },
+        { label: "Go back", go: () => setSame(null) },
+      ]} />}
   </>;
 }
 

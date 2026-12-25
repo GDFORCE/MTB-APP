@@ -11,7 +11,9 @@ import { StatusScreen } from "@/src/components/StatusScreen";
 import { NotificationsBridge } from "@/src/notifications/NotificationsBridge";
 import { sessionJustEnded, signedOutShown } from "@/src/auth/signedOutReason";
 import { takeAfterSignIn, wantAfterSignIn } from "@/src/navigation/afterSignIn";
+import { isLinkScreen, setOnLinkScreen } from "@/src/navigation/linkScreens";
 import { colors } from "@/src/theme/tokens";
+import "@/src/navigation/browserBack";
 import "@/src/i18n";
 
 LogBox.ignoreAllLogs(true);
@@ -26,6 +28,7 @@ function RouterGuard() {
   const segments = useSegments();
   const pathname = usePathname();
   useEffect(() => {
+    setOnLinkScreen(isLinkScreen(segments as string[]));
     if (loading) return;
     const first = segments[0] as string | undefined;
     const inAuth = first === "(auth)" || first === undefined || first === "index";
@@ -37,8 +40,8 @@ function RouterGuard() {
     }
     else if (user) {
       // route to the role dashboard if currently on auth screens (covers empty segments too)
-      // A signed-in person who forgot their current password resets it from Change Password.
-      if (inAuth && (segments as string[])[1] !== "forgot-password") {
+      // A signed-in person who forgot their current password resets it from Change Password, or opens the emailed link.
+      if (inAuth && !["forgot-password", "reset-password"].includes((segments as string[])[1])) {
         const role = user.role;
         const wanted = takeAfterSignIn();
         if (wanted) router.replace(wanted as Href);

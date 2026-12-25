@@ -183,7 +183,7 @@ def test_recent_and_download_are_owner_scoped(world):
 
 
 def test_names_only_for_patients_the_reader_may_open(world):
-    """A shared trial: another hospital's patient is a study number, in every format; SMO never sees a name."""
+    """A trial of two hospitals: each one's report lists its own patients only (owner, 2026-12-24); SMO never sees a name."""
     async def flow():
         pi, pi_h = await register("pi", f"{FOREIGN_ORG} A")
         other, _ = await register("pi", f"{FOREIGN_ORG} B")
@@ -205,12 +205,12 @@ def test_names_only_for_patients_the_reader_may_open(world):
                 book = load_workbook(io.BytesIO((await cli.get(r.json()["download_url"], headers=headers)).content))
                 return r.json()["id"], [" | ".join(str(c) for row in s.iter_rows(values_only=True) for c in row) for s in book]
         rid, (text, about) = await cells(pi_h)
-        assert "Person0" in text and "Person1" not in text and "IN-01" in text and PATIENT_NAME not in text
+        assert "Person0" in text and "Person1" not in text and "IN-01" not in text and PATIENT_NAME not in text
         assert "Trials: All trials" in about and "Enrolment dates: Any date" in about and "Made by RoleRep pi" in about
         _, (text, _about) = await cells(smo_h)
-        assert "Person" not in text and "IN-00" in text and "IN-01" in text
+        assert "Person" not in text and "IN-00" in text and "IN-01" not in text
         _, (text, about) = await cells(pi_h, trial_ids=[world["trial"]["id"]], date_from="2026-12-02")
-        assert "IN-01" in text and "Person0" not in text
+        assert "IN-01" not in text and "Person0" not in text
         assert f"Trials: RR-{RUN_ID}" in about and "From 2 Dec 2026" in about
         async with client() as cli:
             for kind in ("patient-status", "enrolment-summary", "visit-compliance"):

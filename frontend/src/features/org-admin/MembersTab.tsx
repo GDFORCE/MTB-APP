@@ -1,7 +1,7 @@
 // Organization admin, Members: who works here, who is invited, who was deactivated.
 import React, { useState } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
-import { Check, ShieldCheck, TicketX, UserMinus } from "lucide-react-native";
+import { Check, ShieldCheck, TicketX } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
 import { Body, Button, Small } from "@/src/components/ui";
@@ -9,6 +9,7 @@ import { ActionRow, Avatar, Chips, ListGroup, Pill, SearchBox, TextAction } from
 import { EmptyCard, PrimaryButton, Sheet, type OrgMember } from "@/src/components/org-admin-kit";
 import { colors } from "@/src/theme/tokens";
 import { findMembers, initials, memberGroups, memberState, plural, ROLE_ORDER, roleMany, roleOne, sitesOf, SMO_OFFICE, toggleSite } from "./model";
+import { HandoverSheet } from "./HandoverSheet";
 import type { Ask } from "./OrgConsole";
 
 export function MembersTab({ orgId, orgName, members, sites, ask, say, reload, onInvite }: {
@@ -22,6 +23,7 @@ export function MembersTab({ orgId, orgName, members, sites, ask, say, reload, o
   const [site, setSite] = useState("all");
   const [sending, setSending] = useState("");
   const [moving, setMoving] = useState<OrgMember | null>(null);
+  const [handing, setHanding] = useState<{ member: OrgMember; leaves: boolean } | null>(null);
 
   const everyone = memberGroups(members);
   const listed = [...everyone.working, ...everyone.invited, ...everyone.stopped];
@@ -49,13 +51,6 @@ export function MembersTab({ orgId, orgName, members, sites, ask, say, reload, o
     yes: "Yes, make admin", no: "Not now", failed: "Couldn't make this person an admin.",
     run: async () => { await api.post(`/org/${orgId}/members/${m.id}/make-admin`); say(`${name(m)} is now an admin.`); },
   });
-  const deactivate = (m: OrgMember) => ask({
-    icon: UserMinus, tone: colors.destructive, title: `Deactivate ${name(m)}?`, testID: "deactivate-member",
-    message: `They can no longer open ${orgName} or its trials. Their work stays in the records.`,
-    yes: "Yes, deactivate", no: "Keep this member", failed: "Couldn't deactivate this person.",
-    run: async () => { await api.delete(`/org/${orgId}/members/${m.id}`); say(`${name(m)} is deactivated.`); },
-  });
-
   const about = (m: OrgMember) => [m.designation, m.department, m.site].filter((v, i, all) => v && all.indexOf(v) === i).join(" · ");
   const person = (m: OrgMember, muted = false) => (
     <View style={s.person}>
@@ -83,11 +78,12 @@ export function MembersTab({ orgId, orgName, members, sites, ask, say, reload, o
           {shown.working.map((m) => (
             <View key={m.id} testID={`member-${m.id}`}>
               {person(m)}
-              {!m.you && !m.admin ? (
+              {!m.you ? (
                 <View style={s.under}>
-                  {sites ? <TextAction testID={`member-site-of-${m.id}`} label={m.site ? "Change workplace" : "Choose workplace"} onPress={() => setMoving(m)} /> : null}
-                  <TextAction testID={`member-admin-${m.id}`} label="Make admin" onPress={() => makeAdmin(m)} />
-                  <TextAction testID={`member-deactivate-${m.id}`} label="Deactivate" destructive onPress={() => deactivate(m)} />
+                  {m.patients ? <TextAction testID={`member-patients-${m.id}`} label={`Move ${plural(m.patients, "patient")}`} onPress={() => setHanding({ member: m, leaves: false })} /> : null}
+                  {sites && !m.admin ? <TextAction testID={`member-site-of-${m.id}`} label={m.site ? "Change workplace" : "Choose workplace"} onPress={() => setMoving(m)} /> : null}
+                  {!m.admin ? <TextAction testID={`member-admin-${m.id}`} label="Make admin" onPress={() => makeAdmin(m)} /> : null}
+                  <TextAction testID={`member-deactivate-${m.id}`} label="Deactivate" destructive onPress={() => setHanding({ member: m, leaves: true })} />
                 </View>
               ) : null}
             </View>
@@ -109,12 +105,24 @@ export function MembersTab({ orgId, orgName, members, sites, ask, say, reload, o
         </ListGroup>
       ) : null}
       {shown.stopped.length ? (
-        <ListGroup testID="members-stopped" title="Not active any more">{shown.stopped.map((m) => <View key={m.id}>{person(m, true)}</View>)}</ListGroup>
+        <ListGroup testID="members-stopped" title="Not active any more">{shown.stopped.map((m) => (
+          <View key={m.id}>
+            {person(m, true)}
+            {m.patients ? <View style={s.under}><TextAction testID={`member-patients-${m.id}`} label={`Move ${plural(m.patients, "patient")}`} onPress={() => setHanding({ member: m, leaves: false })} /></View> : null}
+          </View>
+        ))}</ListGroup>
       ) : null}
       <Button testID="invite-member" variant="secondary" onPress={onInvite}>Invite a member</Button>
 
       {moving && sites ? <HospitalSheet member={moving} sites={sites} orgId={orgId} onClose={() => setMoving(null)}
         onDone={async (to) => { say(`${name(moving)} now works at ${to}.`); setMoving(null); await reload(); }} /> : null}
+      {handing ? <HandoverSheet name={name(handing.member)} path={`/org/${orgId}/members/${handing.member.id}`} onClose={() => setHanding(null)}
+        leaving={handing.leaves ? { title: `Deactivate ${name(handing.member)}?`, button: "Deactivate",
+          message: `They can no longer open ${orgName} or its trials.${handing.member.admin ? " They are also an admin here." : ""} Their work stays in the records.` } : undefined}
+        onDone={async ({ moved, to }) => {
+          say(handing.leaves ? `${name(handing.member)} is deactivated.${to ? ` ${to} now looks after ${plural(moved, "patient")}.` : ""}` : `${to} now looks after ${plural(moved, "patient")}.`);
+          setHanding(null); await reload();
+        }} /> : null}
     </View>
   );
 }

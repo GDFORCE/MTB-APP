@@ -25,6 +25,7 @@ import {
   ScrollText,
   ShieldCheck,
   UserPen,
+  KeyRound,
   Users,
 } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -107,6 +108,7 @@ export default function SponsorProfile() {
         { icon: FlaskConical, label: "My Trials", route: "/(app)/sponsor/trials" },
         { icon: MapPin, label: "My Sites", route: "/(app)/sponsor/sites" },
         { icon: Users, label: "Organization Members", route: "/(app)/clinical/team" },
+        ...(user.org_admin ? [{ icon: KeyRound, label: "Trial Access", route: "/(app)/org-admin/trial-access-requests" }] : []),
       ],
     },
     {

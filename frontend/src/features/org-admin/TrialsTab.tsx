@@ -46,7 +46,7 @@ export function TrialsTab({ orgId, userId, trials, asked, creatorName, patientLi
     run: async () => { await api.post(`/org/${orgId}/trials/${t.id}/archive`, { archived: false }); say(`${label(t)} is back.`); },
   } : {
     icon: Archive, tone: colors.warning, title: `Archive ${label(t)}?`, testID: "archive-trial",
-    message: "Everyone can still read it, but nobody can change it until you bring it back.",
+    message: `${t.enrolled ? `${t.enrolled === 1 ? "1 patient is" : `${t.enrolled} patients are`} enrolled: their visits can no longer be recorded. ` : ""}Everyone can still read it, but nobody can change it until you bring it back.`,
     yes: "Yes, archive it", no: "Keep it active", failed: "Couldn't archive the trial.",
     run: async () => { await api.post(`/org/${orgId}/trials/${t.id}/archive`, { archived: true }); say(`${label(t)} is archived.`); },
   });

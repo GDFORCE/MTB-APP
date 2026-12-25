@@ -657,7 +657,8 @@ function SitePerformance({
         <View style={styles.siteTitleWrap}>
           <Text style={styles.siteName} numberOfLines={1}>{site.name}</Text>
           <Text style={styles.siteSubscore} numberOfLines={1}>
-            Enrollment {site.enrollmentPct}% · Compliance {site.visitCompliance ?? 0}% · Adherence {site.adherencePct ?? 0}%
+            {[`Enrollment ${site.enrollmentPct}%`, site.visitCompliance === undefined ? "No visits due yet" : `Compliance ${site.visitCompliance}%`,
+              site.adherencePct === undefined ? "" : `Adherence ${site.adherencePct}%`].filter(Boolean).join(" · ")}
           </Text>
         </View>
         <View style={styles.siteScoreWrap}>

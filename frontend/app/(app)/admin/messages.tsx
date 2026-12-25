@@ -1,12 +1,11 @@
-// ADM-14 — Messages: broadcast compose + sent log + reply threads.
+// ADM-14 — Messages: write a message to many people, and the log of what was sent.
 //
 // Live, admin-gated endpoints (backend/admin_routes.py · MESSAGES):
 //   recipient count . GET  /admin/messages/recipient-count?target=   (preview, no send)
-//   send ............ POST /admin/messages {type,subject,body,target,allowReplies,scheduleAt}
+//   send ............ POST /admin/messages {type,subject,body,target,scheduleAt}
 //   sent list ....... GET  /admin/messages?box=sent
-//   replies ......... GET  /admin/messages/{id}/replies
-//   respond ......... POST /admin/messages/replies/{id}/respond {text}
-//   resolve ......... POST /admin/messages/replies/{id}/resolve
+//   cancel .......... POST /admin/messages/{id}/cancel              (scheduled only)
+//   who to pick ..... GET  /admin/messages/targets?kind=&q=
 //
 // The recipient preview resolves the audience live (before sending) so the admin
 // sees exactly how many users a target expression reaches. Targets are built as
@@ -21,9 +20,10 @@ import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, Send, Users, AlertTriangle, CheckCircle2,
+  Menu, RefreshCcw, Send, Users, AlertTriangle,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { BlurCard } from "@/src/components/BlurCard";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
 import { Loading, ErrorCard, EmptyCard, Toast, Input, st } from "./users";
@@ -52,15 +52,8 @@ const ENTITY_VALUES = ["sponsor", "cro", "smo", "site"];
 type Broadcast = {
   id: string; type?: string; subject?: string; body?: string; target?: string;
   status?: string; sent_at?: string; scheduleAt?: string | null; created_at?: string;
-  recipients_count?: number; read_count?: number; replies_count?: number; allowReplies?: boolean;
+  recipients_count?: number; read_count?: number;
 };
-type Reply = {
-  id: string; broadcast_id?: string; user_id?: string; user_name?: string; from_name?: string;
-  message?: string; text?: string; status?: string; created_at?: string;
-  responses?: { by?: string; at?: string; text?: string }[];
-  _parentSubject?: string;
-};
-
 function typeMeta(t?: string): { fg: string; bg: string } {
   switch (t) {
     case "compliance": return { fg: C.warning, bg: "rgba(178,106,0,0.15)" };
@@ -85,7 +78,7 @@ function fmtDateTime(iso?: string | null): string {
 
 export default function AdminMessages() {
   const { open } = useAdminDrawer();
-  const [tab, setTab] = useState<"compose" | "sent" | "replies">("compose");
+  const [tab, setTab] = useState<"compose" | "sent">("compose");
 
   const [toast, setToast] = useState("");
   const toastAnim = useRef(new Animated.Value(0)).current;
@@ -100,9 +93,9 @@ export default function AdminMessages() {
   }, [toastAnim]);
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
-  // ── Sent + replies data ──
+  const [stopping, setStopping] = useState<Broadcast | null>(null);
+  const [stopBusy, setStopBusy] = useState(false);
   const [sent, setSent] = useState<Broadcast[]>([]);
-  const [replies, setReplies] = useState<Reply[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -111,20 +104,7 @@ export default function AdminMessages() {
     setError(null);
     try {
       const res = await api.get("/admin/messages", { params: { box: "sent" } });
-      const list: Broadcast[] = Array.isArray(res.data) ? res.data : [];
-      setSent(list);
-      // Aggregate reply threads across every broadcast that has replies.
-      const withReplies = list.filter((b) => (b.replies_count || 0) > 0);
-      const all: Reply[] = [];
-      for (const b of withReplies) {
-        try {
-          const r = await api.get(`/admin/messages/${b.id}/replies`);
-          for (const rep of (Array.isArray(r.data) ? r.data : [])) {
-            all.push({ ...rep, _parentSubject: b.subject });
-          }
-        } catch { /* skip a thread that fails to load */ }
-      }
-      setReplies(all);
+      setSent(Array.isArray(res.data) ? res.data : []);
     } catch (e) {
       setError(errMsg(e, "Couldn't load messages. Pull to retry."));
     } finally { setLoading(false); }
@@ -132,7 +112,12 @@ export default function AdminMessages() {
   useEffect(() => { loadSent(); }, [loadSent]);
   const onRefresh = async () => { setRefreshing(true); await loadSent(); setRefreshing(false); };
 
-  const openReplies = replies.filter((r) => r.status !== "resolved");
+  const stop = async (m: Broadcast) => {
+    setStopBusy(true);
+    try { await api.post(`/admin/messages/${m.id}/cancel`); showToast("Message cancelled. Nobody will get it."); }
+    catch (e) { showToast(errMsg(e, "Couldn't cancel this message")); }
+    finally { setStopBusy(false); setStopping(null); void loadSent(); }
+  };
 
   return (
     <View style={{ flex: 1, backgroundColor: C.background }}>
@@ -147,12 +132,9 @@ export default function AdminMessages() {
 
         <View style={{ marginTop: -20, paddingHorizontal: 16 }}>
           <View style={mg.tabs}>
-            {([["compose", "Compose"], ["sent", "Sent"], ["replies", "Replies"]] as const).map(([k, label]) => (
+            {([["compose", "Compose"], ["sent", "Sent"]] as const).map(([k, label]) => (
               <Pressable key={k} onPress={() => setTab(k)} style={[mg.tab, tab === k && mg.tabActive]}>
                 <RNText style={[mg.tabTxt, tab === k && mg.tabTxtActive]}>{label}</RNText>
-                {k === "replies" && openReplies.length > 0 && (
-                  <View style={mg.tabBadge}><RNText style={mg.tabBadgeTxt}>{openReplies.length}</RNText></View>
-                )}
               </Pressable>
             ))}
           </View>
@@ -175,10 +157,10 @@ export default function AdminMessages() {
                           <View style={[mg.pill, { backgroundColor: sm.bg }]}><RNText style={[mg.pillTxt, { color: sm.fg }]}>{m.status || "sent"}</RNText></View>
                         </View>
                         <RNText style={mg.sentSubject}>{m.subject}</RNText>
-                        <RNText style={mg.sentMeta}>{m.target || "all"} · {total} recipient{total === 1 ? "" : "s"} · {fmtDateTime(m.status === "scheduled" ? m.scheduleAt : m.sent_at)}</RNText>
+                        <RNText style={mg.sentMeta}>{targetWords(m)} · {total} recipient{total === 1 ? "" : "s"} · {fmtDateTime(m.sent_at || m.scheduleAt)}</RNText>
                         <View style={mg.sentFooter}>
-                          <RNText style={mg.sentStat}>Read {m.read_count || 0}/{total}</RNText>
-                          {(m.replies_count || 0) > 0 && <RNText style={[mg.sentStat, { color: C.info }]}>{m.replies_count} repl{m.replies_count === 1 ? "y" : "ies"}</RNText>}
+                          <RNText style={mg.sentStat}>{m.status === "scheduled" ? "Waiting for its time" : m.status === "cancelled" ? "Not sent" : `Read ${m.read_count || 0}/${total}`}</RNText>
+                          {m.status === "scheduled" && <Pressable testID={`cancel-message-${m.id}`} hitSlop={8} onPress={() => setStopping(m)}><RNText style={[mg.sentStat, { color: C.destructive, fontFamily: fonts.semibold }]}>Cancel message</RNText></Pressable>}
                         </View>
                       </View>
                     );
@@ -187,24 +169,68 @@ export default function AdminMessages() {
               )
           )}
 
-          {tab === "replies" && (
-            loading ? <Loading label="Loading replies…" />
-              : error ? <ErrorCard message={error} onRetry={loadSent} />
-              : replies.length === 0 ? <View style={{ marginTop: 14 }}><EmptyCard message="No replies yet." /></View>
-              : (
-                <View style={{ gap: 10, marginTop: 14 }}>
-                  {replies.map((r) => (
-                    <ReplyCard key={r.id} reply={r} showToast={showToast} onChanged={loadSent} />
-                  ))}
-                </View>
-              )
-          )}
         </View>
       </ScrollView>
 
+      {stopping ? <BlurCard testID="ask-cancel-message" icon={AlertTriangle} tone={C.destructive} title="Cancel this message?" busy={stopBusy} onBack={() => setStopping(null)}
+        message={`“${stopping.subject}” will not be sent to ${stopping.recipients_count === 1 ? "its 1 person" : `its ${stopping.recipients_count || 0} people`}.`}
+        actions={[{ label: "Yes, cancel it", tone: C.destructive, go: () => void stop(stopping) }, { label: "Keep it", go: () => setStopping(null) }]} /> : null}
       <Toast text={toast} anim={toastAnim} />
     </View>
   );
+}
+
+/** Who a message went to, in words: "role:pi" and a trial's id say nothing to a person. */
+function targetWords(m: Broadcast) {
+  const [kind, ...rest] = (m.target || "all").split(":");
+  const value = rest.join(":");
+  return kind === "all" ? "Everyone" : kind === "role" ? `Role ${value.toUpperCase()}` : kind === "entity" ? `All ${value.toUpperCase()} organizations`
+    : kind === "trial" ? "One trial" : kind === "user" ? "One person" : value;
+}
+
+type Target = { value: string; label: string; sub?: string };
+/** Organizations, sites, trials or people, found by typing a few letters and picked from a list. */
+function TargetPicker({ kind, picked, onPick }: { kind: string; picked: Target | null; onPick: (t: Target | null) => void }) {
+  const [find, setFind] = useState("");
+  const [rows, setRows] = useState<Target[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (picked) return;
+    let on = true;
+    const timer = setTimeout(async () => {
+      try { const r = await api.get<Target[]>("/admin/messages/targets", { params: { kind, q: find.trim() } }); if (on) { setRows(r.data); setError(""); } }
+      catch (e) { if (on) { setRows([]); setError(errMsg(e, "Couldn't load the list")); } }
+    }, 300);
+    return () => { on = false; clearTimeout(timer); };
+  }, [kind, find, picked]);
+  if (picked) return (
+    <View style={[mg.pick, { borderWidth: 1, borderColor: C.primary, borderRadius: 12, marginTop: 8 }]}>
+      <View style={{ flex: 1, minWidth: 0 }}><RNText style={mg.pickName}>{picked.label}</RNText>{!!picked.sub && <RNText style={mg.hint} numberOfLines={1}>{picked.sub}</RNText>}</View>
+      <Pressable testID="target-change" hitSlop={10} onPress={() => onPick(null)}><RNText style={[mg.hint, { color: C.primary, fontFamily: fonts.semibold }]}>Change</RNText></Pressable>
+    </View>
+  );
+  const what = kind === "trial" ? "protocol ID or title" : kind === "user" ? "name, email or organization" : "name";
+  return (
+    <View style={{ marginTop: 8, gap: 6 }}>
+      <Input testID="target-search" value={find} onChangeText={setFind} autoCapitalize="none" placeholder={`Search by ${what}`} />
+      {rows === null ? <ActivityIndicator color={C.primary} /> : error || !rows.length ? <RNText style={[mg.hint, !!error && { color: C.destructive }]}>{error || "Nothing found. Try other letters."}</RNText> : (
+        <View style={mg.pickList}>
+          {rows.map((r, i) => (
+            <Pressable key={r.value} testID={`target-${i}`} accessibilityRole="button" onPress={() => onPick(r)} style={({ pressed }) => [mg.pick, i > 0 && mg.pickLine, pressed && { opacity: 0.6 }]}>
+              <View style={{ flex: 1, minWidth: 0 }}><RNText style={mg.pickName} numberOfLines={1}>{r.label}</RNText>{!!r.sub && <RNText style={mg.hint} numberOfLines={1}>{r.sub}</RNText>}</View>
+            </Pressable>
+          ))}
+          {rows.length >= 20 && <RNText style={[mg.hint, { padding: 10 }]}>Type more letters to see others.</RNText>}
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** "2026-07-15 09:00" on this phone's clock; null when it is not a real time still to come. */
+function laterTime(text: string): Date | null {
+  const d = /^\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}$/.test(text.trim()) ? new Date(text.trim().replace(/[ T](\d):/, " 0$1:").replace(" ", "T")) : null;
+  return d && !isNaN(d.getTime()) && d.getTime() > Date.now() ? d : null;
 }
 
 function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent: () => void }) {
@@ -213,7 +239,7 @@ function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent
   const [body, setBody] = useState("");
   const [kind, setKind] = useState("all");
   const [value, setValue] = useState("");
-  const [allowReplies, setAllowReplies] = useState(true);
+  const [picked, setPicked] = useState<Target | null>(null);
   const [scheduled, setScheduled] = useState(false);
   const [scheduleAt, setScheduleAt] = useState("");
   const [count, setCount] = useState<number | null>(null);
@@ -224,7 +250,9 @@ function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent
   const kindMeta = TARGET_KINDS.find((k) => k.key === kind)!;
   const targetReady = !kindMeta.needsValue || value.trim().length > 0;
   const targetExpr = kind === "all" ? "all" : `${kind}:${value.trim()}`;
-  const canSend = subject.trim().length > 0 && body.trim().length > 0 && targetReady && (!scheduled || scheduleAt.trim().length > 0);
+  const at = scheduled ? laterTime(scheduleAt) : null;
+  const nobody = targetReady && !counting && count === 0;
+  const canSend = subject.trim().length > 0 && body.trim().length > 0 && targetReady && !nobody && (!scheduled || !!at);
 
   // Live recipient preview (debounced) — resolves the audience without sending.
   useEffect(() => {
@@ -245,12 +273,12 @@ function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent
   const send = async () => {
     setSending(true);
     try {
-      const payload: any = { type, subject: subject.trim(), body: body.trim(), target: targetExpr, allowReplies };
-      if (scheduled && scheduleAt.trim()) payload.scheduleAt = scheduleAt.trim();
+      const payload: any = { type, subject: subject.trim(), body: body.trim(), target: targetExpr };
+      if (at) payload.scheduleAt = at.toISOString();
       const res = await api.post("/admin/messages", payload);
       setConfirmOpen(false);
       showToast(res.data?.status === "scheduled" ? "Broadcast scheduled" : `Broadcast sent to ${res.data?.recipients_count ?? count ?? 0} users`);
-      setSubject(""); setBody(""); setValue(""); setKind("all"); setScheduled(false); setScheduleAt("");
+      setSubject(""); setBody(""); setValue(""); setPicked(null); setKind("all"); setScheduled(false); setScheduleAt("");
       onSent();
     } catch (e) {
       setConfirmOpen(false);
@@ -283,7 +311,7 @@ function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent
       <Field label="Recipients — target level">
         <View style={mg.chipWrap}>
           {TARGET_KINDS.map((k) => (
-            <Pressable key={k.key} onPress={() => { setKind(k.key); setValue(""); }} style={[st.chip, kind === k.key && st.chipActive]}>
+            <Pressable key={k.key} onPress={() => { setKind(k.key); setValue(""); setPicked(null); }} style={[st.chip, kind === k.key && st.chipActive]}>
               <RNText style={[st.chipTxt, kind === k.key && st.chipTxtActive]}>{k.label}</RNText>
             </Pressable>
           ))}
@@ -307,30 +335,23 @@ function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent
           </View>
         )}
         {(kind === "org" || kind === "site" || kind === "trial" || kind === "user") && (
-          <View style={{ marginTop: 8 }}>
-            <Input value={value} onChangeText={setValue} autoCapitalize="none"
-              placeholder={kind === "trial" ? "Trial ID" : kind === "user" ? "User ID" : kind === "site" ? "Site name" : "Organization name"} />
-          </View>
+          <TargetPicker key={kind} kind={kind} picked={picked} onPick={(t) => { setPicked(t); setValue(t?.value || ""); }} />
         )}
-        <View style={mg.previewBox}>
-          <Users size={14} color={C.info} />
+        <View testID="recipient-count" style={[mg.previewBox, nobody && { backgroundColor: "rgba(194,48,48,0.08)" }]}>
+          <Users size={14} color={nobody ? C.destructive : C.info} />
           {counting ? <ActivityIndicator size="small" color={C.info} />
-            : <RNText style={mg.previewTxt}>{targetReady ? `This message will reach ${count ?? "—"} user${count === 1 ? "" : "s"}.` : "Choose a target value to preview recipients."}</RNText>}
+            : <RNText style={[mg.previewTxt, nobody && { color: C.destructive }]}>{nobody ? "Nobody matches this choice, so nothing can be sent." : targetReady ? `This message will reach ${count ?? "—"} user${count === 1 ? "" : "s"}.` : "Choose a target value to preview recipients."}</RNText>}
         </View>
       </Field>
 
-      <Pressable onPress={() => setAllowReplies(!allowReplies)} style={st.switchRow}>
-        <RNText style={st.switchLabel}>Allow replies</RNText>
-        <Switch value={allowReplies} onValueChange={setAllowReplies} trackColor={{ true: C.primary, false: C.border }} thumbColor={C.white} />
-      </Pressable>
       <Pressable onPress={() => setScheduled(!scheduled)} style={st.switchRow}>
         <RNText style={st.switchLabel}>Schedule for later</RNText>
         <Switch value={scheduled} onValueChange={setScheduled} trackColor={{ true: C.primary, false: C.border }} thumbColor={C.white} />
       </Pressable>
       {scheduled && (
         <View style={{ gap: 6 }}>
-          <Input value={scheduleAt} onChangeText={setScheduleAt} autoCapitalize="none" placeholder="2026-07-15T09:00" />
-          <RNText style={mg.hint}>ISO 8601 date-time (UTC). Leave the toggle off to send now.</RNText>
+          <Input value={scheduleAt} onChangeText={setScheduleAt} autoCapitalize="none" placeholder="2026-07-15 09:00" />
+          <RNText style={mg.hint}>{scheduleAt.trim() && !at ? "Type a time still to come, like 2026-07-15 09:00." : "Year-month-day and time, on your phone's clock."}</RNText>
         </View>
       )}
 
@@ -361,73 +382,6 @@ function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent
   );
 }
 
-function ReplyCard({ reply, showToast, onChanged }: { reply: Reply; showToast: (m: string) => void; onChanged: () => void }) {
-  const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const resolved = reply.status === "resolved";
-  const from = reply.user_name || reply.from_name || "User";
-  const message = reply.message || reply.text || "";
-
-  const respond = async () => {
-    if (!draft.trim()) return;
-    setBusy(true);
-    try {
-      await api.post(`/admin/messages/replies/${reply.id}/respond`, { text: draft.trim() });
-      showToast("Reply sent to user");
-      setDraft("");
-      onChanged();
-    } catch (e) { showToast(errMsg(e, "Couldn't send reply")); } finally { setBusy(false); }
-  };
-  const resolve = async () => {
-    setBusy(true);
-    try {
-      await api.post(`/admin/messages/replies/${reply.id}/resolve`);
-      showToast("Thread marked resolved");
-      onChanged();
-    } catch (e) { showToast(errMsg(e, "Couldn't resolve thread")); } finally { setBusy(false); }
-  };
-
-  return (
-    <View style={st.card}>
-      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-        <RNText style={mg.replyFrom} numberOfLines={1}>{from}</RNText>
-        {!resolved && <View style={mg.unreadDot} />}
-      </View>
-      {!!reply._parentSubject && <RNText style={mg.replyRe}>re: {reply._parentSubject} · {fmtDateTime(reply.created_at)}</RNText>}
-      <RNText style={mg.replyMsg}>{message}</RNText>
-
-      {!!(reply.responses && reply.responses.length) && (
-        <View style={{ gap: 6, marginTop: 8 }}>
-          {reply.responses!.map((rsp, i) => (
-            <View key={i} style={mg.responseBubble}>
-              <RNText style={mg.responseBy}>{rsp.by || "Admin"} · {fmtDateTime(rsp.at)}</RNText>
-              <RNText style={mg.responseTxt}>{rsp.text}</RNText>
-            </View>
-          ))}
-        </View>
-      )}
-
-      {resolved ? (
-        <View style={[mg.pill, { backgroundColor: "rgba(30,122,70,0.15)", alignSelf: "flex-start", marginTop: 10 }]}>
-          <CheckCircle2 size={11} color={C.success} /><RNText style={[mg.pillTxt, { color: C.success }]}>Resolved</RNText>
-        </View>
-      ) : (
-        <View style={{ gap: 8, marginTop: 10 }}>
-          <Input value={draft} onChangeText={setDraft} placeholder="Reply to this user…" multiline style={{ height: 64 }} />
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <Pressable onPress={busy || !draft.trim() ? undefined : respond} style={[mg.smallBtn, { backgroundColor: C.primary, flex: 1, opacity: busy || !draft.trim() ? 0.5 : 1 }]}>
-              <Send size={13} color={C.primaryFg} /><RNText style={mg.smallBtnTxt}>Send reply</RNText>
-            </Pressable>
-            <Pressable onPress={busy ? undefined : resolve} style={[mg.smallBtnOutline, { flex: 1, opacity: busy ? 0.5 : 1 }]}>
-              <RNText style={[mg.smallBtnTxt, { color: C.mutedFg }]}>Mark resolved</RNText>
-            </Pressable>
-          </View>
-        </View>
-      )}
-    </View>
-  );
-}
-
 function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
@@ -440,7 +394,7 @@ function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void
           </View>
           <Pressable testID="messages-refresh" onPress={onRefresh} style={st.iconBtn} hitSlop={8}><RefreshCcw size={18} color={C.primaryFg} /></Pressable>
         </View>
-        <RNText style={st.heroSub}>Broadcast platform announcements with a live recipient preview and respond to user replies.</RNText>
+        <RNText style={st.heroSub}>Write to everyone, or to one group, and see how many people it reaches before you send.</RNText>
       </SafeAreaView>
     </LinearGradient>
   );
@@ -451,13 +405,15 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 const mg = StyleSheet.create({
+  pickList: { borderWidth: 1, borderColor: C.border, borderRadius: 12, overflow: "hidden" },
+  pick: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 9 },
+  pickLine: { borderTopWidth: 1, borderTopColor: C.border },
+  pickName: { fontFamily: fonts.semibold, fontSize: 13, color: C.foreground },
   tabs: { flexDirection: "row", gap: 8, marginTop: 16, backgroundColor: C.surface, borderRadius: 12, padding: 4 },
   tab: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, paddingVertical: 9, borderRadius: 9 },
   tabActive: { backgroundColor: C.card },
   tabTxt: { fontFamily: fonts.medium, fontSize: 13, color: C.mutedFg },
   tabTxtActive: { color: C.primary, fontFamily: fonts.bold },
-  tabBadge: { minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: 9, backgroundColor: C.destructive, alignItems: "center", justifyContent: "center" },
-  tabBadgeTxt: { fontFamily: fonts.bold, fontSize: 10, color: C.white },
 
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   subChip: { paddingHorizontal: 12, height: 30, borderRadius: 999, backgroundColor: C.surface, borderWidth: 1, borderColor: C.border, alignItems: "center", justifyContent: "center" },
@@ -479,16 +435,6 @@ const mg = StyleSheet.create({
   sentFooter: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 8 },
   sentStat: { fontFamily: fonts.medium, fontSize: 11, color: C.mutedFg },
 
-  replyFrom: { flex: 1, fontFamily: fonts.semibold, fontSize: 13, color: C.foreground },
-  unreadDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.info },
-  replyRe: { fontFamily: fonts.regular, fontSize: 11, color: C.mutedFg, marginTop: 1 },
-  replyMsg: { fontFamily: fonts.regular, fontSize: 13, color: C.foreground, backgroundColor: C.surface, borderRadius: 10, padding: 10, marginTop: 8, lineHeight: 18 },
-  responseBubble: { backgroundColor: "rgba(27,95,193,0.06)", borderRadius: 10, padding: 10 },
-  responseBy: { fontFamily: fonts.semibold, fontSize: 11, color: C.primary },
-  responseTxt: { fontFamily: fonts.regular, fontSize: 12, color: C.foreground, marginTop: 2, lineHeight: 17 },
-  smallBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 40, borderRadius: 10 },
-  smallBtnOutline: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 40, borderRadius: 10, backgroundColor: C.surface },
-  smallBtnTxt: { fontFamily: fonts.bold, fontSize: 12, color: C.primaryFg },
 
   confirmOverlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.45)", alignItems: "center", justifyContent: "center", padding: 24 },
   confirmCard: { width: "100%", maxWidth: 400, backgroundColor: C.background, borderRadius: 20, padding: 20, gap: 14 },

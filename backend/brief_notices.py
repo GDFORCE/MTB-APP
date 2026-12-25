@@ -275,6 +275,27 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
     return out, new_state, counts
 
 
+#: Patient notices about one day of a visit; the day is the last part of their dedupe key.
+DATED = ("P2", "P3", "P4", "P5", "P6", "P7", "P8", "P11", "P16")
+
+
+def outdated(result: dict, notices: Iterable[dict]) -> list[str]:
+    """Ids of a patient's notices whose day is no longer the visit's: "Visit today" after the visit was moved, or for a
+    visit that was cancelled (2026-12-24). ``notices``: stored rows with id, code and dedupe_key."""
+    if result.get("error"):
+        return []
+    days = {visit_key(v): {str(v.get(k) or "")[:10] for k in ("date", "earliest", "latest")} - {""}
+            if v.get("status") not in ("cancelled", "not_applicable") else set() for v in result.get("visits") or []}
+    out = []
+    for n in notices:
+        key, _, day = str(n.get("dedupe_key") or "").partition(":")[2].rpartition(":")
+        # A visit recorded as done or missed keeps the day it was recorded on, so its earlier notice stays history.
+        done = next((v for v in result.get("visits") or [] if visit_key(v) == key and v.get("status") in ("done", "missed")), None)
+        if n.get("code") in DATED and day and done is None and day not in days.get(key, set()):
+            out.append(n["id"])
+    return out
+
+
 def _is_event_day(brief: dict, event: dict, input_id: str, types: dict[str, str]) -> bool:
     if input_id == f"{str(event['id']).lower()}_date":
         return True

@@ -2,7 +2,7 @@
 
 import asyncio
 import sys
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -33,7 +33,7 @@ def test_team_calendar_uses_pinned_brief_and_keeps_legacy_visits(monkeypatch):
     ]}))
     monkeypatch.setattr(server, 'db', database)
     monkeypatch.setattr(server.brief_routes, 'schedule_for', schedule)
-    monkeypatch.setattr(server, 'now', lambda: datetime(2026, 12, 21, tzinfo=timezone.utc))
+    monkeypatch.setattr(server.local_day, 'today', lambda: date(2026, 12, 21))
 
     rows = asyncio.run(server.team_calendar('2026-12-21', '2026-12-22', {'id': 'pi', 'role': 'pi'}))
 

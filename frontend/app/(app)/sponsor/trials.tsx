@@ -42,13 +42,13 @@ const phaseFilters = [
   },
   { label: "Phase 4", aliases: ["Phase 4", "Phase IV"] },
   {
-    label: "Post Marketing Servilliance",
+    label: "Post Marketing Surveillance",
     aliases: ["Post Marketing Surveillance", "Post-Marketing Surveillance", "Post Marketing Servilliance"],
   },
   { label: "BA/BE", aliases: ["BA/BE", "BA BE", "Bioavailability/Bioequivalence"] },
   { label: "Not applicable", aliases: ["Not applicable", "N/A", "NA"] },
 ] as const;
-const statuses = ["All", "Active", "Completed", "Terminated"];
+const statuses = ["All", "Active", "Completed", "Terminated", "Archived"];
 
 function phaseKey(value?: string) {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9/]/g, "");
@@ -209,7 +209,7 @@ export default function SponsorTrialsScreen() {
                 </View>
                 <Text style={s.trialTitle}>{trial.title}</Text>
                 <View style={s.tags}>
-                  {[trial.phase, trial.condition, trial.drug, trial.sites ? `${trial.sites} sites` : ""].filter(Boolean).map((value) => (
+                  {[trial.phase, trial.condition, trial.drug, trial.sites ? `${trial.sites} ${trial.sites === 1 ? "site" : "sites"}` : ""].filter(Boolean).map((value) => (
                     <View key={value} style={s.tag}><Text style={s.tagText}>{value}</Text></View>
                   ))}
                 </View>

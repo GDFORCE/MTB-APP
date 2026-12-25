@@ -745,13 +745,15 @@ export default function Profile() {
   }
 
   if (section === "notification-prefs") {
+    // Opened from Messages: go back there, not to this profile.
+    const leavePrefs = () => { if (sectionParam === "notification-prefs" && router.canGoBack()) router.back(); else setSection("main"); };
     const groups: { title: string; items: { label: string; key: string }[]; remind?: boolean }[] = [
       { title: "Visit Reminders", items: [{ label: "Push Notifications", key: "visit_push" }, { label: "Email Reminders", key: "visit_email" }], remind: true },
       { title: "General Notifications", items: [{ label: "Trial Updates", key: "trial_updates" }, { label: "Messages from your study team", key: "pi_messages" }, { label: "System Notifications", key: "system_notifs" }] },
     ];
     return (
       <SafeAreaView style={p.container} edges={["top"]}>
-        <Header title="Notifications" onBack={() => setSection("main")} />
+        <Header title="Notifications" onBack={leavePrefs} />
         <ScrollView contentContainerStyle={p.body}>
           {prefsLoading ? (
             <View style={p.sectionState}>
@@ -804,7 +806,7 @@ export default function Profile() {
               </View>
             </Rise>
           ))}
-          <Springy onPress={() => setSection("main")} disabled={!!prefSaving} style={[p.cta, { backgroundColor: prefSaving ? colors.surface : colors.primaryDeep }]}>
+          <Springy onPress={leavePrefs} disabled={!!prefSaving} style={[p.cta, { backgroundColor: prefSaving ? colors.surface : colors.primaryDeep }]}>
             <Text style={[p.ctaText, prefSaving && { color: colors.mutedFg }]}>{prefSaving ? "Saving…" : "Done"}</Text>
           </Springy>
         </ScrollView>

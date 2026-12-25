@@ -6,8 +6,8 @@
 // stats endpoints and count client-side. If a feed is empty we say so; if the
 // whole load fails we show a retry.
 //
-//   users .................. GET /admin/users            (total / active / inactive / locked + role split)
-//   trials ................. GET /admin/trials           (count)
+//   users .................. GET /admin/users/count      (total / active / inactive / locked + role split)
+//   trials ................. GET /admin/trials/count
 //   master-data (pending) .. GET /admin/master-data/submissions?status=pending
 //   org name requests ...... GET /admin/organizations/name-requests?status=pending
 //   org duplicates ......... GET /admin/organizations/duplicates
@@ -50,11 +50,11 @@ const ROLE_LABELS: { key: string; label: string; color: string }[] = [
   { key: "patient", label: "Patient", color: C.mutedFg },
 ];
 
-type AdminUser = { role?: string; status?: string };
+type UserCount = { total: number; roles: Record<string, number>; statuses: Record<string, number> };
 type AuditRow = { id?: string; created_at?: string; user_name?: string; action?: string; detail?: string; category?: string; status?: string };
 
 type Metrics = {
-  users: AdminUser[];
+  users: UserCount;
   trialsCount: number;
   mdPending: number;
   nameReqPending: number;
@@ -67,7 +67,7 @@ type Metrics = {
 };
 
 const EMPTY: Metrics = {
-  users: [], trialsCount: 0, mdPending: 0, nameReqPending: 0, duplicates: 0,
+  users: { total: 0, roles: {}, statuses: {} }, trialsCount: 0, mdPending: 0, nameReqPending: 0, duplicates: 0,
   openTickets: 0, openAlerts: 0, notifFailures24h: 0, notifTotal: 0, activity: [],
 };
 
@@ -98,8 +98,8 @@ export default function AdminDashboard() {
   const load = useCallback(async () => {
     setError(null);
     const calls = [
-      api.get("/admin/users"),
-      api.get("/admin/trials"),
+      api.get("/admin/users/count"),
+      api.get("/admin/trials/count"),
       api.get("/admin/master-data/submissions", { params: { status: "pending" } }),
       api.get("/admin/organizations/name-requests", { params: { status: "pending" } }),
       api.get("/admin/organizations/duplicates"),
@@ -118,13 +118,13 @@ export default function AdminDashboard() {
     }
     const data = (i: number): any => (res[i].status === "fulfilled" ? (res[i] as PromiseFulfilledResult<any>).value.data : undefined);
 
-    const users = arr(data(0)) as AdminUser[];
+    const users: UserCount = { ...EMPTY.users, ...(data(0) || {}) };
     const tickets = arr(data(5));
     const alerts = arr(data(6));
     const stats = data(7) || {};
     setM({
       users,
-      trialsCount: arr(data(1)).length,
+      trialsCount: Number(data(1)?.total) || 0,
       mdPending: arr(data(2)).length,
       nameReqPending: arr(data(3)).length,
       duplicates: arr(data(4)).length,
@@ -141,17 +141,13 @@ export default function AdminDashboard() {
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   // ── Derived counts (all from live rows) ──────────────────────────────────
-  const totalUsers = m.users.length;
-  const activeUsers = useMemo(() => m.users.filter((u) => (u.status || "Active") === "Active").length, [m.users]);
-  const lockedUsers = useMemo(() => m.users.filter((u) => u.status === "Locked").length, [m.users]);
+  const totalUsers = m.users.total;
+  const activeUsers = m.users.statuses.Active || 0;
+  const lockedUsers = m.users.statuses.Locked || 0;
   const inactiveUsers = totalUsers - activeUsers - lockedUsers;
   const pendingApprovals = m.mdPending + m.nameReqPending;
 
-  const distribution = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const u of m.users) counts[u.role || "other"] = (counts[u.role || "other"] || 0) + 1;
-    return ROLE_LABELS.map((r) => ({ ...r, count: counts[r.key] || 0 })).filter((r) => r.count > 0);
-  }, [m.users]);
+  const distribution = ROLE_LABELS.map((r) => ({ ...r, count: m.users.roles[r.key] || 0 })).filter((r) => r.count > 0);
   const distTotal = distribution.reduce((s, d) => s + d.count, 0);
 
   const initials = user?.avatar_initials || (user?.full_name || "A").split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
@@ -169,7 +165,7 @@ export default function AdminDashboard() {
   const pending: { label: string; sub: string; count: number; urgency: Urgency; href: string }[] = [
     { label: "Master data approvals", sub: "Custom values awaiting review", count: m.mdPending, urgency: "red", href: "/(app)/admin/master-data" },
     { label: "Org merge reviews", sub: "Possible duplicate organizations", count: m.duplicates, urgency: "amber", href: "/(app)/admin/organizations" },
-    { label: "Locked accounts", sub: "Users locked after failed logins", count: lockedUsers, urgency: "red", href: "/(app)/admin/users" },
+    { label: "Locked accounts", sub: "Users locked after failed logins", count: lockedUsers, urgency: "red", href: "/(app)/admin/users?status=Locked" },
     { label: "System alerts", sub: "Background process failures", count: m.openAlerts, urgency: "amber", href: "/(app)/admin/alerts" },
     { label: "Open support issues", sub: "User-reported tickets", count: m.openTickets, urgency: "red", href: "/(app)/admin/tickets" },
     { label: "Org name corrections", sub: "Submitted from profiles", count: m.nameReqPending, urgency: "blue", href: "/(app)/admin/organizations" },

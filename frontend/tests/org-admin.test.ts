@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { countStates, enrolledText, findMembers, findTrials, initials, memberGroups, memberState, roleMany, roleOne, sitesOf, SMO_OFFICE, subjectCounts, toggleSite, trialGroups } from "../src/features/org-admin/model.ts";
+import { countStates, enrolledText, findMembers, findTrials, initials, looksAfter, memberGroups, memberState, roleMany, roleOne, sitesOf, SMO_OFFICE, subjectCounts, toggleSite, trialGroups } from "../src/features/org-admin/model.ts";
 
 const person = (over: object) => ({ id: "x", name: "Dr Anil Reddy", role: "pi", admin: false, status: "active", ...over }) as any;
 const trial = (over: object) => ({ id: "t", title: "Heart tablet", protocol_id: "CARDIO-1", status: "active", accessLevel: "full", permissions: { canEdit: true }, ...over }) as any;
@@ -11,6 +11,11 @@ test("only people who can sign in are listed as working; invited and deactivated
   assert.deepEqual([g.working, g.invited, g.stopped].map((x) => x.map((m) => m.id)), [["a"], ["b", "c"], ["d", "e"]]);
   assert.equal(memberState(person({ status: "invite_expired" })), "Expired");
   assert.equal(memberState(person({ status: "" })), "Not known");
+});
+
+test("what a person looks after is said in words, and nothing is said when there is nothing", () => {
+  assert.equal(looksAfter({ patients: 2, waiting: 1 }), "2 patients and 1 waiting patient invitation");
+  assert.equal(looksAfter({ patients: 1, waiting: 0 }), "1 patient"); assert.equal(looksAfter({ patients: 0, waiting: 0 }), "");
 });
 
 test("roles are shown in words, and an unknown role by its own name", () => {

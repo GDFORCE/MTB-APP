@@ -56,6 +56,8 @@ export type SponsorTrialSubject = {
   uctsm_patient_id?: string | null;
   // On the trial's protocol brief: dates are worked out on the server by its schedule template (brief_routes.py).
   brief_schedule?: boolean;
+  // The reader is this patient's own PI or CRC and may open their page.
+  can_open?: boolean;
   deidentified: true;
 };
 
@@ -162,6 +164,13 @@ export type SponsorSiteTrial = {
   recruitmentStatus?: string;
   piName?: string;
   department?: string;
+  /** The sponsor's administrator may change this hospital's PI in the trial, or take it out of the trial. */
+  canChangeSite?: boolean;
+  /** The PI has not joined the app yet. */
+  piInvited?: boolean;
+  /** Patients of the hospital, and of its PI, in this trial. */
+  sitePatients?: number;
+  piPatients?: number;
 };
 
 export type SponsorSitePi = {

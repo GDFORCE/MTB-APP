@@ -49,7 +49,9 @@ type Tab = "mine" | "others";
 export default function TrialAccessScreen() {
   const { user } = useAuth();
   const { tab: wanted } = useLocalSearchParams<{ tab?: string }>();
-  const [tab, setTab] = useState<Tab>(user?.org_admin && wanted === "others" ? "others" : "mine");
+  // Worked out on every draw: when a notice opens the app, this page is drawn before we know who is signed in.
+  const [picked, setTab] = useState<Tab | null>(null);
+  const tab: Tab = user?.org_admin ? picked ?? (wanted === "others" ? "others" : "mine") : "mine";
   return (
     <ScreenContainer>
       <ScreenHeader eyebrow="Trial management" title="Trial Access" />

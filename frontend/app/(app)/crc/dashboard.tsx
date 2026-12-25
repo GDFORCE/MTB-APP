@@ -52,8 +52,8 @@ const fmtTime = (iso: string | null) =>
   iso ? new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : "";
 const fmtDate = (iso: string | null) =>
   iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
-const daysLate = (iso: string | null) =>
-  iso ? Math.max(1, Math.round((Date.now() - Date.parse(iso)) / 86400000)) : 1;
+// The server's count of calendar days, the same as in the task list (counting hours here showed one day more).
+const daysLate = (task: Task) => Math.max(1, task.days_overdue ?? 1);
 
 
 // Last dashboard answer per signed-in user, kept while the app is open.
@@ -310,8 +310,8 @@ export default function CrcDashboard() {
           {/* Stat tiles */}
           <DashboardReveal delay={40} style={{ flexDirection: "row", gap: 10 }}>
             <StatTile icon={FileText} iconColor={C.info} iconBg="rgba(45,108,181,0.12)" glow="rgba(45,108,181,0.20)" value={loading ? null : trials.length} label="Total Trials" onPress={() => router.push("/(app)/clinical/my-trials")} />
-            <StatTile icon={Building2} iconColor={C.accent} iconBg="rgba(11,128,116,0.15)" glow="rgba(11,128,116,0.20)" value={loading ? null : sponsorCount} label="Sponsors" />
-            <StatTile icon={Stethoscope} iconColor={C.violet} iconBg="rgba(94,77,178,0.12)" glow="rgba(94,77,178,0.20)" value={loading ? null : piCount} label="PI's" />
+            <StatTile icon={Building2} iconColor={C.accent} iconBg="rgba(11,128,116,0.15)" glow="rgba(11,128,116,0.20)" value={loading ? null : sponsorCount} label="Sponsors" onPress={() => router.push("/(app)/clinical/sponsors")} />
+            <StatTile icon={Stethoscope} iconColor={C.violet} iconBg="rgba(94,77,178,0.12)" glow="rgba(94,77,178,0.20)" value={loading ? null : piCount} label="PIs" onPress={() => router.push("/(app)/clinical/team")} />
           </DashboardReveal>
 
           {/* Quick Actions */}
@@ -481,7 +481,7 @@ export default function CrcDashboard() {
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={{ fontSize: 14, fontWeight: "700", color: C.fg }}>{v.subtitle}</Text>
                         <Text style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>{v.title.replace(/^Overdue: /, "")}{v.trial_id && trialById[v.trial_id] ? ` · ${trialById[v.trial_id].protocol_id}` : ""}</Text>
-                        <Text style={{ fontSize: 12, color: C.destructive, marginTop: 4, fontWeight: "600" }}>{daysLate(v.due)} {daysLate(v.due) === 1 ? "day" : "days"} overdue · Was due {fmtDate(v.due)}</Text>
+                        <Text style={{ fontSize: 12, color: C.destructive, marginTop: 4, fontWeight: "600" }}>{daysLate(v)} {daysLate(v) === 1 ? "day" : "days"} overdue · Was due {fmtDate(v.due)}</Text>
                       </View>
                       <Pressable testID={`review-${v.id}`} onPress={() => router.push({ pathname: v.source === "brief" ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: v.patient_id || "" } })} style={{ backgroundColor: C.destructive, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 }}>
                         <Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 12 }}>Review</Text>

@@ -11,6 +11,7 @@ import { NoticeIcon, NoticePopup } from "@/src/components/NoticePopup";
 import { grouped, shortWhen, targetOf, type Notice } from "@/src/notifications/notice";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { showNoticeTrial } from "@/src/features/patient/myTrials";
 
 export default function Notifications() {
   const router = useRouter();
@@ -65,7 +66,7 @@ export default function Notifications() {
                   </Pressable>))}
               </View>))}
       </ScrollView>
-      {open ? <NoticePopup notice={open} target={target} onClose={close} onOpen={() => { close(); if (target) router.push({ pathname: target.pathname as any, params: target.params }); }} /> : null}
+      {open ? <NoticePopup notice={open} target={target} onClose={close} onOpen={() => { close(); if (target) void showNoticeTrial(target.pathname, target.params).then(() => router.push({ pathname: target.pathname as any, params: target.params })); }} /> : null}
     </ScreenContainer>
   );
 }

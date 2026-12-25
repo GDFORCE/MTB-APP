@@ -6,7 +6,7 @@ import { CalendarDays, ChevronLeft, ChevronRight, X } from "lucide-react-native"
 import { colors, fonts } from "@/src/theme/tokens";
 import { getPatientBrief, savePatientBrief } from "./api";
 import { deviceToday, errorText } from "./recordApi";
-import { addInput, addVisit, short, type ProgramRecord } from "./record";
+import { addInput, addVisit, answerText, short, type ProgramRecord } from "./record";
 import { askedAt, inputLabel, isEventDay, patientSections, plain, shortDate, type BInput, type BResult } from "./timeline";
 import { eventEntries, leavingEvents, monthDays, outsideWindow, visitTiming } from "./visitUpdate";
 import type { BriefPatient } from "./BriefPatientView";
@@ -240,7 +240,7 @@ function Question({ input, label, answered, saving, defaultDay, today, onSave }:
   return <View style={s.card} testID={`visit-question-${input.id}`}>
     <Text style={[s.question, { marginTop: 0 }]}>{label}</Text>
     {!!answered && <View style={s.between}>
-      <Text style={[s.meta, { flex: 1 }]}>{`Answered: ${isDate ? short(String(answered.value)) : String(answered.value).replace(/_/g, " ")} (${short(answered.date)})`}</Text>
+      <Text style={[s.meta, { flex: 1 }]}>{`Answered: ${answerText(answered.value, answered.date)}`}</Text>
       <Pressable accessibilityRole="button" hitSlop={10} onPress={() => setOpen(!open)}><Text style={s.fullText}>{open ? "Cancel" : "Change"}</Text></Pressable>
     </View>}
     {open && <>

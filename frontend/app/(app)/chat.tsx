@@ -24,6 +24,8 @@ import { api, tokenStore, wsUrl } from "@/src/api/client";
 import { animateNextLayout } from "@/src/lib/motion";
 import { uploadFile, downloadFile, fetchFileUri, PickedAsset } from "@/src/lib/upload";
 import { useAudioRecorder, useAudioRecorderState, RecordingPresets, AudioModule, useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
+import { NewChat } from "@/src/features/chat/NewChat";
+import { GoneChatCard, goneChat, type GoneChat } from "@/src/features/chat/GoneChat";
 import { PatientBottomNav } from "@/src/features/patient/components/PatientBottomNav";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
@@ -162,38 +164,32 @@ export default function Chat() {
 
 function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
   const router = useRouter();
-  const params = useLocalSearchParams<{ conversationId?: string; participantId?: string }>();
+  const params = useLocalSearchParams<{ conversationId?: string; participantId?: string; compose?: string }>();
   const [convs, setConvs] = useState<any[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
   const [active, setActive] = useState<any | null>(null);
   const [messages, setMessages] = useState<any[]>([]);
   const [text, setText] = useState("");
   const [typing, setTyping] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const [gone, setGone] = useState<GoneChat | null>(null);   // opened from an alert, but they are not in this chat any more
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [threadLoading, setThreadLoading] = useState(false);
   const [showThreadSpinner, setShowThreadSpinner] = useState(false);
   const [threadError, setThreadError] = useState("");
-  const [starting, setStarting] = useState<string | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
   const [directoryLoaded, setDirectoryLoaded] = useState(false);
   const [filter, setFilter] = useState<"all" | "unread" | "groups" | "archived">("all");
   const [details, setDetails] = useState<any | null>(null);
   const [flagBusy, setFlagBusy] = useState(false);
-  const [composeOpen, setComposeOpen] = useState(false);
-  const [composeQuery, setComposeQuery] = useState("");
+  const [composeOpen, setComposeOpen] = useState(params.compose === "1");
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [inboxMenuOpen, setInboxMenuOpen] = useState(false);
   const [threadMenuOpen, setThreadMenuOpen] = useState(false);
   // Search in the open conversation: null = closed; looks through the messages loaded so far.
   const [threadSearch, setThreadSearch] = useState<string | null>(null);
   const [emojiRowOpen, setEmojiRowOpen] = useState(false);
-  const [groupMode, setGroupMode] = useState(false);
-  const [groupSelectedIds, setGroupSelectedIds] = useState<string[]>([]);
-  const [groupTitle, setGroupTitle] = useState("");
-  const [creatingGroup, setCreatingGroup] = useState(false);
   const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(audioRecorder);
   const [recording, setRecording] = useState(false);
@@ -203,7 +199,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttempts = useRef(0);
-  const autoOpenedRef = useRef(false);
+  const autoOpenedRef = useRef("");   // the chat or person this screen was asked to open and did
   const activeIdRef = useRef<string | undefined>(undefined);
   const listRef = useRef<FlatList>(null);
   const threadVersion = useRef(0);
@@ -300,17 +296,6 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
     } catch { setInboxPageError(true); }
     finally { inboxPaging.current = false; }
   };
-
-  useEffect(() => {
-    if (!composeOpen) return;
-    let cancelled = false;
-    api.get("/messaging/recipients").then(({ data }) => {
-      if (!cancelled) setUsers(data);
-    }).catch(() => {
-      if (!cancelled) Alert.alert("Couldn't load contacts", "Close this panel and try again.");
-    });
-    return () => { cancelled = true; };
-  }, [composeOpen]);
 
   const markRead = useCallback((row: any) => {
     if (!row || row.sender_id === userId || AppState.currentState === "background") return;
@@ -538,33 +523,29 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
   }, [resyncActive]);
 
   const startWith = useCallback(async (otherId: string) => {
-    setStarting(otherId);
-    try {
-      const r = await api.post("/conversations", { participant_ids: [otherId] });
-      const c = r.data;
-      const { data: detail } = await api.get(`/conversations/${c.id}`);
-      const enriched = { ...detail, other_participant: detail.participants?.find((p: any) => p.id === otherId) };
-      setConvs(prev => [enriched, ...prev.filter(row => row.id !== c.id)]);
-      await openConv(enriched);
-    } finally {
-      setStarting(null);
-    }
+    const r = await api.post("/conversations", { participant_ids: [otherId] });
+    const c = r.data;
+    const { data: detail } = await api.get(`/conversations/${c.id}`);
+    const enriched = { ...detail, other_participant: detail.participants?.find((p: any) => p.id === otherId) };
+    setConvs(prev => [enriched, ...prev.filter(row => row.id !== c.id)]);
+    await openConv(enriched);
   }, [openConv]);
 
   useEffect(() => {
-    if (!directoryLoaded || autoOpenedRef.current) return;
+    const asked = `${params.conversationId || ""}|${params.participantId || ""}`;
+    if (!directoryLoaded || autoOpenedRef.current === asked) return;
     const requestedConversation = params.conversationId
       ? convs.find((conversation) => conversation.id === params.conversationId)
       : null;
     const requestedParticipant = String(params.participantId || "").trim();
     const existingDirect = requestedParticipant
-      ? convs.find((conversation) => (
+      ? convs.find((conversation) => !conversation.is_group && (   // never a group they are both in: others would read it
           conversation.other_participant?.id === requestedParticipant
           || conversation.participant_ids?.includes(requestedParticipant)
         ))
       : null;
     if (!requestedConversation && !requestedParticipant && !params.conversationId) return;
-    autoOpenedRef.current = true;
+    autoOpenedRef.current = asked;
     if (requestedConversation || existingDirect) {
       openConv(requestedConversation || existingDirect);
       return;
@@ -572,7 +553,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
     if (!requestedParticipant && params.conversationId) {
       api.get(`/conversations/${params.conversationId}`).then(({ data }) => {
         openConv({ ...data, other_participant: data.participants?.find((p: any) => p.id !== userId) });
-      }).catch(() => setError("Could not open the requested conversation."));
+      }).catch((e) => { const chat = goneChat(e); if (chat) setGone(chat); else setError("Could not open the requested conversation."); });
       return;
     }
     startWith(requestedParticipant).catch((e: any) => {
@@ -783,6 +764,26 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
     </View>
   ) : null;
 
+  // ── New chat ──
+  if (!active && composeOpen) {
+    return (
+      <NewChat
+        role={user?.role}
+        onClose={() => { setComposeOpen(false); void loadDirectory(true); }}
+        onPerson={(id) => {
+          setComposeOpen(false);
+          startWith(id).catch((e: any) => setError(e?.response?.data?.detail || "Couldn't start this conversation."));
+        }}
+        onGroup={async (made) => {
+          const { data } = await api.get("/conversations", { params: { limit: PAGE_SIZE } }).catch(() => ({ data: [] as any[] }));
+          if (data.length) setConvs(data);
+          setComposeOpen(false);
+          await openConv(data.find((row: any) => row.id === made.id) || made);
+        }}
+      />
+    );
+  }
+
   // ── Conversation list view ──
   if (!active) {
     return (
@@ -793,7 +794,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
             <Eyebrow color={colors.primaryFg + "A3"} numberOfLines={1}>{inboxEyebrow}</Eyebrow>
             <H1 color={colors.primaryFg} style={{ fontSize: 20 }}>Messages</H1>
           </View>
-          <Pressable testID="chat-compose" onPress={() => { setComposeQuery(""); setComposeOpen(true); }} hitSlop={10} style={s.headerIconBtn} accessibilityLabel="New message">
+          <Pressable testID="chat-compose" onPress={() => setComposeOpen(true)} hitSlop={10} style={s.headerIconBtn} accessibilityLabel="New message">
             <SquarePen size={20} color={colors.primaryFg} />
           </Pressable>
           <Pressable testID="chat-menu" onPress={() => setInboxMenuOpen(true)} hitSlop={10} style={s.headerIconBtn} accessibilityLabel="More options">
@@ -1021,119 +1022,6 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
           </View>
         </Modal>
 
-        {/* Compose: searchable authorized-recipient picker, with a group-creation mode */}
-        <Modal visible={composeOpen} animationType="slide" onRequestClose={() => setComposeOpen(false)}>
-          <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
-            <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-            <View style={s.header}>
-              <Pressable testID="compose-close" onPress={() => setComposeOpen(false)} hitSlop={12}><ChevronLeft size={24} color={colors.primaryFg} /></Pressable>
-              <View style={{ flex: 1, marginLeft: 16 }}>
-                <Body weight="600" color={colors.primaryFg}>{groupMode ? "New group" : "New chat"}</Body>
-                <Small color={colors.primaryFg + "B3"} style={{ fontSize: 12 }}>
-                  {groupMode ? `${groupSelectedIds.length} selected` : `${users.length} available`}
-                </Small>
-              </View>
-              <Pressable
-                testID="compose-group-toggle"
-                onPress={() => { setGroupMode(v => !v); setGroupSelectedIds([]); setGroupTitle(""); }}
-                style={[s.groupToggle, groupMode && s.groupToggleOn]}
-              >
-                <Users size={14} color={groupMode ? colors.primary : colors.primaryFg} />
-                <Small color={groupMode ? colors.primary : colors.primaryFg} style={{ fontFamily: fonts.bold }}>Group</Small>
-              </Pressable>
-            </View>
-            <View style={{ paddingHorizontal: spacing.md, paddingTop: spacing.sm }}>
-              <View style={s.composeSearch}>
-                <Search size={15} color={colors.mutedFg} />
-                <TextInput
-                  testID="compose-search"
-                  value={composeQuery}
-                  onChangeText={setComposeQuery}
-                  placeholder="Search your care team & contacts"
-                  placeholderTextColor={colors.mutedFg + "99"}
-                  style={{ flex: 1, paddingVertical: 8, color: colors.foreground, fontSize: 14 }}
-                />
-              </View>
-            </View>
-            <ScrollView style={{ flex: 1, marginTop: spacing.sm }} contentContainerStyle={{ paddingHorizontal: spacing.md, paddingBottom: spacing.md }} keyboardShouldPersistTaps="handled">
-                {users
-                  .filter(u => {
-                    const q = composeQuery.trim().toLowerCase();
-                    if (!q) return true;
-                    return [u.full_name, u.role, u.organization, u.email].some(v => String(v || "").toLowerCase().includes(q));
-                  })
-                  .map(u => {
-                    const checked = groupSelectedIds.includes(u.id);
-                    return (
-                      <Pressable
-                        key={u.id}
-                        testID={`compose-user-${u.id}`}
-                        disabled={!!starting}
-                        onPress={() => {
-                          if (groupMode) {
-                            setGroupSelectedIds(prev => checked ? prev.filter(id => id !== u.id) : [...prev, u.id]);
-                            return;
-                          }
-                          setComposeOpen(false);
-                          startWith(u.id).catch((e: any) => setError(e?.response?.data?.detail || "Couldn't start this conversation."));
-                        }}
-                        style={{ flexDirection: "row", alignItems: "center", paddingVertical: 10, gap: 10 }}
-                      >
-                        <View style={[s.avatar, { width: 36, height: 36, borderRadius: 18 }]}><Small weight="700" color={colors.primary}>{u.avatar_initials}</Small></View>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Body weight="600" numberOfLines={1}>{u.full_name}</Body>
-                          <Small numberOfLines={1}>{u.role.toUpperCase()} · {u.organization || u.email}</Small>
-                        </View>
-                        {groupMode
-                          ? <View style={[s.checkbox, checked && s.checkboxOn]}>{checked && <Check size={13} color={colors.primaryFg} />}</View>
-                          : (u.is_online && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.success }} />)}
-                      </Pressable>
-                    );
-                  })}
-                {users.length === 0 && (
-                  <Small color={colors.mutedFg} style={{ paddingVertical: spacing.md, textAlign: "center" }}>
-                    No authorized contacts are available for your account.
-                  </Small>
-                )}
-            </ScrollView>
-            {groupMode && groupSelectedIds.length > 0 && (
-              <View style={{ padding: spacing.md, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.card }}>
-                  <TextInput
-                    testID="compose-group-title"
-                    value={groupTitle}
-                    onChangeText={setGroupTitle}
-                    placeholder="Channel name (e.g. Apollo Mumbai — Site Team)"
-                    placeholderTextColor={colors.mutedFg + "99"}
-                    style={s.composeSearch}
-                  />
-                  <Pressable
-                    testID="compose-create-group"
-                    disabled={creatingGroup || !groupTitle.trim()}
-                    onPress={async () => {
-                      setCreatingGroup(true);
-                      try {
-                        const r = await api.post("/conversations", { participant_ids: groupSelectedIds, is_group: true, title: groupTitle.trim() });
-                        setComposeOpen(false);
-                        setGroupMode(false); setGroupSelectedIds([]); setGroupTitle("");
-                        const refresh = await api.get("/conversations");
-                        setConvs(refresh.data);
-                        const enriched = refresh.data.find((x: any) => x.id === r.data.id) || r.data;
-                        await openConv(enriched);
-                      } catch (e: any) {
-                        setError(e?.response?.data?.detail || "Couldn't create this group.");
-                      } finally {
-                        setCreatingGroup(false);
-                      }
-                    }}
-                    style={[s.flagBtn, { marginTop: 10 }, (creatingGroup || !groupTitle.trim()) && { opacity: 0.5 }]}
-                  >
-                    {creatingGroup ? <ActivityIndicator size="small" color={colors.primary} /> : <Small weight="700" color={colors.primary}>Create group ({groupSelectedIds.length} member{groupSelectedIds.length === 1 ? "" : "s"})</Small>}
-                  </Pressable>
-              </View>
-            )}
-          </SafeAreaView>
-        </Modal>
-
         {/* Role tab bar — inbox only; threads hide it, matching the reference. */}
         {isPatient && <PatientBottomNav active="messages" />}
         {isSponsorLike && <SponsorBottomNav active="chat" unreadMessages={unreadTotal} />}
@@ -1144,6 +1032,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
             role={clinicalNavRole}
           />
         )}
+        {gone && <GoneChatCard chat={gone} onClose={() => setGone(null)} />}
       </SafeAreaView>
     );
   }
@@ -1156,7 +1045,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
   const joinedNames = active.is_group
     ? (active.participants || []).map((p: any) => (p.id === userId ? "You" : stripTitle(p.full_name || ""))).join(", ")
     : "";
-  const groupSubline = joinedNames && joinedNames.length <= 60 ? joinedNames : `${memberCount} members`;
+  const groupSubline = joinedNames && joinedNames.length <= 60 ? joinedNames : `${memberCount} ${memberCount === 1 ? "member" : "members"}`;
   const subline = connection === "offline"
     ? "reconnecting…"
     : typing
@@ -1453,7 +1342,6 @@ const s = StyleSheet.create({
   modalSheet: { backgroundColor: colors.card, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: spacing.md, paddingBottom: spacing.xl },
   flagBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingVertical: 11, borderRadius: 999, borderWidth: 1, borderColor: colors.primary + "44", backgroundColor: colors.primary + "0D" },
   flagBtnOn: { backgroundColor: colors.primary, borderColor: colors.primary },
-  composeSearch: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 14, paddingHorizontal: 12 },
   retryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 12, paddingVertical: 10, borderRadius: 999, borderWidth: 1, borderColor: colors.primary + "44", backgroundColor: colors.primary + "0D" },
   inputBar: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", gap: 8, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border },
   inputError: { width: "100%" },
@@ -1469,10 +1357,6 @@ const s = StyleSheet.create({
   attachRow: { flexDirection: "row", gap: 24, paddingHorizontal: 20, paddingVertical: 14, borderTopWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
   attachOption: { alignItems: "center", gap: 6 },
   attachCircle: { width: 48, height: 48, borderRadius: 24, alignItems: "center", justifyContent: "center" },
-  groupToggle: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, height: 28, borderRadius: 999, borderWidth: 1, borderColor: colors.overlay25, backgroundColor: colors.overlay10 },
-  groupToggleOn: { backgroundColor: colors.primaryFg, borderColor: colors.primaryFg },
-  checkbox: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: colors.primary + "66", alignItems: "center", justifyContent: "center" },
-  checkboxOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   menuOverlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.25)" },
   menuCard: { position: "absolute", top: 68, right: spacing.md, minWidth: 210, backgroundColor: colors.card, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, overflow: "hidden", ...shadows.md },
   menuRow: { paddingHorizontal: spacing.md, paddingVertical: 13 },

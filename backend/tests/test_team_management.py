@@ -87,14 +87,13 @@ def test_team_capabilities_patch_remove_and_scope():
             assert invite_denied.status_code == 403
             assert "Organization Admin" in invite_denied.json()["detail"]
 
-            patient_invite_reaches_validation = await cli.post(
+            patient_without_a_study = await cli.post(
                 "/api/invitations",
                 headers=headers(pi),
-                json={"role": "patient"},
+                json={"role": "patient", "email": f"p-{RUN_ID}@example.com"},
             )
-            assert patient_invite_reaches_validation.status_code == 400
-            assert patient_invite_reaches_validation.json()["detail"] == (
-                "Email or phone required")
+            assert patient_without_a_study.status_code == 400
+            assert "Add Patient" in patient_without_a_study.json()["detail"]
 
             denied = await cli.patch(
                 f"/api/team/{crc['id']}",

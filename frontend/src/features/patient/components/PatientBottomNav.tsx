@@ -4,7 +4,7 @@ import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Calendar, Home, MessageCircle, User, FlaskConical, type LucideIcon } from "lucide-react-native";
 import { colors, fonts } from "@/src/theme/tokens";
-import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { useMessageUnread } from "@/src/hooks/use-message-unread";
 
 export type PatientTab = "home" | "visits" | "messages" | "calendar" | "me";
 
@@ -29,7 +29,7 @@ export const PATIENT_NAV_CONTENT_BOTTOM = 104;
 export function PatientBottomNav({ active }: { active: PatientTab }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const unread = useUnreadCount();
+  const unread = useMessageUnread();
 
   return (
     <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 10) }]}>

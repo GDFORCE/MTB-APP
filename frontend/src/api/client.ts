@@ -7,6 +7,7 @@ import { setProbe, withApiCache } from './cache';
 import { forgetOffline } from './offline';
 import { plainDetail } from './errorText';
 import { setSignedOutReason } from '../auth/signedOutReason';
+import { onLinkScreen } from '../navigation/linkScreens';
 
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 if (!__DEV__ && BASE && !BASE.startsWith('https://')) {
@@ -67,6 +68,19 @@ function deviceName(): string {
 }
 const DEVICE = deviceName();
 
+// Where the phone is, so the server knows which day it is here (its own clock is hours behind India). Read again only
+// when the clock's offset changes.
+let zone = { offset: NaN, name: '' };
+function timeZone(): string {
+  const offset = new Date().getTimezoneOffset();
+  if (offset !== zone.offset) {
+    let name = '';
+    try { name = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch { /* the server falls back */ }
+    zone = { offset, name };
+  }
+  return zone.name;
+}
+
 // Axios's default export is the documented factory object; the similarly named
 // type-level export makes the generic lint rule flag this valid usage.
 // eslint-disable-next-line import/no-named-as-default-member
@@ -79,6 +93,8 @@ api.interceptors.request.use(async (config) => {
   const t = await tokenStore.get('access_token');
   if (t) config.headers.Authorization = `Bearer ${t}`;
   if (DEVICE) config.headers['X-MTB-Device'] = DEVICE;
+  const tz = timeZone();
+  if (tz) config.headers['X-MTB-Timezone'] = tz;
   return config;
 });
 
@@ -96,6 +112,7 @@ let closed = '';
 async function endSession(reason: string) {
   await forgetOffline();
   await Promise.all([tokenStore.del('access_token'), tokenStore.del('refresh_token')]);
+  if (onLinkScreen()) { onSessionExpired?.(); return; }      // a password or invitation link: it stays on the screen
   setSignedOutReason(reason);
   onSessionExpired?.();
   router.replace('/session-timeout');

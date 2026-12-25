@@ -3,6 +3,7 @@
 // Live, admin-gated endpoints (backend/admin_routes.py · USERS):
 //   list ........... GET   /admin/users            (patients pseudonymized server-side)
 //   create ......... POST  /admin/users            {email, full_name, role, phone, organization}
+//   add MTB admin .. POST  /admin/admins           {email, full_name, phone, current_password}
 //   status ......... PATCH /admin/users/{id}/status {status: Active|Suspended, reason?}
 //   unlock ......... POST  /admin/users/{id}/unlock {identity_checks[≥2], reason(≥10), force_password_reset}
 //   reset pw ....... POST  /admin/users/{id}/reset-password  → emails a single-use
@@ -24,10 +25,12 @@ import { LinearGradient } from "expo-linear-gradient";
 import {
   Menu, RefreshCcw, Search, UserPlus, Download, X, AlertTriangle, Mail, Phone,
   Building2, Calendar, Clock, KeyRound, ShieldOff, UserCheck, UserX, Lock,
-  ChevronRight,
+  ChevronRight, ShieldPlus,
 } from "lucide-react-native";
 import { useLocalSearchParams } from "expo-router";
 import { api } from "@/src/api/client";
+import { BlurCard } from "@/src/components/BlurCard";
+import { CurrentPasswordInput } from "@/src/components/CurrentPasswordInput";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
@@ -35,7 +38,7 @@ import { indianMobileDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/val
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 
-type LockInfo = { locked_at?: string; failed_attempts?: number; last_ip?: string; device?: string; repeated_ip?: boolean };
+type LockInfo = { locked_until?: string; failed_attempts?: number; last_ip?: string; device?: string };
 type AdminUser = {
   id: string; email?: string; full_name?: string; role?: string; phone?: string;
   organization?: string; status?: string; created_at?: string; avatar_initials?: string;
@@ -56,6 +59,8 @@ const STATUS_FILTERS: { key: string; label: string }[] = [
   { key: "Pending Verification", label: "Pending" }, { key: "Suspended", label: "Suspended" },
   { key: "Locked", label: "Locked" },
 ];
+/** Everyone is loaded and searched; only the drawing goes in steps, so a list of thousands stays quick. */
+const DRAW_STEP = 100;
 const CREATE_ROLES = ["sponsor", "cro", "smo", "site", "pi", "crc", "patient"];
 
 const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
@@ -77,6 +82,18 @@ function fmtDate(iso?: string): string {
   const d = new Date(iso);
   return isNaN(d.getTime()) ? "—" : d.toLocaleDateString();
 }
+/** Why a person is locked and when it ends by itself. */
+function LockDetails({ info }: { info?: LockInfo }) {
+  const until = new Date(info?.locked_until || "");
+  return (
+    <View testID="lock-details" style={st.lockCard}>
+      <RNText style={st.lockTitle}>Locked: {info?.failed_attempts ?? "too many"} wrong passwords</RNText>
+      {!isNaN(until.getTime()) && <RNText style={st.lockLine}>Can try again by themselves after {until.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</RNText>}
+      {!!info?.device && <RNText style={st.lockLine}>Last try from: {info.device}</RNText>}
+      {!!info?.last_ip && <RNText style={st.lockLine}>IP address: {info.last_ip}</RNText>}
+    </View>
+  );
+}
 
 export default function AdminUsers() {
   const { open } = useAdminDrawer();
@@ -87,10 +104,14 @@ export default function AdminUsers() {
 
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
+  // The dashboard's "Locked accounts" opens this page with ?status=Locked.
+  const { focus, status: asked } = useLocalSearchParams<{ focus?: string; status?: string }>();
   const [statusFilter, setStatusFilter] = useState("all");
+  useEffect(() => { if (STATUS_FILTERS.some((f) => f.key === asked)) setStatusFilter(asked as string); }, [asked]);
 
   const [selected, setSelected] = useState<AdminUser | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [unlockUser, setUnlockUser] = useState<AdminUser | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -123,7 +144,6 @@ export default function AdminUsers() {
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   // Global-search deep link: /admin/users?focus=<id> opens that exact record.
-  const { focus } = useLocalSearchParams<{ focus?: string }>();
   const consumedFocus = useRef<string | null>(null);
   useEffect(() => {
     if (!focus || typeof focus !== "string" || focus === consumedFocus.current) return;
@@ -143,6 +163,8 @@ export default function AdminUsers() {
       return matchesSearch && matchesRole && matchesStatus;
     });
   }, [users, search, roleFilter, statusFilter]);
+  const [drawn, setDrawn] = useState(DRAW_STEP);
+  useEffect(() => { setDrawn(DRAW_STEP); }, [search, roleFilter, statusFilter]);
 
   const tiles = useMemo(() => [
     { label: "Total", value: users.length },
@@ -152,6 +174,8 @@ export default function AdminUsers() {
     { label: "Patients", value: users.filter((u) => u.role === "patient").length },
     { label: "Locked", value: users.filter((u) => u.status === "Locked").length },
   ], [users]);
+
+  const [asking, setAsking] = useState<{ what: "suspend" | "reset"; user: AdminUser } | null>(null);
 
   // ── Actions ──
   const patchLocal = (id: string, patch: Partial<AdminUser>) => {
@@ -225,7 +249,7 @@ export default function AdminUsers() {
       >
         <Hero
           onMenu={open} onRefresh={onRefresh}
-          onExport={exportCsv} onAdd={() => setAddOpen(true)}
+          onExport={exportCsv} onAdd={() => setAddOpen(true)} onAddAdmin={() => setAdminOpen(true)}
         />
 
         {loading ? (
@@ -253,7 +277,7 @@ export default function AdminUsers() {
               <EmptyCard message="No users match the current filters." />
             ) : (
               <View style={{ gap: 10 }}>
-                {filtered.map((u) => {
+                {filtered.slice(0, drawn).map((u) => {
                   const sc = statusColors(u.status);
                   return (
                     <Pressable key={u.id} testID={`user-${u.id}`} onPress={() => setSelected(u)} style={st.row}>
@@ -276,6 +300,12 @@ export default function AdminUsers() {
                     </Pressable>
                   );
                 })}
+                {filtered.length > drawn && (
+                  <Pressable testID="users-more" accessibilityRole="button" onPress={() => setDrawn(drawn + DRAW_STEP)} style={st.moreBtn}>
+                    <RNText style={st.moreTxt}>Show {Math.min(DRAW_STEP, filtered.length - drawn)} more</RNText>
+                    <RNText style={st.moreSub}>{drawn} of {filtered.length} on screen</RNText>
+                  </Pressable>
+                )}
               </View>
             )}
           </View>
@@ -286,9 +316,9 @@ export default function AdminUsers() {
       <UserDetailSheet
         user={selected} busy={busy}
         onClose={() => setSelected(null)}
-        onSuspend={(u) => setStatus(u, "Suspended")}
+        onSuspend={(u) => { setSelected(null); setAsking({ what: "suspend", user: u }); }}
         onActivate={(u) => setStatus(u, "Active")}
-        onReset={resetPassword}
+        onReset={(u) => { setSelected(null); setAsking({ what: "reset", user: u }); }}
         onForceLogout={forceLogout}
         onUnlock={(u) => { setSelected(null); setUnlockUser(u); }}
       />
@@ -299,19 +329,35 @@ export default function AdminUsers() {
         onCreated={(msg) => { showToast(msg); load(); }}
       />
 
+      <AddAdminSheet
+        open={adminOpen} onClose={() => setAdminOpen(false)}
+        onCreated={(msg) => { showToast(msg); load(); }}
+      />
+
       {/* Unlock workflow */}
       <UnlockSheet
         user={unlockUser} onClose={() => setUnlockUser(null)}
         onDone={(msg) => { setUnlockUser(null); showToast(msg); load(); }}
       />
 
+      {asking ? (
+        <BlurCard testID="ask-user" onBack={() => setAsking(null)}
+          icon={asking.what === "suspend" ? UserX : KeyRound} tone={asking.what === "suspend" ? C.destructive : C.primary}
+          title={asking.what === "suspend" ? `Suspend ${asking.user.full_name || "this person"}?` : `Reset the password of ${asking.user.full_name || "this person"}?`}
+          message={asking.what === "suspend" ? "They are signed out and cannot sign in until you activate them again." : "They get an email with a link to choose a new password."}
+          actions={[
+            { label: asking.what === "suspend" ? "Yes, suspend" : "Yes, send the link", tone: asking.what === "suspend" ? C.destructive : undefined,
+              go: () => { const { what, user } = asking; setAsking(null); void (what === "suspend" ? setStatus(user, "Suspended") : resetPassword(user)); } },
+            { label: "Not now", go: () => setAsking(null) },
+          ]} />
+      ) : null}
       <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
 
 // ── Hero header ──────────────────────────────────────────────────────────────
-function Hero({ onMenu, onRefresh, onExport, onAdd }: { onMenu: () => void; onRefresh: () => void; onExport: () => void; onAdd: () => void }) {
+function Hero({ onMenu, onRefresh, onExport, onAdd, onAddAdmin }: { onMenu: () => void; onRefresh: () => void; onExport: () => void; onAdd: () => void; onAddAdmin: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
@@ -332,6 +378,9 @@ function Hero({ onMenu, onRefresh, onExport, onAdd }: { onMenu: () => void; onRe
             <UserPlus size={15} color={C.primary} /><RNText style={st.heroBtnSolidTxt}>Add user</RNText>
           </Pressable>
         </View>
+        <Pressable testID="users-add-admin" accessibilityRole="button" onPress={onAddAdmin} style={[st.heroBtnGhost, { flex: 0, marginTop: 10 }]}>
+          <ShieldPlus size={15} color={C.primaryFg} /><RNText style={st.heroBtnGhostTxt}>Add MTB admin</RNText>
+        </Pressable>
       </SafeAreaView>
     </LinearGradient>
   );
@@ -375,21 +424,13 @@ function UserDetailSheet({ user, busy, onClose, onSuspend, onActivate, onReset, 
           <InfoRow icon={Calendar} label="Registered" value={fmtDate(user.created_at)} />
           <InfoRow icon={Clock} label="Last login" value={fmtDate(user.last_login_at || user.last_login)} />
 
-          {user.status === "Locked" && user.lock_info && (
-            <View style={st.lockCard}>
-              <RNText style={st.lockTitle}>Lock details</RNText>
-              <RNText style={st.lockLine}>Failed attempts: {user.lock_info.failed_attempts ?? "—"}</RNText>
-              {!!user.lock_info.last_ip && <RNText style={st.lockLine}>Last IP: {user.lock_info.last_ip}</RNText>}
-              {!!user.lock_info.device && <RNText style={st.lockLine}>Device: {user.lock_info.device}</RNText>}
-              {user.lock_info.repeated_ip && <RNText style={[st.lockLine, { color: C.destructive }]}>Same IP caused repeated lockouts in 24h</RNText>}
-            </View>
-          )}
+          {user.status === "Locked" && <LockDetails info={user.lock_info} />}
 
           <View style={{ gap: 10, marginTop: 4 }}>
             {user.status === "Locked" && (
               <ActionBtn label="Unlock account" icon={KeyRound} tone="warning" onPress={() => onUnlock(user)} disabled={busy} />
             )}
-            {user.status === "Active" ? (
+            {user.status === "Active" || user.status === "Locked" ? (
               <ActionBtn label="Suspend user" icon={UserX} tone="destructive" onPress={() => onSuspend(user)} disabled={busy} />
             ) : user.status === "Suspended" ? (
               <ActionBtn label="Activate user" icon={UserCheck} tone="success" onPress={() => onActivate(user)} disabled={busy} />
@@ -455,14 +496,57 @@ function AddUserSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
   );
 }
 
+// ── Add MTB admin sheet ──────────────────────────────────────────────────────
+// The signed-in admin types their own password, so an unlocked phone is not enough to make an admin.
+const EMPTY_ADMIN = { full_name: "", email: "", phone: "", password: "" };
+function AddAdminSheet({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (msg: string) => void }) {
+  const [form, setForm] = useState(EMPTY_ADMIN);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { setForm(EMPTY_ADMIN); setErr(null); }, [open]);
+  const change = (part: Partial<typeof EMPTY_ADMIN>) => { setForm({ ...form, ...part }); setErr(null); };
+
+  const valid = form.full_name.trim().length > 1 && cleanEmail(form.email).length > 0 && form.password.length > 0;
+  const submit = async () => {
+    if (emailProblem(form.email)) { setErr(emailProblem(form.email)); return; }
+    if (form.phone && form.phone.length !== 10) { setErr("Enter all 10 digits of the phone number"); return; }
+    setSaving(true); setErr(null);
+    try {
+      await api.post("/admin/admins", { email: cleanEmail(form.email), full_name: form.full_name.trim(), phone: form.phone, current_password: form.password });
+      onCreated(`${form.full_name.trim()} added. The email to set a password is on its way.`);
+      onClose();
+    } catch (e) {
+      setErr(errMsg(e, "Couldn't add the admin. Check your internet and try again."));
+    } finally { setSaving(false); }
+  };
+
+  return (
+    <Sheet open={open} onClose={onClose} title="Add MTB admin">
+      <View style={{ gap: 12 }}>
+        <View style={st.infoBanner}>
+          <AlertTriangle size={15} color={C.info} />
+          <RNText style={st.infoBannerTxt}>An MTB admin can do everything you can do here: all organizations, users and reports. Add only people of MTB.</RNText>
+        </View>
+        <FormField label="Full name"><Input testID="admin-name" value={form.full_name} onChangeText={(v) => change({ full_name: sanitizeName(v) })} placeholder="Full name" /></FormField>
+        <FormField label="Email"><Input testID="admin-email" value={form.email} onChangeText={(v) => change({ email: v })} placeholder="name@company.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
+        <FormField label="Phone (optional)"><Input testID="admin-phone" value={form.phone} onChangeText={(v) => change({ phone: indianMobileDigits(v) })} placeholder="10-digit mobile number" keyboardType="phone-pad" /></FormField>
+        <FormField label="Your own password"><CurrentPasswordInput value={form.password} onChange={(v) => change({ password: v })} disabled={saving} /></FormField>
+        <RNText style={st.formNote}>They get an email with a link to set their own password. The other MTB admins are told.</RNText>
+        {err && <RNText testID="admin-error" style={st.errText}>{err}</RNText>}
+        <SheetActions cancelLabel="Cancel" onCancel={onClose} confirmLabel="Add admin" onConfirm={submit} disabled={!valid} loading={saving} />
+      </View>
+    </Sheet>
+  );
+}
+
 // ── Unlock sheet ─────────────────────────────────────────────────────────────
 function UnlockSheet({ user, onClose, onDone }: { user: AdminUser | null; onClose: () => void; onDone: (msg: string) => void }) {
   const [checks, setChecks] = useState({ email: false, orgId: false, ticket: false });
   const [reason, setReason] = useState("");
-  const [forceReset, setForceReset] = useState(true);
+  const [forceReset, setForceReset] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { if (user) { setChecks({ email: false, orgId: false, ticket: false }); setReason(""); setForceReset(true); setErr(null); } }, [user]);
+  useEffect(() => { if (user) { setChecks({ email: false, orgId: false, ticket: false }); setReason(""); setForceReset(false); setErr(null); } }, [user]);
 
   const checked = [checks.email, checks.orgId, checks.ticket].filter(Boolean).length;
   const canUnlock = checked >= 2 && reason.trim().length >= 10;
@@ -477,7 +561,7 @@ function UnlockSheet({ user, onClose, onDone }: { user: AdminUser | null; onClos
     setSaving(true); setErr(null);
     try {
       await api.post(`/admin/users/${user.id}/unlock`, { identity_checks, reason: reason.trim(), force_password_reset: forceReset });
-      onDone(`${user.full_name || "User"} unlocked${forceReset ? " · password reset required" : ""}`);
+      onDone(`${user.full_name || "User"} unlocked${forceReset ? " · link for a new password emailed" : " · they can sign in now"}`);
     } catch (e) {
       setErr(errMsg(e, "Couldn't unlock account"));
     } finally { setSaving(false); }
@@ -494,11 +578,8 @@ function UnlockSheet({ user, onClose, onDone }: { user: AdminUser | null; onClos
     <Sheet open={!!user} onClose={onClose} title="Unlock account">
       {user && (
         <View style={{ gap: 12 }}>
-          <View style={st.lockCard}>
-            <RNText style={st.lockTitle}>{user.full_name || "User"}</RNText>
-            <RNText style={st.lockLine}>Failed attempts: {user.lock_info?.failed_attempts ?? "—"}</RNText>
-            {!!user.lock_info?.last_ip && <RNText style={st.lockLine}>Last IP: {user.lock_info.last_ip}</RNText>}
-          </View>
+          <RNText style={st.sheetName}>{user.full_name || "User"}</RNText>
+          <LockDetails info={user.lock_info} />
           <RNText style={st.fieldLabel}>Identity verification (at least 2 required)</RNText>
           <View style={{ gap: 8 }}>
             <CheckItem on={checks.email} onToggle={() => setChecks({ ...checks, email: !checks.email })} label="Verified via registered email" />
@@ -509,7 +590,7 @@ function UnlockSheet({ user, onClose, onDone }: { user: AdminUser | null; onClos
             <Input value={reason} onChangeText={setReason} placeholder="Describe verification performed…" multiline />
           </FormField>
           <Pressable onPress={() => setForceReset(!forceReset)} style={st.switchRow}>
-            <RNText style={st.switchLabel}>Force password reset on next login</RNText>
+            <RNText style={st.switchLabel}>They forgot it: email a link to set a new password</RNText>
             <Switch value={forceReset} onValueChange={setForceReset} trackColor={{ true: C.primary, false: C.border }} thumbColor={C.white} />
           </Pressable>
           {err && <RNText style={st.errText}>{err}</RNText>}
@@ -656,6 +737,9 @@ export const st = StyleSheet.create({
   chipTxt: { fontFamily: fonts.medium, fontSize: 12, color: C.mutedFg },
   chipTxtActive: { color: C.primaryFg },
 
+  moreBtn: { alignItems: "center", justifyContent: "center", minHeight: 52, borderRadius: 16, borderWidth: 1, borderColor: C.border, backgroundColor: C.surface, paddingVertical: 8 },
+  moreTxt: { fontFamily: fonts.bold, fontSize: 14, color: C.primary },
+  moreSub: { fontFamily: fonts.regular, fontSize: 12, color: C.mutedFg, marginTop: 2 },
   countLine: { fontFamily: fonts.regular, fontSize: 12, color: C.mutedFg, marginTop: 14, marginBottom: 10 },
 
   row: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 12 },

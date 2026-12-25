@@ -145,7 +145,8 @@ def summary(result: dict[str, Any]) -> dict[str, Any]:
     overdue = [e for e in planned if last_day(e) and last_day(e) < as_of]
     upcoming = [e for e in planned if not (last_day(e) and last_day(e) < as_of)]
     if result.get("ended"):
-        status = "ended"
+        still = any(e.get("status") in ("planned", "waiting") for e in entries)
+        status = "completed" if result.get("finished") and not still else "ended"
     elif overdue:
         status = "overdue"
     elif not entries:

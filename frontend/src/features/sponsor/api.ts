@@ -8,6 +8,9 @@ import type {
   SponsorTrialDetail,
 } from "./types";
 
+/** A share that can be unknown (no visit was due yet): undefined, never 0 or 100. */
+const known = (value: unknown) => (value === null || value === undefined ? undefined : num(value));
+
 const num = (value: unknown, fallback = 0) => {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
@@ -71,6 +74,10 @@ function normalizeSiteTrial(raw: any): SponsorSiteTrial {
     recruitmentStatus: text(raw?.recruitmentStatus || raw?.recruitment_status),
     piName: text(raw?.piName || raw?.pi_name),
     department: text(raw?.department),
+    canChangeSite: raw?.can_change_site === true,
+    piInvited: raw?.pi_invited === true,
+    sitePatients: num(raw?.site_patients),
+    piPatients: num(raw?.pi_patients),
   };
 }
 
@@ -119,8 +126,8 @@ export function normalizeSite(raw: any): SponsorSite {
       0,
       Math.min(100, num(raw?.performanceScore ?? raw?.performance_score, pct)),
     ),
-    visitCompliance: num(raw?.visitCompliance ?? raw?.visit_compliance),
-    adherencePct: num(raw?.adherencePct ?? raw?.adherence_pct),
+    visitCompliance: known(raw?.visitCompliance ?? raw?.visit_compliance),
+    adherencePct: known(raw?.adherencePct ?? raw?.adherence_pct),
     overdueVisits: num(raw?.overdueVisits ?? raw?.overdue_visits),
     recruitment: rawRecruitment && typeof rawRecruitment === "object"
       ? {

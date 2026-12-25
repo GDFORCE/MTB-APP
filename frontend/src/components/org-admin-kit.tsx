@@ -16,6 +16,7 @@ import { colors as C, dawnGradient, fonts } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { roleOne } from "@/src/features/org-admin/model";
+import { fetchWaitingTransfer, WaitingTransfer, type Transfer } from "@/src/features/org-admin/WaitingTransfer";
 
 const W = { w10: "rgba(255,255,255,0.10)", w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w60: "rgba(255,255,255,0.60)", w70: "rgba(255,255,255,0.70)", w75: "rgba(255,255,255,0.75)" };
 
@@ -55,6 +56,8 @@ export interface OrgMember {
   admin: boolean;
   status: MemberStatus;
   you?: boolean;
+  /** Patients this PI or coordinator looks after. */
+  patients?: number;
 }
 
 export interface OrgSite { id: string; name: string; address?: string }
@@ -423,12 +426,14 @@ export function OwnershipTransferCard({ adminLabel = "Org Admin" }: {
   const [open, setOpen] = useState(false);
   const [members, setMembers] = useState<OrgMember[]>([]);
   const [membersError, setMembersError] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState<Transfer | null>(null);
 
   const loadMembers = useCallback(async () => {
     if (!orgId) return;
     setMembersError(null);
     try {
-      const response = await api.get(`/org/${orgId}/members`);
+      const [response, transfer] = await Promise.all([api.get(`/org/${orgId}/members`), fetchWaitingTransfer(orgId)]);
+      setWaiting(transfer);
       setMembers(Array.isArray(response.data) ? response.data : []);
     } catch (error) {
       setMembersError(errMsg(error, "Couldn't load eligible organization members."));
@@ -440,6 +445,16 @@ export function OwnershipTransferCard({ adminLabel = "Org Admin" }: {
   }, [user?.org_admin, orgId, loadMembers]);
 
   if (!user?.org_admin) return null;
+  if (waiting) {
+    return (
+      <>
+        <View style={{ marginTop: 16, marginBottom: 14 }}>
+          <WaitingTransfer transfer={waiting} you={waiting.from_user === user.id} onCancelled={async () => { await loadMembers(); showToast("Request cancelled"); }} />
+        </View>
+        {ToastView}
+      </>
+    );
+  }
 
   const beginTransfer = () => {
     const error = orgError || membersError;

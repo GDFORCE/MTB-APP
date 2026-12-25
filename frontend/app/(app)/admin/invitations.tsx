@@ -340,7 +340,7 @@ function AddInviteSheet({ open, onClose, onCreated }: { open: boolean; onClose: 
   const [form, setForm] = useState(EMPTY_INVITE_FORM);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [created, setCreated] = useState<{ link: string; code: string; email: string } | null>(null);
+  const [created, setCreated] = useState<{ link: string; code: string; email: string; again: boolean } | null>(null);
   useEffect(() => { if (open) { setForm(EMPTY_INVITE_FORM); setErr(null); setCreated(null); } }, [open]);
 
   const email = cleanEmail(form.email);
@@ -360,7 +360,7 @@ function AddInviteSheet({ open, onClose, onCreated }: { open: boolean; onClose: 
         organization: form.organization.trim(), site: form.site.trim(),
       });
       // The code stays on screen until the admin closes it, so it can also be shared by hand.
-      setCreated({ link: res.data?.invite_link || "", code: res.data?.token || "", email });
+      setCreated({ link: res.data?.invite_link || "", code: res.data?.token || "", email, again: !!res.data?.sent_again });
       onCreated();
     } catch (e) {
       setErr(errMsg(e, "Couldn't create invitation"));
@@ -368,12 +368,14 @@ function AddInviteSheet({ open, onClose, onCreated }: { open: boolean; onClose: 
   };
 
   return (
-    <Sheet open={open} onClose={onClose} title={created ? "Invitation created" : "New invitation"}>
+    <Sheet open={open} onClose={onClose} title={created?.again ? "Already invited: sent again" : created ? "Invitation created" : "New invitation"}>
       {created ? (
         <View style={{ gap: 12 }}>
           <View style={st.infoBanner}>
             <CheckCircle2 size={15} color={C.success} />
-            <RNText testID="admin-invite-sent" style={st.infoBannerTxt}>{`Invitation emailed to ${created.email}. You can also share the code yourself.`}</RNText>
+            <RNText testID="admin-invite-sent" style={st.infoBannerTxt}>{created.again
+              ? `${created.email} had not used the first invitation. We emailed the same code again with the details you just entered. It is valid for 3 more days.`
+              : `Invitation emailed to ${created.email}. You can also share the code yourself.`}</RNText>
           </View>
           <View style={st.linkBox}>
             <Link2 size={16} color={C.mutedFg} />

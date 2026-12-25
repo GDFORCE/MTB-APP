@@ -8,14 +8,18 @@ The pipeline itself (backend/brief_engine/) always runs as its own process throu
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from itertools import zip_longest
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
 import sys
+import zlib
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 import brief_records
@@ -227,7 +231,33 @@ def _code_file(code: str, root: Path) -> Path:
     return path
 
 
+# Answers already worked out, newest last. Each one starts a process (about 0.1-0.3 s), and the same template with the same
+# entries on the same day always gives the same answer, so a list of many patients does it once. Any new entry, answer,
+# template or day is another key. Kept packed, in this process only.
+_ANSWERS: OrderedDict[str, bytes] = OrderedDict()
+_ANSWERS_MAX = 3000
+_ANSWERS_LOCK = Lock()
+
+
 def run_template(code: str, inputs: dict, today: str, root: Path) -> dict:
+    """generate_schedule(inputs, today): remembered, or worked out in its own process. A failure is never remembered."""
+    key = hashlib.sha256(json.dumps([code, inputs, today]).encode("utf-8")).hexdigest()
+    with _ANSWERS_LOCK:
+        kept = _ANSWERS.get(key)
+        if kept is not None:
+            _ANSWERS.move_to_end(key)
+    if kept is not None:
+        return json.loads(zlib.decompress(kept))
+    answer = _run_template(code, inputs, today, root)
+    if answer.get("ok"):
+        with _ANSWERS_LOCK:
+            _ANSWERS[key] = zlib.compress(json.dumps(answer).encode("utf-8"))
+            while len(_ANSWERS) > _ANSWERS_MAX:
+                _ANSWERS.popitem(last=False)
+    return answer
+
+
+def _run_template(code: str, inputs: dict, today: str, root: Path) -> dict:
     """generate_schedule(inputs, today) in its own isolated process, with a time limit."""
     try:
         done = subprocess.run([sys.executable, "-I", str(ENGINE / "template_runner.py"), "run", str(_code_file(code, root))],
@@ -305,10 +335,84 @@ def visit_conditions(entry: dict, visit: str, rules: dict[str, dict], at: dict[s
     return out
 
 
-def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None) -> dict:
+def _visit_n(e: dict) -> tuple[str, int]:
+    raw_id = str(e.get("id") or e.get("visit") or "?")
+    n = e.get("n") or (int(raw_id.split("#")[1]) if "#" in raw_id and raw_id.split("#")[1].isdigit() else 1)
+    return str(e.get("visit") or raw_id.split("#")[0]), n
+
+
+def _open_rows(value: dict) -> dict[tuple[str, int], str]:
+    """{(visit, n): date or ""} of the rows still to happen in a template's answer."""
+    return {_visit_n(e): str(e.get("target") or "")[:10] for e in value.get("visits") or [] if isinstance(e, dict)
+            and STATUS.get(str(e.get("status") or "planned"), "waiting") in ("planned", "waiting") and not e.get("actual")}
+
+
+def visits_after_end(value: dict, before: dict | None) -> set[tuple[str, int]]:
+    """The visits the protocol still wants once participation has ended (2026-12-24): an early-termination visit on the
+    day of the stop, the follow-up after the last dose. They are the rows the template leaves open on or after the end,
+    or with no date yet. ``before`` is the template's answer without what ended participation: a row it shows the same
+    way was not touched by the end, so it counts only when the template did cancel other visits and none after it
+    (a 30-day call that keeps its date, not a routine visit the template forgot). None = not known: the template's
+    answer stands."""
+    end = str((value.get("ended") or {}).get("date") or "")[:10]
+    left = {k: d for k, d in _open_rows(value).items() if not d or d >= end}
+    if before is None:
+        return set(left)
+    was, now = _open_rows(before), _open_rows(value)
+    stopped = [d for k, d in was.items() if k not in now and (not d or d >= end)]
+    return {k for k, d in left.items()
+            if was.get(k) != d or (stopped and not (d and any(x > d for x in stopped)))}
+
+
+def _record_before(brief: dict, record: dict, end: str) -> dict:
+    """The record without what was entered for the day participation ended or later (visits and start dates stay)."""
+    sp = specs(brief)["inputs"]
+    inputs = {}
+    for iid, entries in (record.get("inputs") or {}).items():
+        spec = sp.get(iid) or {}
+        if spec.get("type") == "date" and spec.get("stage") == "initial":
+            inputs[iid] = entries
+            continue
+        day = (lambda e: str(e.get("value") or "")[:10]) if spec.get("event") else (lambda e: str(e.get("date") or "")[:10])
+        inputs[iid] = [e for e in entries if day(e) < end]
+    return {**record, "inputs": inputs}
+
+
+def last_done(value: dict) -> str:
+    """The day of the last visit that took place in a template's answer, or ""."""
+    return max((str(e["actual"])[:10] for e in value.get("visits") or [] if isinstance(e, dict) and e.get("actual")
+                and STATUS.get(str(e.get("status") or "planned"), "waiting") == "done"), default="")
+
+
+def finished(value: dict, before: dict | None) -> bool:
+    """True when participation ended because the patient completed the study, not because they left it (2026-12-25).
+    ``before`` is the template's answer for the record as it stood before the last visit that took place: every visit
+    still open then has taken place since. A withdrawal, screening failure or early termination leaves such visits
+    out; when it cannot be told, the patient has only "ended"."""
+    if not isinstance(value.get("ended"), dict) or _open_rows(value) or not before or before.get("ended"):
+        return False
+    done = {_visit_n(e) for e in value.get("visits") or [] if isinstance(e, dict) and e.get("actual")
+            and STATUS.get(str(e.get("status") or "planned"), "waiting") == "done"}
+    was = set(_open_rows(before))
+    return bool(was) and was <= done
+
+
+def _plain_names(brief: dict):
+    """A function that puts the question's own words in place of its code name (``baseline_date``) in a sentence."""
+    names = {i: spec["name"] for i, spec in specs(brief)["inputs"].items() if "_" in i}
+    if not names:
+        return lambda text: text
+    found = re.compile(r"(?<![\w.])(" + "|".join(map(re.escape, sorted(names, key=len, reverse=True))) + r")(?!\w)")
+    return lambda text: found.sub(lambda m: names[m.group(1)], text)
+
+
+def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None,
+              after_end: set[tuple[str, int]] | frozenset = frozenset()) -> dict:
     """The template's answer in the schedule shape the screens read. With the brief's text, every visit also carries
-    ``conditions``: all the protocol rules that concern it and their state for this patient."""
+    ``conditions``: all the protocol rules that concern it and their state for this patient. ``after_end``: the visits
+    that still take place after participation ended (``visits_after_end``); any other open one is closed by the end."""
     rules, at = visit_rules(brief, brief_md)
+    words = _plain_names(brief)
     event_ids = {str(x.get("id")) for x in brief.get("events") or [] if x.get("id")}
     names = {v["id"]: v.get("name") or v["id"] for v in brief.get("visits") or []}
     acts: dict[str, list[str]] = {}
@@ -321,10 +425,9 @@ def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None)
         if not isinstance(e, dict):
             continue
         raw_id = str(e.get("id") or e.get("visit") or "?")
-        visit = str(e.get("visit") or raw_id.split("#")[0])
-        n = e.get("n") or (int(raw_id.split("#")[1]) if "#" in raw_id and raw_id.split("#")[1].isdigit() else 1)
+        visit, n = _visit_n(e)
         status = STATUS.get(str(e.get("status") or "planned"), "waiting")
-        note = str(e.get("note") or "")
+        note = words(str(e.get("note") or ""))
         dose = e.get("dose_status")
         visits.append({
             "visit": visit, "n": n, "name": str(e.get("name") or names.get(visit) or raw_id), "status": status,
@@ -336,16 +439,18 @@ def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None)
                            else acts.get(visit, [])),
             "conditions": visit_conditions(e, visit, rules, at, event_ids),
         })
-    notes = [f"{f.get('rule') or ''} {f.get('msg') or ''}".strip() for f in value.get("flags") or [] if isinstance(f, dict)]
-    notes += [f"Needed: {p.get('input')} for {', '.join(p.get('needed_for') or [])}" for p in value.get("pending_inputs") or []
+    notes = [words(f"{f.get('rule') or ''} {f.get('msg') or ''}".strip()) for f in value.get("flags") or [] if isinstance(f, dict)]
+    notes += [f"Needed: {words(str(p.get('input')))} for {', '.join(p.get('needed_for') or [])}" for p in value.get("pending_inputs") or []
               if isinstance(p, dict) and p.get("input")]
     ended = value.get("ended") if isinstance(value.get("ended"), dict) else None
     end_day = str((ended or {}).get("date") or "")[:10]
     if end_day:
-        # Once participation has ended nothing unrecorded can still be planned: a visit whose window closed before the
-        # end was missed; any other is cancelled by the end.
+        # Once participation has ended only the visits the protocol wants afterwards can still be planned: another visit
+        # whose window closed before the end was missed; any other is cancelled by the end.
         for v in visits:
-            if v["status"] in ("planned", "waiting"):
+            if v["status"] in ("planned", "waiting") and (v["visit"], v["n"]) not in after_end:
+                if end_day > as_of and v["date"] and v["date"] < end_day:
+                    continue                    # the end is still ahead: a visit before it takes place as planned
                 # its window's last day, else its own date: a visit due before the end and not recorded was missed,
                 # not cancelled (a withdrawal on 20 Jan does not cancel the unrecorded visit of 16 Jan, 2026-12-09)
                 closed = str(v.get("latest") or v.get("date") or "")[:10]
@@ -368,6 +473,9 @@ def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None)
     return out
 
 
+NOT_WORKED_OUT = "Check that every date is entered in full, as DD/MM/YYYY. If they are all right, contact Help & Support."
+
+
 def dates(doc: dict, record: dict, as_of: str, root: Path) -> dict:
     """One patient's schedule on ``as_of`` from the trial's saved brief + template."""
     tpl = doc.get("template") or {}
@@ -376,9 +484,37 @@ def dates(doc: dict, record: dict, as_of: str, root: Path) -> dict:
                 "ended": None, "notes": []}
     ran = run_template(tpl["code"], to_inputs(doc["brief"], record or {}), as_of, root)
     if not ran.get("ok"):
-        return {"asOf": as_of, "error": f"The schedule could not be worked out: {ran.get('error')}", "visits": [],
+        # The program's own words (KeyError ...) are for the server's log; people get what they can do about it.
+        logging.getLogger(__name__).warning("A schedule could not be worked out: %s", ran.get("error"))
+        return {"asOf": as_of, "error": NOT_WORKED_OUT, "visits": [],
                 "ended": None, "notes": []}
-    return normalize(doc["brief"], ran["value"], as_of, doc.get("brief_md"))
+    value, after_end = ran["value"], frozenset()
+    end = str((value.get("ended") or {}).get("date") or "")[:10] if isinstance(value.get("ended"), dict) else ""
+    if end and any(not d or d >= end for d in _open_rows(value).values()):
+        earlier = run_template(tpl["code"], to_inputs(doc["brief"], _record_before(doc["brief"], record or {}, end)), as_of, root)
+        before = earlier.get("value") if earlier.get("ok") else None
+        after_end = visits_after_end(value, before if isinstance(before, dict) and not before.get("ended") else None)
+    out = normalize(doc["brief"], value, as_of, doc.get("brief_md"), after_end)
+    if out["ended"] and last_done(value) and not _open_rows(value):
+        cut = min(x for x in (end, last_done(value)) if x)
+        then = _record_before(doc["brief"], record or {}, cut)
+        then["visits"] = {k: [e for e in rows if str(e.get("date") or "")[:10] < cut] for k, rows in (then.get("visits") or {}).items()}
+        earlier = run_template(tpl["code"], to_inputs(doc["brief"], then), as_of, root)
+        out["finished"] = finished(value, earlier.get("value") if earlier.get("ok") else None)
+    return out
+
+
+def for_patient(result: dict) -> dict:
+    """The schedule as sent to the patient's own phone: their visits and dates. The protocol's rules, the arm or path,
+    other arms' visits and the notes written for staff stay on the server (2026-12-24)."""
+    out: dict[str, Any] = {"asOf": result.get("asOf"), "notes": [], "visits": [
+        {k: v.get(k) for k in ("visit", "n", "name", "status", "date", "earliest", "latest", "activities")}
+        for v in result.get("visits") or [] if v.get("status") != "not_applicable"]}
+    ended = result.get("ended")
+    out["ended"] = {"date": ended.get("date")} if isinstance(ended, dict) else None
+    if result.get("error"):
+        out["error"] = "Your visit dates cannot be shown right now. Contact your study team."
+    return out
 
 
 def attention(brief: dict, result: dict) -> dict:
@@ -389,9 +525,10 @@ def attention(brief: dict, result: dict) -> dict:
     - ``decisions``: questions the schedule waits for whose visit has come. A question is dated by the visit it is
       asked at (the patient's ``askedAt``, else the brief input's ``stage``); one asked at a later visit is left out,
       one with no visit (initial / any / ongoing) is listed undated. Event days are not decisions and are left out.
-    Nothing is listed once participation has ended or when the schedule could not be worked out."""
+    Once participation has ended only the visits that still take place are listed (``visits_after_end``), no questions.
+    Nothing is listed when the schedule could not be worked out."""
     out: dict = {"overdue": [], "today": [], "decisions": []}
-    if result.get("error") or result.get("ended"):
+    if result.get("error"):
         return out
     as_of = str(result.get("asOf") or "")[:10]
     visits = result.get("visits") or []
@@ -408,6 +545,8 @@ def attention(brief: dict, result: dict) -> dict:
             out["overdue"].append(row(v))
         elif status in ("planned", "waiting") and (day == as_of or (first and last and first <= as_of <= last)):
             out["today"].append(row(v))
+    if result.get("ended"):
+        return out
 
     sp = specs(brief)
     names = {v["visit"]: v.get("name") or v["visit"] for v in visits}
@@ -455,6 +594,28 @@ def visit_counts(result: dict) -> dict:
     return out
 
 
+def first_overdue(result: dict) -> dict | None:
+    """The earliest planned visit whose window (else date) closed before today, in the ``next_visit`` shape."""
+    rows = [] if result.get("error") else result.get("visits") or []
+    closes = lambda v: str(v.get("latest") or v.get("date") or "")[:10]  # noqa: E731
+    late = [(closes(v), i) for i, v in enumerate(rows)
+            if v.get("status") == "planned" and closes(v) and closes(v) < str(result.get("asOf") or "")[:10]]
+    if not late:
+        return None
+    i = min(late)[1]
+    v = rows[i]
+    return {"id": f"{v['visit']}#{v.get('n') or 1}", "name": v.get("name") or v["visit"], "seq": i + 1,
+            "scheduled_date": v.get("date") or v.get("earliest") or "", "status": "overdue",
+            "window_start": v.get("earliest"), "window_end": v.get("latest")}
+
+
+def study_status(result: dict) -> str:
+    """Where one patient stands, for trial pages and dashboards: ``completed``, ``ended`` (left the study: withdrawn,
+    screening failure, lost to follow-up; the schedule does not say which) or ``active``."""
+    status = summary(result)["status"]
+    return status if status in ("completed", "ended") else "active"
+
+
 #: brief.json visit ``mode`` -> the reminder wording's visit mode (app.domain.schedule.models.VISIT_MODE_WORDING).
 #: "other" and anything unknown get no mode, so the reminder is the neutral "study activity" wording and never asks
 #: the patient to travel.
@@ -467,7 +628,7 @@ def reminder_visits(brief: dict, result: dict, *, back_days: int = 7, ahead_days
     day, else the date) is at most ``ahead_days`` ahead and whose last day (window end, else date) is at most
     ``back_days`` behind. Each: {key, visit, n, name, mode, date, earliest, latest}."""
     from datetime import date as _date, timedelta as _td
-    if result.get("error") or result.get("ended"):
+    if result.get("error"):
         return []
     try:
         today = _date.fromisoformat(str(result.get("asOf") or "")[:10])

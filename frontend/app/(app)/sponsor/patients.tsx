@@ -199,7 +199,7 @@ export default function SponsorPatients() {
         >
           <Text style={styles.pageTitle}>Patient Recruitment Status</Text>
           <Text style={styles.pageSubtitle}>
-            {dashboard?.totals.subjects || 0} patients enrolled across {trials.length} trials
+            {dashboard?.totals.subjects || 0} {dashboard?.totals.subjects === 1 ? "patient" : "patients"} enrolled across {trials.length} {trials.length === 1 ? "trial" : "trials"}
           </Text>
 
           {trials.length ? trials.map((trial) => (

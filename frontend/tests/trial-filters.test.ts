@@ -10,6 +10,12 @@ const trials = [
 ];
 const names = (list: { title: string }[]) => list.map((t) => t.title[0]).join("");
 
+test("an archived trial is only Archived, whatever its status was", () => {
+  const archived = [{ title: "E study", status: "active", archived: true }, ...trials];
+  assert.deepEqual(optionsFor(archived, "status", NO_FILTERS).filter((o) => o.label === "Archived").map((o) => o.count), [1]);
+  assert.equal(names(filterTrials(archived, { ...NO_FILTERS, status: ["archived"] }, "", "name")), "E");
+});
+
 test("the choices are whatever the trials have", () => {
   assert.deepEqual(optionsFor(trials, "phase", NO_FILTERS).map((o) => [o.label, o.count]),
     [["Phase 3", 2], ["Bioequivalence (two-period crossover)", 1], ["Not stated", 1]]);

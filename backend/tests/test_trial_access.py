@@ -92,8 +92,7 @@ async def view_only(w, who):
     assert await server._file_access_allowed(who, w["document"])
     assert not await server._can_work_on_trial(who, w["own"])
     assert not await server._caller_in_trial(who, tid, work=True)
-    if who["organization"] != HOSPITAL:        # colleagues at one site may already open each other's patients
-        assert not await server._can_access_patient(who, w["patient"])
+    assert not await server._can_access_patient(who, w["patient"])     # only the patient's own PI and CRC
     with pytest.raises(server.HTTPException) as refused:
         await server._trial_for(who, tid)      # saving a brief, enrolling
     assert refused.value.status_code == 403
@@ -255,4 +254,34 @@ def test_the_owner_shares_without_being_asked(w):
             "organization_id": hospital, "protocol_id": f"OWN-{RUN}", "reason": "Asking first"})).json()["id"]
         assert (await call("POST", path, w["admin"], json={"org_id": smo})).json()["id"] == waiting
         assert await db.trial_access_requests.count_documents({"trial_id": tid, "org_id": smo, "status": "pending"}) == 0
+    run(flow())
+
+
+def test_an_smo_picks_which_of_its_people_see_a_trial_shared_with_it(w):
+    async def flow():
+        tid, boss, crc, smo = w["own"]["id"], w["smo"], w["smo_crc"], w["orgs"][SMO]["id"]
+        offered = lambda: call("GET", "/trial-shares", boss)  # noqa: E731
+        for name in ("org_trial_access", "trial_access_requests", "trial_shares"):      # what the tests above shared
+            await db[name].delete_many({"trial_id": tid})
+        assert tid not in [t["id"] for t in (await offered()).json()["trials"]]
+        body = {"user_ids": [crc["id"]]}
+        assert (await call("POST", f"/trials/{tid}/shares", boss, json=body)).status_code == 403
+        given = await call("POST", f"/org/{w['orgs'][HOSPITAL]['id']}/trials/{tid}/organizations", w["admin"], json={"org_id": smo})
+        assert given.status_code == 200, given.text
+        card = next(t for t in (await offered()).json()["trials"] if t["id"] == tid)
+        assert card["shared_by"] == HOSPITAL and card["shared"] == [] and crc["id"] in card["people_ids"]
+        await closed(w, crc)                                            # nobody sees it before being picked
+        assert (await call("GET", "/trial-shares", w["smo_member"])).json()["trials"] == []       # administrators only
+        assert (await call("POST", f"/trials/{tid}/shares", boss, json={"user_ids": [w["pi2"]["id"]]})).status_code == 400
+        assert (await call("POST", f"/trials/{tid}/shares", boss, json=body)).json()["added"] == [crc["id"]]
+        await view_only(w, crc)
+        assert (await call("GET", f"/trials/{tid}/subjects", crc)).json() == []                   # not the hospital's patients
+        assert (await call("GET", "/trial-shares", crc)).json()["trials"] == []                   # and cannot pass it on
+        request = next(r for r in (await call("GET", f"/org/{w['orgs'][HOSPITAL]['id']}/trial-access-requests", w["admin"])).json()
+                       if r["trial_id"] == tid and r["status"] == "granted")
+        assert (await call("POST", f"/trials/{tid}/access-requests/{request['id']}/revoke", w["admin"])).status_code == 200
+        await closed(w, crc)                                            # taken back from everybody at once
+        assert not await db.trial_shares.find_one({"trial_id": tid, "organization": SMO})
+        last = await db.notifications.find_one({"user_id": crc["id"]}, sort=[("created_at", -1)])
+        assert last["title"] == "Trial access removed"
     run(flow())

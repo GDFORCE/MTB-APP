@@ -145,6 +145,20 @@ export function removeVisit(record: ProgramRecord, visit: string, n: number): Pr
   return { ...record, visits };
 }
 
+/** An answer with its day, for people: a date answer is said once, in words ("24 Oct 2026"). */
+export function answerText(value: unknown, date?: string | null): string {
+  const text = String(value ?? "").replace(/_/g, " ");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return date ? `${text} (${short(date)})` : text;
+  return date && date.slice(0, 10) !== value ? `${short(String(value))} (entered ${short(date)})` : short(String(value));
+}
+
+/** The one answer given at enrolment: it replaces the earlier one; none takes it out. */
+export function setInput(record: ProgramRecord, input: string, answer: { value: unknown; date: string } | null): ProgramRecord {
+  const inputs = { ...record.inputs };
+  if (answer) inputs[input] = [answer]; else delete inputs[input];
+  return { ...record, inputs };
+}
+
 /** Something the site enters (a date, a decision, an answer, a value), on the day it happened or was decided. */
 export function addInput(record: ProgramRecord, input: string, value: unknown, date: string): ProgramRecord {
   return { ...record, inputs: { ...record.inputs, [input]: [...(record.inputs[input] ?? []), { value, date }] } };
@@ -186,6 +200,12 @@ export function scheduleRows(result: ProgramResult | null | undefined): ProgramE
 export type ProgramPatientInput = {
   patient: { trial_id: string }; protocol?: { id?: string | null } | null; schedule: ProgramResult;
 };
+
+/** Visits still to come that have no date yet: they are not listed, but the patient's progress must not read 100%. */
+export function undatedVisits(view: ProgramPatientInput): number {
+  if (view.schedule.error || view.schedule.ended) return 0;
+  return view.schedule.visits.filter((e) => e.status === "waiting" && !e.date && !e.earliest).length;
+}
 
 /** The patient app's rows, in the shape its dashboard, calendar and visit screens read from /visits/mine. Only what
  * has a date (or a window): the patient sees a date or nothing, never a guess. Visits cancelled because participation

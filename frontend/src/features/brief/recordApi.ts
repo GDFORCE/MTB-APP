@@ -12,8 +12,8 @@ export type MyProgram = {
   protocol: { id?: string | null; title?: string | null }; version: number; schedule: ProgramResult;
 };
 /** The device's date: a schedule is worked out for the day the person is looking at it. */
-export function deviceToday(): string {
-  const d = new Date();
+/** The day on this phone's calendar (never toISOString: that is the UTC day, yesterday until 5:30 am in India). */
+export function deviceToday(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 

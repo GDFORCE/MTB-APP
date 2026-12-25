@@ -27,7 +27,7 @@ import { useAdminDrawer } from "./_layout";
 import { Loading, ErrorCard, EmptyCard, Toast, SearchBar, st } from "./users";
 
 type Visits = { completed?: number; upcoming?: number; missed?: number };
-type Subject = { subject?: string; initials?: string; status?: string; enrolled_date?: string };
+type Subject = { subject?: string; initials?: string; full_name?: string; email?: string; status?: string; enrolled_date?: string };
 type Trial = {
   id: string; title?: string; protocol_id?: string; phase?: string; condition?: string;
   sponsor?: string; status?: string; patients?: number; targetEnrollment?: number | null;
@@ -316,7 +316,7 @@ function TrialSheet({ trial, onClose, onError }: { trial: Trial | null; onClose:
               <View style={{ gap: 6 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <RNText style={tr.section}>SUBJECTS</RNText>
-                  <View style={tr.maskPill}><RNText style={tr.maskPillTxt}>MASKED</RNText></View>
+                  <View style={[tr.maskPill, t.unmasked && { backgroundColor: "rgba(194,48,48,0.12)" }]}><RNText style={[tr.maskPillTxt, t.unmasked && { color: C.destructive }]}>{t.unmasked ? "NAMES SHOWN" : "MASKED"}</RNText></View>
                 </View>
                 {loading ? (
                   <View style={{ paddingVertical: 16, alignItems: "center" }}><ActivityIndicator color={C.primary} /></View>
@@ -324,9 +324,11 @@ function TrialSheet({ trial, onClose, onError }: { trial: Trial | null; onClose:
                   <View style={{ gap: 6 }}>
                     {t.subjects.map((s, i) => (
                       <View key={s.subject || i} style={tr.subjectRow}>
-                        <View style={tr.subjectAvatar}><RNText style={tr.subjectInitials}>{s.initials || "—"}</RNText></View>
-                        <RNText style={tr.subjectId}>{s.subject || "SUBJ-—"}</RNText>
-                        <View style={{ flex: 1 }} />
+                        <View style={tr.subjectAvatar}><RNText style={tr.subjectInitials}>{s.initials || (s.full_name || "—").split(/\s+/).slice(0, 2).map((w) => w[0]).join("").toUpperCase()}</RNText></View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          {!!s.full_name && <RNText testID="subject-name" style={tr.subjectId}>{s.full_name}</RNText>}
+                          <RNText style={s.full_name ? tr.subjectStatus : tr.subjectId} numberOfLines={1}>{[s.subject || "SUBJ-—", s.email].filter(Boolean).join(" · ")}</RNText>
+                        </View>
                         {!!s.status && <RNText style={tr.subjectStatus}>{s.status}</RNText>}
                       </View>
                     ))}
@@ -334,7 +336,7 @@ function TrialSheet({ trial, onClose, onError }: { trial: Trial | null; onClose:
                 ) : (
                   <RNText style={tr.emptySubjects}>No enrolled subjects.</RNText>
                 )}
-                <RNText style={tr.maskNote}>Identifiers are pseudonymized. Unmasking requires an approved break-the-glass session.</RNText>
+                <RNText style={tr.maskNote}>{t.unmasked ? "Names are shown because your emergency access is running. This view was written to the audit trail." : "Names are hidden. Seeing them needs approved emergency access."}</RNText>
               </View>
 
               <View style={{ gap: 2 }}>

@@ -3,9 +3,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  addInput, addVisit, dmyToIso, EMPTY_RECORD, inputKind, programVisitRows, removeInput, removeVisit, scheduleRows,
+  addInput, addVisit, answerText, dmyToIso, EMPTY_RECORD, inputKind, programVisitRows, removeInput, removeVisit, scheduleRows, setInput,
   visitPathTree, type ProgramResult,
 } from "../src/features/brief/record.ts";
+
+test("an answer reads as words, and an enrolment answer is replaced, never added twice", () => {
+  assert.equal(answerText("not_eligible"), "not eligible");
+  assert.equal(answerText("yes", "2026-10-24"), "yes (24 Oct 2026)");
+  assert.equal(answerText("2026-10-24", "2026-10-24"), "24 Oct 2026");
+  const once = setInput(EMPTY_RECORD, "arm", { value: "A", date: "2026-10-24" });
+  assert.deepEqual(setInput(once, "arm", { value: "B", date: "2026-10-24" }).inputs.arm, [{ value: "B", date: "2026-10-24" }]);
+  assert.deepEqual(setInput(once, "arm", null).inputs, {});
+});
 
 const RESULT: ProgramResult = {
   asOf: "2027-03-02",

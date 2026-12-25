@@ -27,6 +27,7 @@ import { api } from "@/src/api/client";
 import { MyTrialsCard } from "@/src/features/patient/components/MyTrialsCard";
 import { activeTrialId, fetchMyTrials, type MyTrials } from "@/src/features/patient/myTrials";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
+import { daysUntil, journey } from "@/src/features/patient/visitStatus";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 
@@ -84,6 +85,7 @@ export default function PatientDashboard() {
   const { user } = useAuth();
   const unread = useUnreadCount();
   const [visits, setVisits] = useState<any[]>([]);
+  const [undated, setUndated] = useState(0);   // visits to come without a date yet
   const [notifs, setNotifs] = useState<any[]>([]);
   const [trial, setTrial] = useState<any>(null);
   const [mine, setMine] = useState<MyTrials | null>(null);
@@ -114,7 +116,7 @@ export default function PatientDashboard() {
     const trialRows = trialResult.status === "fulfilled" && Array.isArray(trialResult.value.data)
       ? trialResult.value.data : [];
 
-    if (visitResult.status === "fulfilled") setVisits(visitRows);
+    if (visitResult.status === "fulfilled") { setVisits(visitRows); setUndated(visitResult.value.undated || 0); }
     if (notificationResult.status === "fulfilled") {
       setNotifs(Array.isArray(notificationResult.value.data) ? notificationResult.value.data : []);
     }
@@ -143,8 +145,6 @@ export default function PatientDashboard() {
   useLive(load);
   useReconnect(load);
 
-  const completed = visits.filter(v => v.status === "completed").length;
-  const total = visits.length;
   const next = [...visits]
     .filter((visit) => {
       if (visit.status !== "upcoming" && visit.status !== "scheduled") return false;
@@ -152,7 +152,7 @@ export default function PatientDashboard() {
       return Boolean(scheduled && !Number.isNaN(scheduled.getTime()));
     })
     .sort((a, b) => new Date(a.scheduled_date).getTime() - new Date(b.scheduled_date).getTime())[0];
-  const pct = total ? Math.round((completed / total) * 100) : 0;
+  const { pct, text: progress } = journey(visits, undated);
   const fullName = user?.full_name?.trim() || "";
   const firstName = fullName.split(/\s+/)[0] || "there";
   const initials = user?.avatar_initials
@@ -162,7 +162,7 @@ export default function PatientDashboard() {
     ? [trial.protocol_id, trial.condition].filter(Boolean).join(" · ") : "";
   const validNextDate = next?.scheduled_date ? new Date(next.scheduled_date) : null;
   const nextDate = validNextDate && !Number.isNaN(validNextDate.getTime()) ? validNextDate : null;
-  const daysToNext = nextDate ? Math.max(0, Math.ceil((nextDate.getTime() - Date.now()) / 86400000)) : null;
+  const daysToNext = nextDate ? Math.max(0, daysUntil(next.scheduled_date) ?? 0) : null;
   const winStart = next?.window_start ? new Date(next.window_start) : nextDate;
   const winEnd = next?.window_end ? new Date(next.window_end) : nextDate;
   const fmtDay = (d: Date | null) => d && !Number.isNaN(d.getTime())
@@ -264,12 +264,12 @@ export default function PatientDashboard() {
                     ? "Loading your study progress…"
                     : sources.visits === "error"
                       ? "Progress is temporarily unavailable"
-                      : total
-                        ? `Visit ${completed} of ${total} completed`
+                      : visits.length
+                        ? progress
                         : "No visit schedule has been published"}
                 </Text>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-                  {sources.visits === "ready" && next && daysToNext != null && <View style={pst.chip}><Text style={pst.chipText}>Next in {daysToNext} days</Text></View>}
+                  {sources.visits === "ready" && next && daysToNext != null && <View style={pst.chip}><Text style={pst.chipText}>Next in {daysToNext} {daysToNext === 1 ? "day" : "days"}</Text></View>}
                 </View>
               </View>
             </View>
@@ -357,7 +357,7 @@ export default function PatientDashboard() {
               <Text style={{ color: C.fg, fontSize: 14, fontWeight: "700" }}>No upcoming visits</Text>
               <Text style={{ color: C.muted, fontSize: 13, marginTop: 4 }}>
                 {visits.length
-                  ? "Your remaining visits are completed or not yet scheduled."
+                  ? undated ? "More visits will follow. Your study team sets the dates." : "Your remaining visits are completed or not yet scheduled."
                   : "Your study team hasn't published a visit schedule yet."}
               </Text>
             </View>

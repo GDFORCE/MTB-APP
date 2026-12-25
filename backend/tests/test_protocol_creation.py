@@ -122,6 +122,7 @@ def test_lookup_found_and_not_found(headers):
             "protocol_id": f"MISSING-{RUN_ID}",
             "source": None,
             "details": None,
+            "existing": None,
         }
     run(exercise())
 
@@ -193,7 +194,7 @@ def test_site_trial_creation_requires_active_delegation(site_headers):
             denied = await cli.post(
                 "/api/trials", headers=site_headers, json=payload)
             assert denied.status_code == 403, denied.text
-            assert "delegation" in denied.json()["detail"].lower()
+            assert "not allowed your organization to add trials" in denied.json()["detail"]
 
             organization = await server.db.organizations.find_one(
                 {"name": SITE_ORG}, {"_id": 0})

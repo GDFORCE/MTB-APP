@@ -12,6 +12,7 @@ import {
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { deviceToday } from "@/src/features/brief/recordApi";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import {
   AnimatedCount,
@@ -98,6 +99,7 @@ export default function PiDashboard() {
   }, [isSmo]);
 
   const loadDashboard = useCallback(async () => {
+    if (!user?.role) return;   // which dashboard to ask for depends on who is signed in
     // Coming back to the dashboard shows the last answer at once and refreshes
     // quietly; the "–" placeholders appear only on the very first load.
     const cached = dashboardCache?.key === cacheKey ? dashboardCache.data : null;
@@ -143,7 +145,7 @@ export default function PiDashboard() {
   const firstName = (user?.full_name || "").split(" ").pop() || "";
   const initials = user?.avatar_initials || (user?.full_name || "").split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase() || "?";
   const todayLabel = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = deviceToday();
   const visitsToday = useMemo(
     () => upcomingVisits.filter(visit => visit.scheduled_date?.slice(0, 10) === todayIso),
     [todayIso, upcomingVisits],
@@ -675,7 +677,7 @@ function WeekLoadChart({ days }: { days: { label: string; count: number; today: 
     const date = new Date(now);
     date.setDate(now.getDate() + offset);
     return {
-      key: date.toISOString().slice(0, 10),
+      key: deviceToday(date),
       date,
       count: source?.count || 0,
       today: offset === 0,

@@ -8,6 +8,7 @@ import {
   CalendarDays, Clock, Stethoscope, AlertTriangle, Users,
 } from "lucide-react-native";
 import { useReconnect } from "@/src/hooks/use-reconnect";
+import { useCalendarSettings } from "@/src/hooks/use-calendar-settings";
 import { colors, spacing, radii, fonts, shadows, dawnGradient } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
@@ -46,7 +47,7 @@ type Visit = {
   window_start?: string; window_end?: string;
   patient_initials?: string; subject_label?: string;
   protocol_id?: string; condition?: string;
-  site?: string; pi_name?: string;
+  site?: string; pi_name?: string; source?: string;
 };
 
 type Role = "pi" | "crc" | "smo" | "site";
@@ -89,16 +90,7 @@ export default function TeamCalendar() {
   const [visits, setVisits] = useState<Visit[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [view, setView] = useState<ViewMode>(initialView);
-  // Calendar settings: the view it opens in (unless a link asked for one) and the first day of the week.
-  const [weekStartsOn, setWeekStartsOn] = useState(0);
-  useEffect(() => {
-    api.get("/preferences").then(({ data }) => {
-      const pref = data?.calendar_default_view;
-      if (!params.initialView && (pref === "day" || pref === "week")) setView(pref);
-      setWeekStartsOn(data?.week_start === "monday" ? 1 : 0);
-    }).catch(() => undefined);
-  }, [params.initialView]);
+  const { view, setView, weekStartsOn } = useCalendarSettings(params.initialView ? initialView : undefined);
 
   const today = useMemo(() => startOfDay(new Date()), []);
   const [selected, setSelected] = useState<Date>(today);
@@ -406,9 +398,14 @@ function VisitCard({ v, role }: { v: Visit; role: Role }) {
   const d = v.scheduled_date ? parseISO(v.scheduled_date) : null;
   const initials = v.patient_initials || "P";
   const subject = v.subject_label || "SUBJ-—";
+  const router = useRouter();
+  // Only the PI and CRC may open the patient; an administrator sees the visit and no more.
+  const opens = (role === "pi" || role === "crc") && !!v.patient_id;
 
   return (
-    <View style={s.visitCard}>
+    <Pressable testID={`calendar-visit-${v.id}`} disabled={!opens} accessibilityRole={opens ? "button" : undefined}
+      onPress={() => router.push({ pathname: v.source === "brief" ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: v.patient_id } } as any)}
+      style={({ pressed }) => [s.visitCard, pressed && { opacity: 0.8 }]}>
       <View style={{ flexDirection: "row", gap: spacing.md }}>
         {/* date tear-block */}
         {upcoming ? (
@@ -459,7 +456,7 @@ function VisitCard({ v, role }: { v: Visit; role: Role }) {
           <Text style={[s.footerText, { color: colors.destructive }]}>Overdue · Follow up with the patient</Text>
         </View>
       )}
-    </View>
+    </Pressable>
   );
 }
 
@@ -468,7 +465,7 @@ function Legend() {
   const items = [
     { color: colors.success, label: "Completed" },
     { color: colors.accent, label: "Upcoming" },
-    { color: colors.destructive, label: "Missed" },
+    { color: colors.destructive, label: "Missed or overdue" },
   ];
   return (
     <View style={s.legend}>

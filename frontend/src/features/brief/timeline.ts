@@ -42,6 +42,8 @@ export type BEntry = {
 export type BResult = { asOf: string; visits: BEntry[]; ended?: { date?: string | null; why?: string } | null; error?: string; notes?: string[];
   /** Inputs this patient will not be asked (another arm's or path's questions), from the template. */
   notAsked?: string[];
+  /** What the schedule is waiting for, and which visits wait for it. */
+  pending?: { input: string; neededFor?: string[] }[];
   /** Where this patient is asked an input staged at another schedule's visit, from the template. */
   askedAt?: Record<string, string> };
 
@@ -299,6 +301,17 @@ export function pendingEventDates(o: BOutline, inputs: Readonly<Record<string, r
     }
   }
   return out;
+}
+
+/** Dates the schedule is waiting for that belong to no visit (e.g. the baseline date): each with how many visits have no
+ * date until it is entered. Shown at the top, because every one of those visits says it is waiting for it. */
+export function neededDates(o: BOutline, general: readonly BInput[], pending: BResult["pending"],
+  inputs: Readonly<Record<string, readonly unknown[]>>): { input: BInput; visits: number }[] {
+  return general.flatMap((input) => {
+    const wanted = input.type === "date" && !inputs[input.id]?.length ? pending?.find((p) => p.input === input.id) : undefined;
+    const visits = o.visits.filter((v) => wanted?.neededFor?.includes(v.id)).length;
+    return visits ? [{ input, visits }] : [];
+  });
 }
 
 export function generalInputs(o: BOutline, notAsked: readonly string[] = [],

@@ -3,24 +3,33 @@
 An administrator (PI/CRC) opens every trial in which people of their organization have patients, without asking: view
 only, and only their own organization's patients (``where_own_people_work``). Everything else needs a share.
 
+Each hospital works with its own patients and staff only, also when several hospitals run the same trial (owner,
+2026-12-24): every list, count and default that goes through a trial's patients uses ``patients_seen``. A sponsor/CRO
+sees all hospitals; an organization the trial's owner gave access to sees what was shared.
+
 Two kinds of share, both view only - they never let anyone edit the trial, add patients, upload files or open a
 patient's record:
 
 * ``org_trial_access`` ({org_id, trial_id, granted}): another organization. It covers that organization's sponsor, CRO,
-  SMO and site users and its administrators; its other PIs and CRCs need a share or an invitation of their own.
-* ``trial_shares`` ({trial_id, user_id, organization}): one PI or CRC of the sharer's own organization. It lapses when
+  SMO and site users and its administrators; its other PIs and CRCs need a share or an invitation of their own. Its
+  administrator picks them on Trial Access (owner, 2026-12-25); taking the trial back ends those shares too.
+* ``trial_shares`` ({trial_id, user_id, organization}): one PI or CRC of the sharer's own organization (its own trial, or
+  one another organization gave it). It lapses when
   that person moves to another organization.
 
 ``server._can_work_on_trial`` holds the full-access rules; ``server._can_access_trial`` is either of the two.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, List, Optional
 
 import notify_service
 
 INACTIVE = ("Suspended", "Deactivated", "Removed", "Inactive", "rejected")
 ORG_ROLES = ("sponsor", "cro", "smo", "site")
+HOSPITAL_ROLES = ("pi", "crc", "smo", "site")
+SMO_OFFICE = "SMO office"
 
 
 def org_name(user: dict) -> str:
@@ -32,9 +41,135 @@ def patients_of(member_ids: List[str]) -> dict:
     return {"$or": [{key: {"$in": list(member_ids)}} for key in ("pi_id", "crc_id", "created_by")]}
 
 
+def workplaces(person: dict) -> List[str]:
+    """The hospitals a person of an SMO works at; accounts from before several could be chosen carry one name."""
+    names = person.get("sites") or [(person.get("site") or "").strip()]
+    return [x for x in names if x and x != SMO_OFFICE]
+
+
+async def smo_colleagues(db: Any, person: dict) -> tuple:
+    """(here, elsewhere): the people of the same SMO who work at one of ``person``'s hospitals, and those who work only
+    at others. Both empty when hospitals do not matter: not an SMO, or no hospital of their own."""
+    mine = set(workplaces(person))
+    if not (mine and org_name(person)) or not await db.organizations.find_one(
+            {"name": org_name(person), "type": "smo"}, {"_id": 1}):
+        return set(), set()
+    rows = await db.users.find({"organization": org_name(person), "role": {"$ne": "patient"}},
+                               {"_id": 0, "id": 1, "site": 1, "sites": 1}).to_list(5000)
+    placed = {r["id"]: set(workplaces(r)) for r in rows}
+    return {i for i, at in placed.items() if at & mine}, {i for i, at in placed.items() if at and not at & mine}
+
+
 async def own_patients(db: Any, user: dict) -> dict:
-    """Query: the patients of the people in ``user``'s organization."""
-    return patients_of(await db.users.distinct("id", {"organization": org_name(user), "role": {"$ne": "patient"}}))
+    """Query: the patients of the people in ``user``'s organization; for a PI/CRC of an SMO, those of their hospitals."""
+    own = patients_of(await db.users.distinct("id", {"organization": org_name(user), "role": {"$ne": "patient"}})
+                      if org_name(user) else [user["id"]])
+    if user.get("role") in ("pi", "crc") and not user.get("org_admin"):
+        here, elsewhere = await smo_colleagues(db, user)
+        if elsewhere:
+            own = {"$and": [own, {"$or": [
+                {"pi_id": {"$in": list(here)}}, {"crc_id": {"$in": list(here)}},
+                {"pi_id": {"$nin": list(elsewhere)}, "crc_id": {"$nin": list(elsewhere)}}]}]}
+    return own
+
+
+async def at_another_hospital(db: Any, user: dict, patient: dict) -> bool:
+    """A patient of ``user``'s SMO, but of a hospital the PI/CRC does not work at (the same rule as ``own_patients``)."""
+    if user.get("role") not in ("pi", "crc") or user.get("org_admin"):
+        return False
+    here, elsewhere = await smo_colleagues(db, user)
+    staff = {patient.get("pi_id"), patient.get("crc_id")}
+    return not staff & here and bool(staff & elsewhere)
+
+
+PI_FIELDS = ("user_id", "pi_name", "pi_email", "pi_phone", "department")
+
+
+def site_pi(site: dict, trial_id: Optional[str]) -> dict:
+    """The PI of a sponsor's site in one trial: its own (``trial_pis``), else the site's PI."""
+    own = next((row for row in site.get("trial_pis") or [] if row.get("trial_id") == trial_id), None)
+    return {key: (own or site).get(key) for key in PI_FIELDS}
+
+
+def with_trial_pi(site: dict, trial_id: str, pi: dict) -> dict:
+    """The site's fields after ``pi`` became its PI in this trial; its other trials keep theirs. The site's own PI is
+    always one who still runs a trial there."""
+    trials = list(dict.fromkeys([*(site.get("trial_ids") or []), trial_id]))
+    return _settled({t: pi if t == trial_id else site_pi(site, t) for t in trials}, site)
+
+
+def without_trial(site: dict, trial_id: str) -> dict:
+    """The site's fields after this trial left it."""
+    return _settled({t: site_pi(site, t) for t in site.get("trial_ids") or [] if t != trial_id}, site)
+
+
+def _settled(pis: dict, site: dict) -> dict:
+    def key(pi: dict) -> str:
+        return pi.get("pi_email") or pi.get("user_id") or ""
+    main = next((pi for pi in pis.values() if key(pi) == key(site)), next(iter(pis.values()), {}))
+    return {**{k: main.get(k) for k in PI_FIELDS}, "trial_ids": list(pis),
+            "trial_pis": [{"trial_id": t, **pi} for t, pi in pis.items() if key(pi) != key(main)]}
+
+
+async def _accounts(db: Any, pi: dict, more: Optional[List[str]] = None) -> set:
+    ids = {pi.get("user_id"), *(more or [])} - {None, ""}
+    return ids | set(await db.users.distinct("id", {"email": pi["pi_email"], "role": "pi"}) if pi.get("pi_email") else [])
+
+
+async def end_pi_access(db: Any, site: dict, trial_id: str, pi: dict, more: Optional[List[str]] = None) -> dict:
+    """What a sponsor gave ``pi`` by naming them at ``site`` in this trial ends (2026-12-25). An invitation nobody has
+    used is cancelled; the trial closes for a PI who already opened it, with the colleagues they shared it with. A PI
+    with patients in the trial still opens it, for as long as they have them (``server._pi_owns_trial``); one with a
+    patient who has not joined yet, or who is there through another of the sponsor's sites, keeps it."""
+    done = {"cancelled": 0, "closed": 0, "kept": 0}
+    people, now = await _accounts(db, pi, more), datetime.now(timezone.utc)
+    others = [site_pi(row, trial_id) for row in await db.org_sites.find(
+        {"org_id": site["org_id"], "id": {"$ne": site["id"]}, "trial_ids": trial_id}, {"_id": 0}).to_list(500)]
+    elsewhere = set().union(*[await _accounts(db, row) for row in others])
+    named = [{"accepted_user_id": {"$in": list(people)}}] + ([{"email": pi["pi_email"]}] if pi.get("pi_email") else [])
+    for row in await db.invitations.find({"trial_id": trial_id, "role": "pi", "status": {"$in": ["pending", "accepted"]},
+                                          "$or": named}, {"_id": 0}).to_list(500):
+        pending = row["status"] == "pending"
+        who = row.get("accepted_user_id") or next(iter(await _accounts(db, {"pi_email": row.get("email")})), "")
+        treats = not pending and await db.patients.find_one({"trial_id": trial_id, "pi_id": who}, {"_id": 1})
+        if pending:      # the hospital's own invitation of a colleague is not the sponsor's to cancel
+            keep = not row.get("creates_organization") or row.get("email") in {o.get("pi_email") for o in others}
+        else:
+            keep = who in elsewhere or await db.invitations.find_one(
+                {"trial_id": trial_id, "role": "patient", "status": {"$in": ["pending", "accepting"]},
+                 "patient_data.pi_id": who}, {"_id": 1})
+        if keep:
+            done["kept"] += not pending
+            continue
+        changed = await db.invitations.update_one({"id": row["id"], "status": row["status"]}, {"$set": {
+            "status": "cancelled", "cancelled_at": now, "cancel_reason": "no longer the PI of this site"}})
+        if changed.modified_count and not pending and not treats:
+            await db.trial_shares.delete_many({"trial_id": trial_id, "shared_by": who})
+        done["cancelled" if pending else "kept" if treats else "closed"] += changed.modified_count
+    return done
+
+
+async def end_site_access(db: Any, site: dict) -> dict:
+    """A sponsor's whole site is removed: its PI's access ends in each of its trials (``end_pi_access``)."""
+    done = {"cancelled": 0, "closed": 0, "kept": 0}
+    for trial_id in site.get("trial_ids") or []:
+        for key, n in (await end_pi_access(db, site, trial_id, site_pi(site, trial_id), site.get("pi_ids"))).items():
+            done[key] += n
+    return done
+
+
+async def patients_seen(db: Any, user: dict, trial_ids: List[str]) -> dict:
+    """Query: which patients of these trials ``user`` may see or count."""
+    everyone = {"trial_id": {"$in": list(trial_ids)}}
+    if user.get("role") not in HOSPITAL_ROLES:
+        return everyone
+    own = {**everyone, **await own_patients(db, user)}
+    if user["role"] in ("pi", "crc") and not user.get("org_admin"):
+        return own
+    organization = await db.organizations.find_one({"name": org_name(user)}, {"_id": 0, "id": 1}) if org_name(user) else None
+    given = await db.org_trial_access.distinct("trial_id", {
+        "org_id": organization["id"], "granted": True, "trial_id": {"$in": list(trial_ids)}}) if organization else []
+    return {"$or": [{"trial_id": {"$in": given}}, own]} if given else own
 
 
 async def where_own_people_work(db: Any, user: dict, trial_id: Optional[str] = None) -> List[str]:

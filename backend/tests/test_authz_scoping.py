@@ -149,7 +149,7 @@ def world():
         sp_a, sp_a_h = await _register('sponsor', org=ORG_SPONSOR_A)
         sp_b, sp_b_h = await _register('sponsor', org=ORG_SPONSOR_B)
         # A second, unassigned PI at Site A (same site org as pi_a, but not the
-        # pi_id/crc_id/creator of patient_a) — exercises the org-match branch.
+        # pi_id/crc_id/creator of patient_a) — a colleague, who may not open patient_a.
         pi_a2, pi_a2_h = await _register('pi', org=ORG_SITE_A)
         # A PI whose org == the sponsor's org (ORG_SPONSOR_A) — the legitimate
         # same-org pre-enrollment approver for an unclaimed trial.
@@ -204,15 +204,14 @@ class TestPatientDetailScoping:
                     assert r.status_code == 403, r.text
         run(flow())
 
-    def test_same_org_unassigned_pi_get_200(self, world):
-        """M2: a PI at the same site as the patient, but not its pi_id/crc_id/
-        creator, still resolves 200 via the org-match branch."""
+    def test_same_org_unassigned_pi_get_403(self, world):
+        """Only the patient's own PI and CRC open the record, not a colleague at
+        the same site (owner, 2026-12-25)."""
         pid = world['patient_a']['id']
         async def flow():
             async with make_client() as cli:
                 r = await cli.get(f'/api/patients/{pid}', headers=world['pi_a2'][1])
-                assert r.status_code == 200, r.text
-                assert r.json()['id'] == pid
+                assert r.status_code == 403, r.text
         run(flow())
 
 

@@ -21,7 +21,8 @@ type Transfer = {
   from_name?: string;
   to_name?: string;
   reason?: string;
-  handover?: "deactivate" | "remove";
+  handover?: "deactivate" | "remove" | "keep";
+  by_mtb?: boolean;
   created_at?: string;
 };
 
@@ -160,7 +161,7 @@ export default function OwnershipTransferScreen() {
             <Text style={s.muted}>
               {done === "accepted"
                 ? "You are now the organization administrator. Your permissions have been refreshed."
-                : "The current administrator has been notified. No permissions were changed."}
+                : "Your answer was sent. No permissions were changed."}
             </Text>
             <Pressable
               testID="ownership-transfer-done"
@@ -190,8 +191,12 @@ export default function OwnershipTransferScreen() {
               <Text style={s.cardEyebrow}>YOU HAVE BEEN NOMINATED</Text>
               <Text style={s.orgName}>{transfer.org_name || user?.organization}</Text>
               <View style={s.transferLine}>
-                <View style={s.personPill}><Text style={s.personText}>{transfer.from_name || "Current admin"}</Text></View>
-                <ArrowRightLeft size={17} color={C.accent} />
+                {transfer.from_name || !transfer.by_mtb ? (
+                  <>
+                    <View style={s.personPill}><Text style={s.personText}>{transfer.from_name || "Current admin"}</Text></View>
+                    <ArrowRightLeft size={17} color={C.accent} />
+                  </>
+                ) : null}
                 <View style={[s.personPill, { borderColor: C.primary }]}>
                   <Text style={[s.personText, { color: C.primary }]}>{transfer.to_name || user?.full_name}</Text>
                 </View>
@@ -199,15 +204,21 @@ export default function OwnershipTransferScreen() {
             </View>
 
             <View style={s.detailCard}>
-              <Text style={s.detailLabel}>Reason recorded by the current administrator</Text>
+              <Text style={s.detailLabel}>{transfer.by_mtb ? "Asked by My Trial Board" : "Reason recorded by the current administrator"}</Text>
               <Text style={s.detailValue}>{transfer.reason || "No reason supplied."}</Text>
-              <View style={s.divider} />
-              <Text style={s.detailLabel}>Outgoing administrator account</Text>
-              <Text style={s.detailValue}>
-                {transfer.handover === "remove"
-                  ? "Removed from the organization after acceptance"
-                  : "Deactivated after acceptance"}
-              </Text>
+              {transfer.from_name || !transfer.by_mtb ? (
+                <>
+                  <View style={s.divider} />
+                  <Text style={s.detailLabel}>Outgoing administrator account</Text>
+                  <Text style={s.detailValue}>
+                    {transfer.handover === "keep"
+                      ? "Stays in the team, without admin rights"
+                      : transfer.handover === "remove"
+                        ? "Removed from the organization after acceptance"
+                        : "Deactivated after acceptance"}
+                  </Text>
+                </>
+              ) : null}
               <View style={s.notice}>
                 <ShieldCheck size={16} color={C.info} />
                 <Text style={s.noticeText}>
@@ -223,7 +234,7 @@ export default function OwnershipTransferScreen() {
                   testID="ownership-transfer-decline-reason"
                   value={declineReason}
                   onChangeText={setDeclineReason}
-                  placeholder="Add a short reason for the current administrator"
+                  placeholder={transfer.by_mtb ? "Add a short reason for My Trial Board" : "Add a short reason for the current administrator"}
                   placeholderTextColor={C.mutedFg}
                   multiline
                   style={s.input}
@@ -293,8 +304,8 @@ const s = StyleSheet.create({
   orgIcon: { width: 52, height: 52, borderRadius: 18, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(27,95,193,0.10)" },
   cardEyebrow: { marginTop: 12, fontFamily: fonts.semibold, fontSize: 9, letterSpacing: 1.2, color: C.accent },
   orgName: { marginTop: 5, fontFamily: fonts.heading, fontSize: 20, color: C.foreground, textAlign: "center" },
-  transferLine: { marginTop: 18, flexDirection: "row", alignItems: "center", gap: 8 },
-  personPill: { maxWidth: "42%", paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999, borderWidth: 1, borderColor: C.border, backgroundColor: C.background },
+  transferLine: { alignSelf: "stretch", justifyContent: "center", marginTop: 18, flexDirection: "row", alignItems: "center", gap: 8 },
+  personPill: { flexShrink: 1, paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999, borderWidth: 1, borderColor: C.border, backgroundColor: C.background },
   personText: { fontFamily: fonts.semibold, fontSize: 11, color: C.mutedFg },
   detailCard: { gap: 8, padding: 17, borderRadius: 21, borderWidth: 1, borderColor: C.border, backgroundColor: C.card, ...shadows.sm },
   detailLabel: { fontFamily: fonts.semibold, fontSize: 10, letterSpacing: 0.4, textTransform: "uppercase", color: C.mutedFg },

@@ -17,10 +17,12 @@ import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
+import { useAuth } from "@/src/auth/AuthContext";
 import { PASSWORD_RULES as RULES } from "@/src/lib/password";
 
 export default function ResetPasswordLink() {
   const router = useRouter();
+  const { user, refresh } = useAuth();
   const { token } = useLocalSearchParams<{ token?: string }>();
   const rawToken = typeof token === "string" ? token.trim() : "";
 
@@ -50,6 +52,7 @@ export default function ResetPasswordLink() {
     setLoading(true); setErr("");
     try {
       await api.post("/auth/password-reset-link", { token: rawToken, new_password: password });
+      if (user) await refresh();      // still signed in on this phone: the new password ended that session
       setDone(true);
     } catch (e: any) {
       setErr(errorText(e, "This password link could not be used. Please request a new one."));

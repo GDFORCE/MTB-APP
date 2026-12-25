@@ -286,7 +286,6 @@ def test_invites_new_users_and_organizations_refuse_an_impossible_email():
                         (admin, 'PATCH', f"/api/admin/organizations/{org['id']}", {}),
                         (admin, 'POST', f"/api/org/{org['id']}/members/invite", {'role': 'crc'}),
                         (sponsor, 'POST', f'/api/sponsor/trials/trial-{n}/sites', {'name': 'Site', 'pi_name': 'Dr Rao', 'pi_email': email}),
-                        (pi, 'POST', '/api/invitations', {'role': 'patient'}),
                         (pi, 'POST', '/api/patients/invite', {'full_name': 'Asha', 'phone': '+919876543210', 'trial_id': 't'})):
                     r = await cli.request(method, path, json={**body, 'email': email}, headers=auth(user))
                     assert r.status_code == 400 and 'valid email' in str(r.json()['detail']), (path, email, r.text)

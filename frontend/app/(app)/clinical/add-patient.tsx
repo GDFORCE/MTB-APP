@@ -11,13 +11,13 @@ import { FlowButton, FlowScreen, flowStyles as f } from "@/src/features/common/F
 import { FOCUS as G } from "@/src/features/common/focus";
 import { indianMobileDigits, sanitizeName } from "@/src/lib/validators";
 import { ProgramEnrol } from "@/src/features/brief/RecordEnrol";
-import { errorText as programErrorText } from "@/src/features/brief/recordApi";
+import { deviceToday, errorText as programErrorText } from "@/src/features/brief/recordApi";
 import { getBriefEnrolment, previewBrief, type BriefEnrolment } from "@/src/features/brief/api";
 import { BriefTimeline } from "@/src/features/brief/BriefTimeline";
 import { patientSections, type BResult } from "@/src/features/brief/timeline";
 import { EMPTY_RECORD as PROGRAM_EMPTY, short as programShort, type ProgramRecord, type ProgramResult } from "@/src/features/brief/record";
 
-type Trial = { id: string; title?: string; protocol_id?: string; condition?: string; phase?: string };
+type Trial = { id: string; title?: string; protocol_id?: string; condition?: string; phase?: string; access?: string; archived?: boolean };
 type PiOption = { id: string; full_name?: string; email?: string; role?: string };
 type Step = "trial" | "patient" | "contact" | "schedule" | "review" | "sent";
 const STEPS: Step[] = ["trial", "patient", "contact", "schedule", "review"];
@@ -98,6 +98,7 @@ export default function AddPatient() {
   const [pgRecord, setPgRecord] = useState<ProgramRecord>(PROGRAM_EMPTY);
   const [pgPreview, setPgPreview] = useState<ProgramResult | null>(null);
   const [pgPreviewError, setPgPreviewError] = useState<string | null>(null);
+  const [unfinished, setUnfinished] = useState(false);   // a date is typed half: nothing is sent until it is whole
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [subjectDuplicate, setSubjectDuplicate] = useState<string | null>(null);
@@ -139,11 +140,10 @@ export default function AddPatient() {
       try {
         const r = await api.get("/trials");
         if (!alive) return;
-        setTrials(r.data);
-        if (r.data.length) {
-          const requested = r.data.find((trial: Trial) => trial.id === requestedTrialId);
-          setTrialId(requested?.id || r.data[0].id);
-        }
+        // Only trials this person works on: a shared one is to read, an archived one takes no patients.
+        const open = (r.data as Trial[]).filter((trial) => trial.access !== "view" && !trial.archived);
+        setTrials(open);
+        if (open.length) setTrialId((open.find((trial) => trial.id === requestedTrialId) || open[0]).id);
       } catch { if (alive) setError("Couldn't load trials. Go back and try again."); }
       finally { if (alive) setTrialsLoading(false); }
     })();
@@ -195,7 +195,7 @@ export default function AddPatient() {
   const contactNeeds = phoneDigits.length !== 10 ? "Enter a 10-digit phone number"
     : optionalEmailProblem ? `${optionalEmailProblem} You can also leave it blank.`
     : emailDuplicate ? "Use a different email" : null;
-  const scheduleNeeds = pgPreviewError ? pgPreviewError : !pgPreview ? "Working out the schedule…" : null;
+  const scheduleNeeds = unfinished ? "Finish the date you started typing, or clear it" : pgPreviewError ? pgPreviewError : !pgPreview ? "Working out the schedule…" : null;
   const canSubmit = !trialNeeds && !patientNeeds && !contactNeeds && !scheduleNeeds && !!pg && !pg.problem && !saving;
 
   const updateFullName = (raw: string) => {
@@ -254,7 +254,7 @@ export default function AddPatient() {
         gender: gender || undefined,
         language: lang || undefined,
         avatar_initials: initials || suggestedInitials || undefined,
-        enrolled_date: new Date().toISOString().slice(0, 10),
+        enrolled_date: deviceToday(),
       });
       setSent({ code: String(response.data?.token || ""), byEmail: !!normalizedEmail, bySms: response.data?.sms_sent === true, name: fullName.trim() });
       setCopied(false);
@@ -401,7 +401,7 @@ export default function AddPatient() {
     {step === "schedule" && pg && <FlowScreen {...common} eyebrow="Visit schedule" heading="What is known so far?"
       sub={`Enter what has already happened or been decided. Add later entries on the patient's schedule as they happen. The server calculates dates using the trial's schedule template.`}
       footer={footer(scheduleNeeds, "Review", () => go("review"), "schedule-continue")}>
-      <ProgramEnrol enrolment={pg} record={pgRecord} onRecord={setPgRecord} canRecord={canRecord}
+      <ProgramEnrol enrolment={pg} record={pgRecord} onRecord={setPgRecord} canRecord={canRecord} onUnfinished={setUnfinished}
         preview={pgPreview} previewError={pgPreviewError}
         renderPreview={pg.brief ? (result) => <BriefTimeline
           sections={patientSections(pg.brief!, result as BResult).sections.slice(0, 3)} /> : undefined} />

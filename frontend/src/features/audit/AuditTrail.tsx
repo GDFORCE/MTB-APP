@@ -75,7 +75,7 @@ function Row({ row, line, inside, who, org, onPress }: { row: Entry; line: boole
           {first.from !== null && first.to !== null ? <><Small numberOfLines={1} style={{ textDecorationLine: "line-through", flexShrink: 1 }}>{valueText(first.from) || "Empty"}</Small><Small>→</Small></> : null}
           <Small numberOfLines={1} weight="700" color={colors.foreground} style={{ flexShrink: 1 }}>{first.to === null ? first.what : valueText(first.to) || "Empty"}</Small>
           {row.changes.length > 1 ? <Small color={colors.primary}>{`+${row.changes.length - 1} more`}</Small> : null}</View> : null}
-        {who ? <Small style={{ marginTop: 3 }}>{`by ${row.mine ? "you" : row.who}${row.role ? `, ${roleText(row.role)}` : ""}${org && row.org ? ` · ${row.org}` : ""}`}</Small> : null}
+        {who ? <Small style={{ marginTop: 3 }}>{`by ${row.mine ? "you" : row.who}${row.role && row.role !== "patient" ? `, ${roleText(row.role)}` : ""}${org && row.org ? ` · ${row.org}` : ""}`}</Small> : null}
       </View>
     </Pressable>
   );
@@ -85,7 +85,7 @@ function Detail({ row, onBack }: { row: Entry; onBack: () => void }) {
   useBack(onBack);
   const at = new Date(row.at);
   const info: [string, string, string][] = ([
-    ["Who", `${row.mine ? "You" : row.who}${row.role ? `, ${roleText(row.role)}` : ""}`, row.org],
+    ["Who", `${row.mine ? "You" : row.who}${row.role && row.role !== "patient" ? `, ${roleText(row.role)}` : ""}`, row.org],
     ["When", `${dateText(at)}, ${timeText(at, true)}`, `Time on this phone (${zoneText(at)})`],
     ["Where from", row.device || (row.ip ? `IP address ${row.ip}` : ""), row.device && row.ip ? `IP address ${row.ip}` : ""],
     ["Trial", row.trial, ""], ["Patient", row.patient, ""], ["Reason", row.reason, ""], ["Result", row.failed ? "Failed" : "", ""], ["Note", row.changes.length ? "" : row.detail, ""],

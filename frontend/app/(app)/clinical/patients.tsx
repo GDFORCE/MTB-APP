@@ -8,6 +8,7 @@ import { api } from "@/src/api/client";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { InvitedButton, useWaitingPatients } from "@/src/features/clinical/components/WaitingPatients";
 
 const C = {
   bg: "#EDF1F6", surface: "#EDF1F6", card: "#FFFFFF", fg: "#0F1B2D", muted: "#556275", border: "#DDE3EA",
@@ -72,6 +73,10 @@ export default function PatientList() {
   const [error, setError] = useState<string | null>(null);
   const [quickMenuOpen, setQuickMenuOpen] = useState(false);
   const quickMenuProgress = React.useRef(new Animated.Value(0)).current;
+  const isCrc = user?.role === "crc";
+  // Only the PI and CRC open a patient and add one; the hospital's and SMO's own people see the list.
+  const treats = isCrc || user?.role === "pi";
+  const { waiting } = useWaitingPatients(treats);
 
   const load = useCallback(async () => {
     setLoading(true); setError(null);
@@ -80,7 +85,7 @@ export default function PatientList() {
       const trialById = Object.fromEntries((trialsResponse.data || []).map((trial: any) => [trial.id, trial]));
       const mapped: PatientRow[] = (r.data || []).map((p: any) => ({
         id: p.id,
-        full_name: p.full_name || "Unknown",
+        full_name: p.full_name || "",      // hospital and SMO administrators get the subject number only
         avatar_initials: p.avatar_initials,
         subject_id: p.subject_id,
         age: p.age,
@@ -110,8 +115,7 @@ export default function PatientList() {
 
   const filtered = rows
     .filter(r => active === "all" || r.status === active)
-    .filter(r => q === "" || r.full_name.toLowerCase().includes(q.toLowerCase()));
-  const isCrc = user?.role === "crc";
+    .filter(r => q === "" || `${r.full_name} ${r.subject_id || ""}`.toLowerCase().includes(q.trim().toLowerCase()));
   const navRole = isCrc ? "crc" : user?.role === "site" ? "site" : user?.role === "smo" ? "smo" : "pi";
   const initials = user?.avatar_initials
     || (user?.full_name || (isCrc ? "CRC" : "PI"))
@@ -143,7 +147,7 @@ export default function PatientList() {
       <SafeAreaView edges={["top"]} style={s.headerSafeArea}>
         <View style={s.header}>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Text style={s.headerEyebrow}>{isCrc ? "RESEARCH TEAM · CRC" : "PRINCIPAL INVESTIGATOR"}</Text>
+            <Text style={s.headerEyebrow}>{isCrc ? "RESEARCH TEAM · CRC" : treats ? "PRINCIPAL INVESTIGATOR" : user?.role === "smo" ? "SMO" : "SITE"}</Text>
             <Text style={s.headerTitle}>Patients</Text>
           </View>
           <Pressable
@@ -179,7 +183,7 @@ export default function PatientList() {
               testID="patient-search"
               value={q}
               onChangeText={setQ}
-              placeholder="Search by name..."
+              placeholder={treats ? "Search by name or subject number" : "Search by subject number"}
               placeholderTextColor={C.muted}
               style={{ flex: 1, color: C.fg, fontSize: 15 }}
             />
@@ -198,6 +202,8 @@ export default function PatientList() {
             );
           })}
         </ScrollView>
+
+        <InvitedButton rows={waiting} onPress={() => router.push("/(app)/clinical/invited-patients")} />
 
         {/* Patient list */}
         <View style={{ paddingHorizontal: 16 }}>
@@ -220,16 +226,17 @@ export default function PatientList() {
                   <Pressable
                     key={p.id}
                     testID={`patient-${p.id}`}
+                    disabled={!treats}
                     onPress={() => router.push({ pathname: p.brief ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: p.id } })}
                     style={s.subjectCard}
                   >
                     <View style={s.subjectTop}>
-                      <View style={s.avatar}><Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 13 }}>{p.avatar_initials || p.full_name.slice(0, 2).toUpperCase()}</Text></View>
-                      <View style={{ flex: 1, minWidth: 0 }}><Text style={{ color: C.fg, fontSize: 15, fontWeight: "700" }} numberOfLines={1}>{p.subject_id || `SUBJ-${String(p.id).slice(-3)}`}</Text><Text style={{ color: C.muted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>{p.avatar_initials || p.full_name.slice(0, 2).toUpperCase()}{p.age ? ` · Age ${p.age}` : ""}</Text></View>
+                      <View style={s.avatar}><Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 13 }}>{p.avatar_initials || (p.full_name.slice(0, 2) || "—").toUpperCase()}</Text></View>
+                      <View style={{ flex: 1, minWidth: 0 }}><Text style={{ color: C.fg, fontSize: 15, fontWeight: "700" }} numberOfLines={1}>{p.subject_id || `SUBJ-${String(p.id).slice(-3)}`}</Text><Text style={{ color: C.muted, fontSize: 12, marginTop: 2 }} numberOfLines={1}>{p.avatar_initials || (p.full_name.slice(0, 2) || "—").toUpperCase()}{p.age ? ` · Age ${p.age}` : ""}</Text></View>
                       <View style={[s.statusPill, { backgroundColor: meta.bg }]}><Text style={{ color: meta.fg, fontSize: 11, fontWeight: "600" }}>{meta.label}</Text></View>
                     </View>
                     <View style={s.trialMeta}>{[{ label: "PROTOCOL ID", value: p.trial?.protocol_id || "—" }, { label: "PHASE", value: p.trial?.phase || "—" }, { label: "INDICATION", value: p.trial?.condition || "—" }].map(field => <View key={field.label} style={{ flex: 1, minWidth: 0 }}><Text style={s.metaLabel}>{field.label}</Text><Text style={s.metaValue} numberOfLines={1}>{field.value}</Text></View>)}</View>
-                    <View style={s.nextVisit}><Text style={s.metaLabel}>NEXT VISIT</Text><View style={s.nextGrid}>{[{ label: "VISIT NO.", value: p.next_visit ? `Visit ${p.next_visit.seq}` : "—" }, { label: "VISIT NAME", value: p.next_visit?.name || "Not scheduled" }, { label: "STATUS", value: p.next_visit?.status || "—" }, { label: "VISIT DATE", value: fmtDate(p.next_visit?.scheduled_date) || "—" }].map(field => <View key={field.label} style={{ width: "50%" }}><Text style={s.metaLabel}>{field.label}</Text><Text style={s.nextValue} numberOfLines={1}>{field.value}</Text></View>)}</View></View>
+                    <View style={s.nextVisit}><Text style={s.metaLabel}>NEXT VISIT</Text><View style={s.nextGrid}>{[...(p.brief ? [] : [{ label: "VISIT NO.", value: p.next_visit ? `Visit ${p.next_visit.seq}` : "—" }]), { label: "VISIT NAME", value: p.next_visit?.name || "Not scheduled" }, { label: "STATUS", value: p.next_visit?.status || "—" }, { label: "VISIT DATE", value: fmtDate(p.next_visit?.scheduled_date) || "—" }].map(field => <View key={field.label} style={{ width: p.brief && field.label === "VISIT NAME" ? "100%" : "50%" }}><Text style={s.metaLabel}>{field.label}</Text><Text style={s.nextValue} numberOfLines={1}>{field.value}</Text></View>)}</View></View>
                     <View style={s.subjectFooter}><Text style={s.metaLabel}>VISIT STATUS</Text><Text style={{ color: C.primary, fontSize: 12, fontWeight: "700" }}>{nextVisitLabel(p.next_visit)}</Text></View>
                   </Pressable>
                 );
@@ -252,7 +259,7 @@ export default function PatientList() {
         role={navRole}
       />
 
-      <View pointerEvents="box-none" style={s.quickMenuRoot}>
+      {treats && <View pointerEvents="box-none" style={s.quickMenuRoot}>
         <Animated.View
           pointerEvents={quickMenuOpen ? "auto" : "none"}
           style={[
@@ -303,7 +310,7 @@ export default function PatientList() {
             <Menu size={25} color={C.primaryFg} strokeWidth={2.4} />
           </Animated.View>
         </Pressable>
-      </View>
+      </View>}
     </View>
   );
 }

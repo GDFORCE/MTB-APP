@@ -6,8 +6,9 @@ import { flowStyles as f } from "../common/FlowScreen";
 import { FOCUS as G } from "../common/focus";
 import { Banner, Chip, s } from "../common/forms";
 import {
-  dmyToIso, inputKind, scheduleRows, short, statusText, whenText, type InputSpec, type ProgramResult,
+  dmyToIso, inputKind, scheduleRows, short, answerText, statusText, whenText, type InputSpec, type ProgramResult,
 } from "./record";
+import { isoToDmy } from "./timeline";
 
 /** DD/MM/YYYY as typed, with the slashes put in. */
 export function formatDmy(value: string): string {
@@ -16,12 +17,13 @@ export function formatDmy(value: string): string {
 }
 
 export function DateField({ label, value, onChange, testID }: { label: string; value: string; onChange: (v: string) => void; testID?: string }) {
-  const bad = !!value.trim() && value.length >= 10 && !dmyToIso(value);
+  const [typing, setTyping] = useState(false);
+  const bad = !!value.trim() && !dmyToIso(value) && (value.length >= 10 || !typing);
   return <View style={s.field}>
     <Text style={s.label}>{label}</Text>
-    <TextInput testID={testID} value={value} onChangeText={(v) => onChange(formatDmy(v))} placeholder="DD/MM/YYYY"
+    <TextInput testID={testID} value={value} onChangeText={(v) => onChange(formatDmy(v))} onFocus={() => setTyping(true)} onBlur={() => setTyping(false)} placeholder="DD/MM/YYYY"
       placeholderTextColor={G.muted} keyboardType="number-pad" maxLength={10} style={s.input} />
-    {bad && <Text style={s.error}>Not a real date.</Text>}
+    {bad && <Text style={s.error}>{value.length >= 10 ? "Not a real date." : "Finish the date: DD/MM/YYYY. It is not saved yet."}</Text>}
   </View>;
 }
 
@@ -39,26 +41,29 @@ export function ValueField({ spec, value, onChange }: { spec: InputSpec; value: 
     style={s.input} />;
 }
 
-/** Enter one input: its value and the day it happened or was decided (for a date input, the date is the value). */
-export function InputForm({ spec, onSave, saving }: { spec: InputSpec; onSave: (value: unknown, date: string) => void; saving?: boolean }) {
+/** One question of Add Patient. It keeps the answer as it is typed: there is no Save button to forget. */
+export function EnrolInput({ spec, saved, onAnswer }: {
+  spec: InputSpec; saved?: { value: unknown; date: string };
+  /** ``unfinished``: something is typed that cannot be kept yet. */
+  onAnswer: (answer: { value: unknown; date: string } | null, unfinished: boolean) => void;
+}) {
   const kind = inputKind(spec);
-  const [value, setValue] = useState("");
-  const [day, setDay] = useState("");
-  const valueIso = kind === "date" ? dmyToIso(value) : null;
-  const dayIso = kind === "date" ? valueIso : dmyToIso(day);
-  const ready = !!dayIso && (kind === "date" || value.trim() !== "");
+  const [value, setValue] = useState(saved ? (kind === "date" ? isoToDmy(String(saved.value)) : String(saved.value)) : "");
+  const [day, setDay] = useState(isoToDmy(saved?.date));
+  const enter = (nextValue: string, nextDay: string) => {
+    setValue(nextValue); setDay(nextDay);
+    const iso = dmyToIso(kind === "date" ? nextValue : nextDay);
+    const text = nextValue.trim();
+    const ok = !!iso && !!text && !(kind === "number" && Number.isNaN(Number(text)));
+    onAnswer(ok && iso ? { value: kind === "date" ? iso : kind === "number" ? Number(text) : text, date: iso } : null, !ok && !!(text || nextDay));
+  };
   return <View style={s.card} testID={`program-input-${spec.id}`}>
     <Text style={s.title}>{spec.name || spec.id}</Text>
     {!!spec.by && <Text style={s.meta}>Entered by: {spec.by}</Text>}
-    <ValueField spec={spec} value={value} onChange={setValue} />
-    {kind !== "date" && <DateField label="The day it happened or was decided" value={day} onChange={setDay} />}
-    <Pressable accessibilityRole="button" disabled={!ready || saving} onPress={() => {
-      if (!dayIso) return;
-      onSave(kind === "date" ? valueIso : kind === "number" ? Number(value) : value, dayIso);
-      setValue(""); setDay("");
-    }} style={[s.button, (!ready || saving) && { opacity: 0.4 }]}>
-      <Text style={s.buttonText}>Save</Text>
-    </Pressable>
+    <ValueField spec={spec} value={value} onChange={(v) => enter(v, day)} />
+    {kind !== "date" && <DateField label="The day it happened or was decided" value={day} onChange={(v) => enter(value, v)} />}
+    {!!saved && <Text style={[s.meta, { color: G.accent }]} testID={`program-saved-${spec.id}`}>{`✓ ${answerText(saved.value, saved.date)}`}</Text>}
+    {!saved && kind !== "date" && !!value.trim() && !day && <Text style={s.error}>Enter the day too. Without it this answer is not saved.</Text>}
   </View>;
 }
 

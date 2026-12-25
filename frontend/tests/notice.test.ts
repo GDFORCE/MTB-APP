@@ -33,3 +33,10 @@ test("urgent wins over the kind", () => {
   assert.equal(lookOf(n({ code: "S10", urgent: true })), "urgent");
   assert.deepEqual(["S2", "S8", "S13", "T1"].map((code) => lookOf(n({ code }))), ["visit", "patient", "trial", "support"]);
 });
+
+test("a patient's notice names the study it is about; staff notices do not change", () => {
+  const route = "/(app)/patient/visit-detail", params = { id: "V3#1" };
+  assert.deepEqual(targetOf(n({ route, params: { ...params, patient: "a" }, patient_id: "b" }), "patient")?.params, { id: "V3#1", patient: "a" });
+  assert.deepEqual(targetOf(n({ route, params, patient_id: "b" }), "patient")?.params, { id: "V3#1", patient: "b" });   // sent before 25 Dec 2026
+  assert.deepEqual(targetOf(n({ route: "/(app)/clinical/brief-patient", params: { id: "p" }, patient_id: "p" }), "pi")?.params, { id: "p" });
+});

@@ -41,9 +41,11 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 import brief_service as bs
+import local_day
 
 MAX_BYTES = 25 * 1024 * 1024
 EDIT_ROLES = ("sponsor", "cro", "pi")
+ORG_ROLES = ("smo", "site")        # their administrator, once MTB allowed the organization to add trials
 READ_ROLES = ("sponsor", "cro", "pi", "crc", "smo", "site")
 STAFF_READ = ("sponsor", "cro", "pi", "crc", "smo", "site")
 SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -168,7 +170,7 @@ def _stamp() -> str:
 
 def _as_of(value: Optional[str]) -> str:
     if value in (None, ""):
-        return date.today().isoformat()
+        return local_day.today().isoformat()
     if not ISO_DAY.match(value):
         raise HTTPException(400, "asOf must be YYYY-MM-DD")
     try:
@@ -261,7 +263,7 @@ async def brief_trial_ids(db: Any, trial_ids: List[str]) -> set:
 
 async def summarize_patients(db: Any, patients: List[dict], as_of: Optional[str] = None) -> None:
     """Fill ``status``, ``next_visit`` and ``brief_schedule`` (the list screens' marker) on brief patients, in place."""
-    day = as_of or date.today().isoformat()
+    day = as_of or local_day.today().isoformat()
     for p in patients:
         if not p.get("brief"):
             continue
@@ -305,11 +307,13 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                   trial_for: Callable[[dict, str], Any], require_patient: Callable[[dict, str], Any],
                   audit: Callable[..., Any], engine: Optional[Callable[[str, Path, Optional[dict]], dict]] = None,
                   background: bool = True, preflight_check: Optional[Callable[[], List[Dict[str, Any]]]] = None,
-                  notify: Optional[Callable[..., Any]] = None) -> APIRouter:
+                  notify: Optional[Callable[..., Any]] = None,
+                  may_add_trials: Optional[Callable[[dict], Any]] = None) -> APIRouter:
     """``engine(cmd, run_dir, stdin)`` runs one pipeline command (tests pass a scripted one); ``background=False`` runs
     jobs inside the request. ``notify(event, **details)`` (async, optional) is told when an analysis finishes
     ("job_finished"), a trial's brief is saved ("brief_saved") and a patient's record is saved ("record_saved"); a
-    failure there never fails the request."""
+    failure there never fails the request. ``may_add_trials(user)`` (async) refuses who may not add a trial; without it a
+    hospital's or SMO's administrator cannot use Add Trial here."""
     router = APIRouter(prefix="/api")
     jobs: Dict[str, Dict[str, Any]] = {}
     running: Dict[str, str] = {}
@@ -319,6 +323,13 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         def engine(cmd: str, run: Path, stdin: Optional[dict] = None) -> dict:
             timeout = {"extract": EXTRACT_TIMEOUT_S, "template": TEMPLATE_TIMEOUT_S}.get(cmd, 120)
             return bs.cli(cmd, run, stdin, timeout)
+
+    async def editor(user=Depends(current_user)) -> dict:
+        if user["role"] in ORG_ROLES and may_add_trials is not None:
+            await may_add_trials(user)
+        elif user["role"] not in EDIT_ROLES:
+            raise HTTPException(403, "Insufficient role")
+        return user
 
     async def tell(event: str, **details: Any) -> None:
         if notify is None:
@@ -467,14 +478,16 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             out["result"] = job["result"]
         return out
 
-    @router.get("/brief/readiness", dependencies=[Depends(roles(*EDIT_ROLES, "admin"))])
+    @router.get("/brief/readiness", dependencies=[Depends(roles(*EDIT_ROLES, *ORG_ROLES, "admin"))])
     async def readiness():
         checks = await run_in_threadpool(preflight_check)
         return {"ready": not any(c["blocking"] and not c["ok"] for c in checks), "checks": checks, "engine": "brief"}
 
-    @router.post("/brief/analyze", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.post("/brief/analyze", dependencies=[Depends(editor)])
     async def analyze(file: UploadFile = File(...), expected_protocol_id: Optional[str] = Form(None),
                       user=Depends(current_user)):
+        if may_add_trials is not None:
+            await may_add_trials(user)          # before the paid reading, not when the finished trial is saved
         missing = [c for c in await run_in_threadpool(preflight_check) if c["blocking"] and not c["ok"]]
         if missing:
             raise HTTPException(503, {"message": "This server cannot read a protocol yet: " + " ".join(c["detail"] for c in missing),
@@ -507,11 +520,11 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         await audit(user, "trial.brief_analyze", f"Started protocol-brief analysis of {name}")
         return {"job_id": job["id"], "stages": job["stages"], "fileSha256": sha}
 
-    @router.get("/brief/jobs/{job_id}", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.get("/brief/jobs/{job_id}", dependencies=[Depends(editor)])
     async def get_job(job_id: str, user=Depends(current_user)):
         return await job_out(load_job(job_id, user))
 
-    @router.post("/brief/jobs/{job_id}/answers", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.post("/brief/jobs/{job_id}/answers", dependencies=[Depends(editor)])
     async def answer(job_id: str, body: AnswersIn, user=Depends(current_user)):
         job = load_job(job_id, user)
         if job["status"] != "questions":
@@ -528,7 +541,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             job["questions"] = (await run_in_threadpool(engine, "questions", run_dir(job["sha"]), None)).get("questions") or []
         return await job_out(job)
 
-    @router.post("/brief/jobs/{job_id}/template", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.post("/brief/jobs/{job_id}/template", dependencies=[Depends(editor)])
     async def rewrite_template(job_id: str, user=Depends(current_user)):
         job = load_job(job_id, user)
         if job["status"] in ("running", "questions"):
@@ -540,7 +553,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         await audit(user, "trial.brief_template", "Asked for the schedule template to be written again")
         return await job_out(job)
 
-    @router.post("/brief/analyses/{sha}/template", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.post("/brief/analyses/{sha}/template", dependencies=[Depends(editor)])
     async def rewrite_for_file(sha: str, user=Depends(current_user)):
         """Write the template again for an analysed file (the saved-trial screen, which has no job id)."""
         _own_folder(sha, user)
@@ -552,7 +565,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             jobs[job["id"]] = job
         return await rewrite_template(job["id"], user)
 
-    @router.get("/brief/drafts", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.get("/brief/drafts", dependencies=[Depends(editor)])
     async def list_drafts(user=Depends(current_user)):
         docs = await db.trial_drafts.find({"user_id": user["id"]}, {"_id": 0}).to_list(50)
         out = []
@@ -563,7 +576,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
             out.append(draft_out(doc))
         return {"drafts": sorted(out, key=lambda d: d.get("updatedAt") or "", reverse=True)}
 
-    @router.put("/brief/drafts/{sha}", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.put("/brief/drafts/{sha}", dependencies=[Depends(editor)])
     async def update_draft(sha: str, body: DraftIn, user=Depends(current_user)):
         _own_folder(sha, user)
         if not await db.trial_drafts.find_one({"_id": draft_id(user["id"], sha)}, {"_id": 0, "sha": 1}):
@@ -580,7 +593,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         await db.trial_drafts.update_one({"_id": draft_id(user["id"], sha)}, {"$set": fields})
         return {"ok": True}
 
-    @router.delete("/brief/drafts/{sha}", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.delete("/brief/drafts/{sha}", dependencies=[Depends(editor)])
     async def discard_draft(sha: str, user=Depends(current_user)):
         await db.trial_drafts.delete_one({"_id": draft_id(user["id"], sha)})
         await audit(user, "trial.brief_draft_discard", "Discarded an unsaved trial")
@@ -598,9 +611,12 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                 "view": {"warnings": [], "dropped": [], "conflicts": [], **(doc.get("view") or {}), "template": metadata}, "briefMd": doc.get("brief_md") or "",
                 "template": metadata}
 
-    @router.put("/trials/{trial_id}/brief", dependencies=[Depends(roles(*EDIT_ROLES))])
+    @router.put("/trials/{trial_id}/brief", dependencies=[Depends(editor)])
     async def save(trial_id: str, body: SaveIn, user=Depends(current_user)):
-        await trial_for(user, trial_id)
+        trial = await trial_for(user, trial_id)
+        if user["role"] in ORG_ROLES and trial.get("created_by") != user["id"] \
+                and trial.get("owning_organization_id") != (await may_add_trials(user) or {}).get("id"):
+            raise HTTPException(403, "Only the organization that added this trial can change its protocol")
         for coll, what in (("trial_kit_models", "a kit schedule"), ("trial_flowmaps", "a flow map"),
                            ("trial_programs", "a schedule program")):
             if await db[coll].find_one({"trial_id": trial_id}, {"_id": 0, "trial_id": 1}):
@@ -681,8 +697,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         trial = await db.trials.find_one({"id": patient["trial_id"]}, {"_id": 0, "protocol_id": 1, "title": 1}) or {}
         return {"patient": {k: patient.get(k) for k in ("id", "full_name", "subject_id", "trial_id")},
                 "protocol": {"id": trial.get("protocol_id"), "title": trial.get("title")},
-                "version": patient.get("brief_version"), "schedule": result,
-                "brief": bs.outline(doc["brief"]) if doc else None}
+                "version": patient.get("brief_version"), "schedule": bs.for_patient(result)}
 
     @router.get("/trials/{trial_id}/brief/enrolment", dependencies=[Depends(roles(*STAFF_READ))])
     async def enrolment(trial_id: str, user=Depends(current_user)):

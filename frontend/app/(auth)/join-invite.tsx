@@ -53,7 +53,7 @@ const normalizeInviteCode = (value: string) => {
 
 // UI copy for a resolved-but-not-acceptable invite, keyed by effective status.
 const STATE_INFO: Record<string, { icon: React.ReactNode; title: string; note: string; tone: string }> = {
-  expired: { icon: <Clock size={18} color={colors.accent} />, title: "This invitation has expired", note: "Ask your admin to resend the invitation, then enter the new code here.", tone: colors.accent },
+  expired: { icon: <Clock size={18} color={colors.accent} />, title: "This invitation has expired", note: "Ask the person who invited you to send it again. After that, this same code works here.", tone: colors.accent },
   cancelled: { icon: <XCircle size={18} color={colors.destructive} />, title: "This invitation was cancelled", note: "This invite is no longer valid. Please contact your admin for a new one.", tone: colors.destructive },
   accepted: { icon: <CheckCircle2 size={18} color={colors.success} />, title: "Already accepted", note: "This invitation has already been accepted. You can sign in to your account.", tone: colors.success },
 };

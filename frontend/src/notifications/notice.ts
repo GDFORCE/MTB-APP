@@ -2,7 +2,7 @@
 // can open. No React here, so it is tested on its own (tests/notice.test.ts).
 export type Notice = {
   id: string; title: string; body?: string; kind?: string; code?: string; read?: boolean; urgent?: boolean; created_at?: string;
-  route?: string | null; params?: Record<string, string>; logical_key?: string;
+  route?: string | null; params?: Record<string, string>; logical_key?: string; patient_id?: string;
 };
 export type Look = "urgent" | "visit" | "patient" | "trial" | "message" | "support" | "audit" | "transfer" | "news" | "other";
 export type Target = { pathname: string; params: Record<string, string>; label: string };
@@ -29,10 +29,9 @@ export function lookOf(n: Notice): Look {
 const LABELS: [RegExp, string][] = [
   [/\/clinical\/action-board$/, "Open Needs Attention"], [/\/clinical\/team-calendar$/, "Open Team Calendar"], [/\/clinical\/patients$/, "Open Patients"],
   [/\/clinical\/my-trials$/, "Open My Trials"], [/\/clinical\/trial-summary$/, "Open the trial"], [/\/add-trial$/, "Open the protocol"],
-  [/trial-access-requests/, "Open Trial Access"], [/\/ownership-transfer$/, "Open the request"], [/\/patient\/visit-detail$/, "Open the visit"],
+  [/trial-access-requests/, "Open Trial Access"], [/\/ownership-transfer$/, "Open the request"], [/\/clinical\/team$/, "Open Organization Members"], [/\/admin\/organizations$/, "Open the organization"], [/\/patient\/visit-detail$/, "Open the visit"],
   [/\/patient\/my-trial$/, "Open My Trial"], [/\/admin\/tickets$|\/profile/, "Open the support request"],
-  [/\/remote-audit\/queries\//, "Open the query"], [/\/remote-audit\/capas\//, "Open the CAPA"], [/\/remote-audit\/virtual-sessions\//, "Open the session"],
-  [/\/remote-audit\//, "Open the audit"], [/\/conversation|\/chat$/, "Open the chat"], [/\/schedule-review$/, "Open the schedule"],
+  [/\/conversation|\/chat$/, "Open the chat"], [/\/schedule-review$/, "Open the schedule"],
 ];
 
 /** The screen a notice is about, or null when there is nothing to open (an announcement). */
@@ -46,7 +45,12 @@ export function targetOf(n: Notice, role?: string): Target | null {
   };
   // Notices made since 2026-12-21 name their screen; the older ones are worked out from their kind.
   // My Visits was joined into My Trial on 2026-12-23; notices sent before still name it.
-  if (n.route) return to(n.route.replace(/\/patient\/my-visits$/, "/patient/my-trial"), n.params || {});
+  if (n.route) {
+    if (/\/remote-audit\//.test(n.route)) return null;      // switched off (2026-12-25): there is no screen to open
+    // A patient in two studies: `patient` names the study the notice is about (older notices carry it beside their params).
+    const params = role === "patient" && n.patient_id && !n.params?.patient ? { ...n.params, patient: n.patient_id } : n.params || {};
+    return to(n.route.replace(/\/patient\/my-visits$/, "/patient/my-trial"), params);
+  }
   if (n.kind === "trial_access_request") return to("/(app)/org-admin/trial-access-requests", { tab: "others" });
   if (n.kind === "ownership_transfer") return to("/(app)/ownership-transfer");
   if (n.kind === "message") return to("/(app)/chat");

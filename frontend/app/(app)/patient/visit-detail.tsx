@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { View, ScrollView, StyleSheet, ActivityIndicator } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -10,6 +10,8 @@ import { api } from "@/src/api/client";
 import { visitDays, visitStatus } from "@/src/features/patient/visitStatus";
 import { fetchMyBriefVisit } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
+import { useLive } from "@/src/hooks/use-live";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";
 
 const fmtScheduleDate = (d?: string) => formatIsoCalendarDate(d, "");
@@ -34,41 +36,35 @@ const fmtTime = (d?: string) => {
 
 export default function VisitDetail() {
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, patient } = useLocalSearchParams<{ id: string; patient?: string }>();
   const [visit, setVisit] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
 
-  useEffect(() => {
-    (async () => {
-      setLoading(true);
+  const load = useCallback(async () => {
+    try {
+      // Kit visits are computed on the device from the patient's protocol schedule.
+      const kitVisit = String(id || "").includes("#") ? await fetchMyBriefVisit(String(id), patient) : null;
+      setVisit(kitVisit || (id ? (await api.get(`/visits/mine/${id}`)).data : null) || null);
       setError(null);
-      try {
-        if (!id) {
-          setVisit(null);
-          return;
-        }
-        // Kit visits are computed on the device from the patient's protocol schedule.
-        const kitVisit = String(id).includes("#") ? await fetchMyBriefVisit(String(id)) : null;
-        if (kitVisit) { setVisit(kitVisit); return; }
-        const response = await api.get(`/visits/mine/${id}`);
-        setVisit(response.data || null);
-      } catch (requestError: any) {
-        setVisit(null);
-        const status = requestError?.response?.status;
-        setError(
-          status === 403
-            ? "You don't have access to this visit."
-            : status === 404
-              ? "This visit is no longer available."
-              : "Couldn't load this visit. Check your connection and try again.",
-        );
-      } finally {
-        setLoading(false);
-      }
-    })();
-  }, [id, refreshKey]);
+    } catch (requestError: any) {
+      const status = requestError?.response?.status;
+      // A visit already on the screen stays when one of its later readings fails.
+      if (status === 403 || status === 404) setVisit(null);
+      setError(
+        status === 403
+          ? "You don't have access to this visit."
+          : status === 404
+            ? "This visit is no longer available."
+            : "Couldn't load this visit. Check your connection and try again.",
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [id, patient]);
+  // Follows what the study team records while the page is open.
+  useLive(load);
+  useReconnect(load);
 
   if (loading) return (
     <ScreenContainer>
@@ -85,7 +81,7 @@ export default function VisitDetail() {
           <CalIcon size={28} color={colors.mutedFg} />
           <Body weight="700" style={{ marginTop: spacing.sm }}>{error ? "Unable to load visit" : "Visit not found"}</Body>
           <Small style={{ marginTop: 2, textAlign: "center" }}>{error || "This visit is no longer available or you don't have access to it."}</Small>
-          {!!error && <Button variant="secondary" style={{ marginTop: spacing.md }} onPress={() => setRefreshKey((value) => value + 1)}><Small color={colors.primary} weight="700">Retry</Small></Button>}
+          {!!error && <Button variant="secondary" style={{ marginTop: spacing.md }} onPress={() => { setLoading(true); void load(); }}><Small color={colors.primary} weight="700">Retry</Small></Button>}
         </Card>
       </View>
       <PatientBottomNav active="visits" />

@@ -172,7 +172,6 @@ GUARDED_GET_PATHS = [
     '/api/admin/alerts',
     '/api/admin/notifications/stats',
     '/api/admin/notifications/log',
-    '/api/admin/notifications/settings',
     '/api/admin/audit-logs',
     '/api/admin/audit-logs/summary',
     '/api/admin/audit-logs/security-alerts',
@@ -854,29 +853,6 @@ class TestAdminNotifMonitoring:
                 # retrying a non-failed delivery is refused
                 again = await cli.post(f'/api/admin/notifications/{did}/retry', headers=h)
                 assert again.status_code == 400, again.text
-        run(flow())
-
-    def test_settings_roundtrip(self, actors):
-        h = actors['admin1'][1]
-        async def flow():
-            async with make_client() as cli:
-                r0 = await cli.get('/api/admin/notifications/settings', headers=h)
-                assert r0.status_code == 200
-                assert 'visitReminderHours' in r0.json()
-                r1 = await cli.patch('/api/admin/notifications/settings', headers=h,
-                                     json={'visitReminderHours': 48,
-                                           'channels': {'sms': False}})
-                assert r1.status_code == 200, r1.text
-                j = r1.json()
-                assert j['visitReminderHours'] == 48
-                assert j['channels']['sms'] is False
-                assert j['channels']['push'] is True   # merged, not replaced
-                bad = await cli.patch('/api/admin/notifications/settings', headers=h,
-                                      json={'channels': {'pigeon': True}})
-                assert bad.status_code == 400, bad.text
-                audit = await server.db.audit_logs.find_one(
-                    {'action': 'admin.notification_settings'})
-                assert audit, 'settings change must be audited'
         run(flow())
 
 

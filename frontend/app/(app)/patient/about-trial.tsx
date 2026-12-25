@@ -26,6 +26,7 @@ import {
 import { LinearGradient } from "expo-linear-gradient";
 import { api } from "@/src/api/client";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
+import { activeTrialId, fetchMyTrials } from "@/src/features/patient/myTrials";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Card, Eyebrow, Small } from "@/src/components/ui";
 import { visitDays, visitStatus } from "@/src/features/patient/visitStatus";
@@ -133,8 +134,9 @@ export default function AboutTrial() {
       api.get("/trials"),
       api.get("/messaging/recipients"),
       api.get("/faq"),
+      fetchMyTrials(),
     ]);
-    const [visitResult, trialResult, recipientResult, faqResult] = results;
+    const [visitResult, trialResult, recipientResult, faqResult, mineResult] = results;
 
     if (visitResult.status === "rejected" || trialResult.status === "rejected") {
       setVisits([]);
@@ -146,7 +148,7 @@ export default function AboutTrial() {
 
     const allVisits: any[] = Array.isArray(visitResult.value.data) ? visitResult.value.data : [];
     const allTrials: any[] = Array.isArray(trialResult.value.data) ? trialResult.value.data : [];
-    const enrolledId = allVisits.find((visit) => visit?.trial_id)?.trial_id;
+    const enrolledId = activeTrialId(mineResult.status === "fulfilled" ? mineResult.value : null) || allVisits.find((visit) => visit?.trial_id)?.trial_id;
     // /trials is relationship-scoped for patients. Prefer the visit-linked ID;
     // when no schedule exists yet, the sole scoped trial is still the patient's
     // enrollment rather than a global-list fallback.

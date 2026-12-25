@@ -3,7 +3,7 @@ dashboard overdue, sponsor/report visit counts, and visit reminders. No database
 
 import asyncio
 import sys
-from datetime import datetime, timezone
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -49,14 +49,15 @@ def test_reminder_visits_window_and_modes():
     assert sorted(got) == ["V3", "V4"]
     assert got["V3"]["mode"] == "TELEPHONE" and got["V4"]["mode"] is None
     assert got["V3"]["key"] == "brief:V3#1"
-    assert bs.reminder_visits(BRIEF, {**RESULT, "ended": {"date": "2026-12-20"}}) == []
+    # a visit still planned after participation ended (early termination, follow-up) is reminded about too (2026-12-24)
+    assert {v["visit"] for v in bs.reminder_visits(BRIEF, {**RESULT, "ended": {"date": "2026-12-20"}})} == {"V3", "V4"}
 
 
 def test_brief_tasks(monkeypatch):
     patient = {"id": "p1", "trial_id": "t1", "subject_id": "S-001", "brief": {"record": {}}}
     schedule = AsyncMock(return_value=({"brief": BRIEF}, RESULT))
     monkeypatch.setattr(server.brief_routes, "schedule_for", schedule)
-    monkeypatch.setattr(server, "now", lambda: datetime(2026, 12, 21, tzinfo=timezone.utc))
+    monkeypatch.setattr(server.local_day, "today", lambda: date(2026, 12, 21))
     tasks = asyncio.run(server._brief_tasks([patient, {"id": "legacy", "trial_id": "t1"}]))
     by_type = {t["type"]: t for t in tasks}
     assert set(by_type) == {"overdue_visit", "visit_today", "brief_decision"}
@@ -85,7 +86,7 @@ def test_brief_reminders_created(monkeypatch):
     notes.insert_many = AsyncMock(side_effect=lambda docs: inserted.extend(docs))
     notes.update_many = AsyncMock()
     monkeypatch.setattr(server, "db", SimpleNamespace(notifications=notes, users=Mock()))
-    monkeypatch.setattr(server, "now", lambda: datetime(2026, 12, 21, tzinfo=timezone.utc))
+    monkeypatch.setattr(server.local_day, "today", lambda: date(2026, 12, 21))
     patient = {"id": "p1", "trial_id": "t1", "user_id": "u1", "brief": {"record": {}}}
     asyncio.run(server._sync_brief_reminders_for_one_patient(patient, ({"brief": BRIEF}, RESULT)))
     by_key = {d["logical_key"]: d for d in inserted}

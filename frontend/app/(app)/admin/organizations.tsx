@@ -8,6 +8,7 @@
 //   duplicates ...... GET   /admin/organizations/duplicates → [{key, organizations[]}]
 //   name-requests ... GET   /admin/organizations/name-requests
 //   approve name .... POST  /admin/organizations/name-requests/{id}/approve {finalName}
+//   admin of an org . GET /org/{id}/members + ownership-transfer/waiting; POST …/ownership-transfer, …/cancel
 //   reject name ..... POST  /admin/organizations/name-requests/{id}/reject  {reason}
 //
 // Every row is a real record; nothing is fabricated. Search/type filters run
@@ -27,8 +28,11 @@ import {
 } from "lucide-react-native";
 import { useLocalSearchParams } from "expo-router";
 import { api } from "@/src/api/client";
+import { BlurCard } from "@/src/components/BlurCard";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAdminDrawer } from "./_layout";
+import type { OrgMember } from "@/src/components/org-admin-kit";
+import { ChangeAdminSheet, OrgAdmins } from "@/src/features/org-admin/ChangeAdmin";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { indianMobileDigits, sanitizeAddress, sanitizeOrgName } from "@/src/lib/validators";
 
@@ -48,6 +52,7 @@ type NameRequest = {
   id: string; org_id?: string; current_name?: string; requested_name?: string;
   requested_by?: string; status?: string; created_at?: string;
 };
+const amount = (n: number | undefined, word: string) => `${n || 0} ${word}${n === 1 ? "" : "s"}`;
 type DuplicateGroup = { key: string; organizations: Org[] };
 
 const TYPE_FILTERS: { key: string; label: string }[] = [
@@ -96,6 +101,7 @@ export default function AdminOrganizations() {
   const [editOrg, setEditOrg] = useState<Org | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [mergeSource, setMergeSource] = useState<Org | null>(null);
+  const [newAdmin, setNewAdmin] = useState<{ org: Org; members: OrgMember[] } | null>(null);
   const [busy, setBusy] = useState(false);
 
   // ── Toast ──
@@ -165,6 +171,8 @@ export default function AdminOrganizations() {
     { label: "Name reqs", value: pendingRequests.length },
     { label: "Linked users", value: orgs.reduce((n, o) => n + (o.users || 0), 0) },
   ], [orgs, duplicates, pendingRequests]);
+
+  const [suspending, setSuspending] = useState<Org | null>(null);
 
   // ── Actions ──
   const setStatus = async (o: Org, status: "active" | "suspended") => {
@@ -258,7 +266,7 @@ export default function AdminOrganizations() {
                               <View style={[st.typePill, { backgroundColor: tc.bg }]}>
                                 <RNText style={[st.typePillTxt, { color: tc.fg }]}>{(o.type || "—").toUpperCase()}</RNText>
                               </View>
-                              <RNText style={st.rowSub} numberOfLines={1}>{o.users || 0} users · {o.trials || 0} trials</RNText>
+                              <RNText style={st.rowSub} numberOfLines={1}>{amount(o.users, "user")} · {amount(o.trials, "trial")}</RNText>
                             </View>
                           </View>
                           <View style={{ alignItems: "flex-end", gap: 6 }}>
@@ -314,7 +322,7 @@ export default function AdminOrganizations() {
                               <Pressable key={o.id} onPress={() => setSelected(o)} style={st.dupRow}>
                                 <View style={{ flex: 1, minWidth: 0 }}>
                                   <RNText style={st.dupName} numberOfLines={1}>{o.name}</RNText>
-                                  <RNText style={st.rowSub}>{o.users || 0} users · {o.trials || 0} trials</RNText>
+                                  <RNText style={st.rowSub}>{amount(o.users, "user")} · {amount(o.trials, "trial")}</RNText>
                                 </View>
                                 <View style={[st.typePill, { backgroundColor: tc.bg }]}>
                                   <RNText style={[st.typePillTxt, { color: tc.fg }]}>{(o.type || "—").toUpperCase()}</RNText>
@@ -338,7 +346,8 @@ export default function AdminOrganizations() {
         onClose={() => setSelected(null)}
         onEdit={(o) => { setSelected(null); setEditOrg(o); }}
         onMerge={(o) => { setSelected(null); setMergeSource(o); }}
-        onSuspend={(o) => setStatus(o, "suspended")}
+        onChangeAdmin={(o, members) => { setSelected(null); setNewAdmin({ org: o, members }); }}
+        onSuspend={(o) => { setSelected(null); setSuspending(o); }}
         onActivate={(o) => setStatus(o, "active")}
       />
       <OrgFormSheet
@@ -346,11 +355,21 @@ export default function AdminOrganizations() {
         onClose={() => { setAddOpen(false); setEditOrg(null); }}
         onSaved={(msg) => { setAddOpen(false); setEditOrg(null); showToast(msg); load(); }}
       />
+      {newAdmin ? (
+        <ChangeAdminSheet
+          org={newAdmin.org} members={newAdmin.members}
+          onClose={() => setNewAdmin(null)}
+          onAsked={(msg) => { setSelected(newAdmin.org); setNewAdmin(null); showToast(msg); }}
+        />
+      ) : null}
       <MergeSheet
         source={mergeSource} orgs={orgs}
         onClose={() => setMergeSource(null)}
         onDone={(msg) => { setMergeSource(null); showToast(msg); load(); }}
       />
+      {suspending ? <BlurCard testID="ask-suspend" icon={Ban} tone={C.destructive} title={`Suspend ${suspending.name}?`} onBack={() => setSuspending(null)}
+        message={`Its ${suspending.users || 0} people can no longer sign in until you activate it again.`}
+        actions={[{ label: "Yes, suspend", tone: C.destructive, go: () => { const o = suspending; setSuspending(null); void setStatus(o, "suspended"); } }, { label: "Keep it active", go: () => setSuspending(null) }]} /> : null}
       <Toast text={toast} anim={toastAnim} />
     </View>
   );
@@ -429,9 +448,9 @@ function NameRequestCard({ req, busy, onApprove, onReject }: {
 }
 
 // ── Detail sheet ─────────────────────────────────────────────────────────────
-function OrgDetailSheet({ org, busy, onClose, onEdit, onMerge, onSuspend, onActivate }: {
+function OrgDetailSheet({ org, busy, onClose, onEdit, onMerge, onChangeAdmin, onSuspend, onActivate }: {
   org: Org | null; busy: boolean; onClose: () => void; onEdit: (o: Org) => void;
-  onMerge: (o: Org) => void; onSuspend: (o: Org) => void; onActivate: (o: Org) => void;
+  onMerge: (o: Org) => void; onChangeAdmin: (o: Org, members: OrgMember[]) => void; onSuspend: (o: Org) => void; onActivate: (o: Org) => void;
 }) {
   return (
     <Sheet open={!!org} onClose={onClose} title="Organization details">
@@ -466,6 +485,10 @@ function OrgDetailSheet({ org, busy, onClose, onEdit, onMerge, onSuspend, onActi
               <RNText style={st.statLabel}>Trials</RNText>
             </View>
           </View>
+
+          {org.status !== "merged" && (
+            <OrgAdmins key={org.id} orgId={org.id} active={org.status !== "suspended"} onChange={(members) => onChangeAdmin(org, members)} />
+          )}
 
           <InfoRow icon={MapPin} label="Address" value={org.address || "—"} />
           <InfoRow icon={Phone} label="Contact" value={org.contact || "—"} />
@@ -554,20 +577,24 @@ function OrgFormSheet({ open, org, onClose, onSaved }: {
   );
 }
 
+const MERGE_SHOWN = 8;
 // ── Merge sheet ──────────────────────────────────────────────────────────────
 function MergeSheet({ source, orgs, onClose, onDone }: {
   source: Org | null; orgs: Org[]; onClose: () => void; onDone: (msg: string) => void;
 }) {
   const [targetId, setTargetId] = useState<string | null>(null);
   const [justification, setJustification] = useState("");
+  const [find, setFind] = useState("");
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { if (source) { setTargetId(null); setJustification(""); setErr(null); } }, [source]);
+  useEffect(() => { if (source) { setTargetId(null); setJustification(""); setFind(""); setErr(null); } }, [source]);
 
   const candidates = useMemo(
-    () => orgs.filter((o) => source && o.id !== source.id && o.status !== "merged"),
+    () => orgs.filter((o) => source && o.id !== source.id && o.status !== "merged" && o.type === source.type),
     [orgs, source],
   );
+  // The chosen one stays on screen, whatever is typed next.
+  const shown = candidates.filter((o) => o.id === targetId || (o.name || "").toLowerCase().includes(find.trim().toLowerCase()));
   const target = candidates.find((o) => o.id === targetId) || null;
   const canMerge = !!targetId && justification.trim().length >= 10;
 
@@ -595,28 +622,31 @@ function MergeSheet({ source, orgs, onClose, onDone }: {
               <RNText style={st.dangerTitle}>Irreversible action</RNText>
             </View>
             <RNText style={st.dangerLine}>
-              {source.users || 0} users and {source.trials || 0} trials will be re-linked to the target.
+              {amount(source.users, "user")} and {amount(source.trials, "trial")} will be re-linked to the target.
               “{source.name}” will be archived as merged. This cannot be undone.
             </RNText>
           </View>
 
           <RNText style={st.fieldLabel}>Merge “{source.name}” into</RNText>
           {candidates.length === 0 ? (
-            <RNText style={st.emptyText}>No other organizations available to merge into.</RNText>
+            <RNText style={st.emptyText}>There is no other organization of this type to merge into.</RNText>
           ) : (
             <View style={{ gap: 8 }}>
-              {candidates.map((o) => {
+              <Input testID="merge-search" value={find} onChangeText={setFind} placeholder={`Search ${candidates.length} organizations`} autoCapitalize="none" />
+              {!shown.length && <RNText style={st.emptyText}>No organization with this name.</RNText>}
+              {shown.slice(0, MERGE_SHOWN).map((o) => {
                 const active = o.id === targetId;
                 return (
                   <Pressable key={o.id} onPress={() => setTargetId(o.id)} style={[st.pickRow, active && st.pickRowActive]}>
                     <View style={[st.radio, active && { borderColor: C.primary }]}>{active && <View style={st.radioDot} />}</View>
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <RNText style={st.pickName} numberOfLines={1}>{o.name}</RNText>
-                      <RNText style={st.rowSub}>{(o.type || "—").toUpperCase()} · {o.users || 0} users</RNText>
+                      <RNText style={st.rowSub}>{(o.type || "—").toUpperCase()} · {amount(o.users, "user")}</RNText>
                     </View>
                   </Pressable>
                 );
               })}
+              {shown.length > MERGE_SHOWN && <RNText style={st.rowSub}>{shown.length - MERGE_SHOWN} more. Type a name to find them.</RNText>}
             </View>
           )}
 

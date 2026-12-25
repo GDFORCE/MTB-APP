@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Linking,
-  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -12,7 +11,6 @@ import {
   View,
 } from "react-native";
 import { RefreshControl } from "@/src/components/RefreshControl";
-import * as DocumentPicker from "expo-document-picker";
 import { router, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import {
@@ -21,15 +19,12 @@ import {
   Bell,
   Check,
   ChevronRight,
-  FileCheck2,
-  FileText,
   Mail,
   MapPin,
   Phone,
   Plus,
   Search,
   ShieldCheck,
-  UploadCloud,
   UserRoundCheck,
   X,
 } from "lucide-react-native";
@@ -37,33 +32,22 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
-import { useOrgContext } from "@/src/components/org-admin-kit";
+import { BlurCard } from "@/src/components/BlurCard";
+import { useOrgContext, useToast } from "@/src/components/org-admin-kit";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
+import { SiteFileUpload } from "@/src/features/sponsor/SiteFileUpload";
+import { SiteChangeCard, SiteTrialCard, type SiteChange } from "@/src/features/sponsor/SiteTrials";
 import type {
   RecruitmentFunnel,
   SponsorSite,
   SponsorTrial,
 } from "@/src/features/sponsor/types";
-import type { PickedAsset } from "@/src/lib/upload";
 import { indianMobileDigits, sanitizeAddress, sanitizeDesignation, sanitizeDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
 import { colors, dawnGradient, fonts, shadows } from "@/src/theme/tokens";
 
 type SiteAccess = "full" | "restricted" | "view_only";
-type SiteImportResult = {
-  row: number;
-  status: "imported" | "error";
-  site_id?: string;
-  invitation_id?: string;
-  error?: string;
-};
-type SiteImportSummary = {
-  total: number;
-  imported: number;
-  failed: number;
-  results: SiteImportResult[];
-};
 type PiLookupStatus = "idle" | "checking" | "found" | "not_found" | "error";
 
 const accessOptions: { value: SiteAccess; label: string; copy: string }[] = [
@@ -93,7 +77,8 @@ const statusTone = (value: string) => {
   return { bg: colors.surface, fg: colors.mutedFg };
 };
 
-function SiteDetail({ site, onBack }: { site: SponsorSite; onBack: () => void }) {
+function SiteDetail({ site, onBack, onChanged }: { site: SponsorSite; onBack: () => void; onChanged: (message: string) => void }) {
+  const [change, setChange] = useState<SiteChange | null>(null);
   const location = [site.hospital, site.address, site.city, site.state].filter(Boolean).join(", ");
   const principalInvestigators = site.pis?.length
     ? site.pis
@@ -196,28 +181,15 @@ function SiteDetail({ site, onBack }: { site: SponsorSite; onBack: () => void })
         <View>
           <Text style={styles.sectionTitle}>ASSIGNED TRIALS</Text>
           {site.trials.length ? site.trials.map((trial) => (
-            <Pressable
-              key={trial.id}
-              onPress={() => router.push({
-                pathname: "/(app)/clinical/trial-summary",
-                params: { id: trial.id },
-              })}
-              style={({ pressed }) => [styles.trialPanel, pressed && styles.pressed]}
-            >
-              <View style={styles.between}>
-                <Text style={styles.protocol}>{trial.protocolId}</Text>
-                <StatusBadge value={trial.status || "Active"} />
-              </View>
-              <Text style={styles.trialTitle}>{trial.title}</Text>
-              <Text style={styles.trialMeta}>
-                {[trial.phase, trial.condition, trial.drug].filter(Boolean).join(" · ")}
-              </Text>
-            </Pressable>
+            <SiteTrialCard key={trial.id} trial={trial} badge={<StatusBadge value={trial.status || "Active"} />} onChange={setChange} />
           )) : (
             <View style={styles.emptyCompact}><Text style={styles.muted}>No trials assigned yet.</Text></View>
           )}
         </View>
       </ScrollView>
+      {change && <SiteChangeCard key={`${change.trial.id}-${change.what}`} site={site} change={change} onClose={() => setChange(null)}
+        onChangePi={() => setChange({ trial: change.trial, what: "pi" })}
+        onDone={(message) => { setChange(null); onChanged(message); }} />}
     </View>
   );
 }
@@ -344,10 +316,11 @@ function Progress({ value }: { value: number }) {
 
 export default function SponsorSitesScreen() {
   const insets = useSafeAreaInsets();
-  const { siteId, add } = useLocalSearchParams<{ siteId?: string; add?: string }>();
+  const { siteId, add, trialId } = useLocalSearchParams<{ siteId?: string; add?: string; trialId?: string }>();
   const { user } = useAuth();
   const { orgId } = useOrgContext();
   const unread = useUnreadCount();
+  const { showToast, ToastView } = useToast();
   const [sites, setSites] = useState<SponsorSite[]>([]);
   const [trials, setTrials] = useState<SponsorTrial[]>([]);
   const [loading, setLoading] = useState(true);
@@ -374,9 +347,9 @@ export default function SponsorSitesScreen() {
   const [matchedPiEmail, setMatchedPiEmail] = useState("");
   const [targetEnrollment, setTargetEnrollment] = useState("");
   const [accessType, setAccessType] = useState<SiteAccess>("full");
-  const [uploadAsset, setUploadAsset] = useState<PickedAsset | null>(null);
-  const [uploadComplete, setUploadComplete] = useState(false);
-  const [importSummary, setImportSummary] = useState<SiteImportSummary | null>(null);
+  // Sites read from a file are on screen and not saved yet; leaving asks first.
+  const [unsaved, setUnsaved] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const canAddSite = Boolean(user?.org_admin && orgId);
@@ -390,6 +363,8 @@ export default function SponsorSitesScreen() {
     try {
       const dashboard = await getSponsorDashboard();
       setSites(dashboard.sites);
+      // An open hospital follows the change; one that left the network closes.
+      setSelected((open) => open && (dashboard.sites.find((site) => site.id === open.id) ?? null));
       setTrials(dashboard.trials);
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Couldn't load your sites.");
@@ -412,9 +387,10 @@ export default function SponsorSitesScreen() {
 
   useEffect(() => {
     if (add !== "1" || !canAddSite) return;
+    if (trialId) setSelectedTrialId(trialId);      // opened from a trial: the new hospital runs that one
     setShowAdd(true);
-    router.setParams({ add: undefined });
-  }, [add, canAddSite]);
+    router.setParams({ add: undefined, trialId: undefined });
+  }, [add, canAddSite, trialId]);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -443,84 +419,16 @@ export default function SponsorSitesScreen() {
     setMatchedPiEmail("");
     setTargetEnrollment("");
     setAccessType("full");
-    setUploadAsset(null);
-    setUploadComplete(false);
-    setImportSummary(null);
     setFormError("");
   };
 
-  const closeAdd = () => {
+  const closeAdd = (sure = false) => {
     if (saving) return;
+    if (unsaved && !sure) { setLeaving(true); return; }
+    setLeaving(false);
+    setUnsaved(false);
     setShowAdd(false);
     resetForm();
-  };
-
-  const pickSiteDocument = async () => {
-    setFormError("");
-    const result = await DocumentPicker.getDocumentAsync({
-      type: [
-        "text/csv",
-        "application/csv",
-        "application/vnd.ms-excel",
-      ],
-      copyToCacheDirectory: true,
-    });
-    if (!result.canceled && result.assets[0]) {
-      const asset = result.assets[0];
-      setUploadAsset({
-        uri: asset.uri,
-        name: asset.name || "site-roster",
-        mimeType: asset.mimeType || undefined,
-        file: asset.file,
-      });
-      setUploadComplete(false);
-      setImportSummary(null);
-    }
-  };
-
-  const uploadSiteDocument = async () => {
-    if (!selectedTrialId) {
-      setFormError("Select the trial that this site roster belongs to.");
-      return;
-    }
-    if (!uploadAsset) {
-      setFormError("Choose a CSV site roster to import.");
-      return;
-    }
-    setSaving(true);
-    setFormError("");
-    try {
-      const form = new FormData();
-      if (Platform.OS === "web") {
-        let file: Blob | undefined = uploadAsset.file as File | undefined;
-        if (!file) file = await (await fetch(uploadAsset.uri)).blob();
-        form.append("file", file, uploadAsset.name);
-      } else {
-        form.append("file", {
-          uri: uploadAsset.uri,
-          name: uploadAsset.name,
-          type: uploadAsset.mimeType || "text/csv",
-        } as any);
-      }
-      const response = await api.post(
-        `/sponsor/trials/${selectedTrialId}/sites/import`,
-        form,
-        {
-          headers: { "Content-Type": "multipart/form-data" },
-          timeout: 60000,
-        },
-      );
-      setImportSummary(response.data as SiteImportSummary);
-      setUploadComplete(true);
-      await load();
-    } catch (e: any) {
-      setFormError(
-        e?.response?.data?.detail
-        || "Couldn't import this roster. Check the CSV format and try again.",
-      );
-    } finally {
-      setSaving(false);
-    }
   };
 
   const addSite = async () => {
@@ -606,7 +514,46 @@ export default function SponsorSitesScreen() {
     && cleanEmail(piEmail),
   );
 
-  if (selected) return <SiteDetail site={selected} onBack={() => setSelected(null)} />;
+  const trialPicker = (
+    <>
+      <Text style={styles.panelLabel}>TRIAL DETAILS</Text>
+      <Text style={styles.fieldLabel}>PROTOCOL / TRIAL *</Text>
+      <Pressable
+        onPress={() => setShowTrials((value) => !value)}
+        style={[styles.input, styles.selectInput]}
+      >
+        <View style={{ flex: 1 }}>
+          <Text style={selectedTrial ? styles.selectValue : styles.selectPlaceholder}>
+            {selectedTrial ? selectedTrial.protocolId : "Select a trial"}
+          </Text>
+          {!!selectedTrial && <Text numberOfLines={1} style={styles.selectMeta}>{selectedTrial.title}</Text>}
+        </View>
+        <Text style={styles.selectChevron}>{showTrials ? "▲" : "▼"}</Text>
+      </Pressable>
+      {showTrials && (
+        <View style={styles.trialOptions}>
+          {trials.length ? trials.map((trial) => (
+            <Pressable
+              key={trial.id}
+              onPress={() => {
+                setSelectedTrialId(trial.id);
+                setShowTrials(false);
+              }}
+              style={[styles.trialOption, selectedTrialId === trial.id && styles.trialOptionSelected]}
+            >
+              <Text style={styles.trialOptionProtocol}>{trial.protocolId}</Text>
+              <Text numberOfLines={1} style={styles.trialOptionTitle}>{trial.title}</Text>
+            </Pressable>
+          )) : <Text style={styles.uploadNote}>No trials are available for site assignment.</Text>}
+        </View>
+      )}
+    </>
+  );
+
+  if (selected) return <View style={styles.page}>
+    <SiteDetail site={selected} onBack={() => setSelected(null)} onChanged={(message) => { showToast(message); void load(); }} />
+    {ToastView}
+  </View>;
 
   return (
     <View style={styles.page}>
@@ -724,10 +671,11 @@ export default function SponsorSitesScreen() {
       )}
 
       <SponsorBottomNav active="sites" />
+      {ToastView}
 
       {showAdd && (
         <View style={styles.overlay}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={closeAdd} />
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => closeAdd()} />
           <View style={[styles.sheet, { paddingBottom: 20 + Math.max(insets.bottom, 16) }]}>
             <View style={styles.sheetHandle} />
             <View style={styles.between}>
@@ -735,10 +683,10 @@ export default function SponsorSitesScreen() {
                 <Text style={styles.sheetEyebrow}>ORGANIZATION NETWORK</Text>
                 <Text style={styles.sheetTitle}>Add a new site</Text>
               </View>
-              <Pressable onPress={closeAdd} style={styles.close}><X size={18} color={colors.foreground} /></Pressable>
+              <Pressable onPress={() => closeAdd()} style={styles.close}><X size={18} color={colors.foreground} /></Pressable>
             </View>
 
-            <View style={styles.segmented}>
+            {!unsaved && <View style={styles.segmented}>
               {([
                 ["single", "Single Entry"],
                 ["upload", "Upload File"],
@@ -751,147 +699,18 @@ export default function SponsorSitesScreen() {
                   <Text style={[styles.segmentText, entryMode === value && styles.segmentTextActive]}>{label}</Text>
                 </Pressable>
               ))}
-            </View>
+            </View>}
 
             {entryMode === "upload" ? (
-              <>
-                <ScrollView
-                  style={styles.formScroll}
-                  contentContainerStyle={styles.uploadContent}
-                  keyboardShouldPersistTaps="handled"
-                  showsVerticalScrollIndicator={false}
-                >
-                <Text style={styles.panelLabel}>TRIAL DETAILS</Text>
-                <Text style={styles.fieldLabel}>PROTOCOL / TRIAL *</Text>
-                <Pressable
-                  onPress={() => setShowTrials((value) => !value)}
-                  style={[styles.input, styles.selectInput]}
-                >
-                  <View style={{ flex: 1 }}>
-                    <Text style={selectedTrial ? styles.selectValue : styles.selectPlaceholder}>
-                      {selectedTrial ? selectedTrial.protocolId : "Select a trial"}
-                    </Text>
-                    {!!selectedTrial && (
-                      <Text numberOfLines={1} style={styles.selectMeta}>{selectedTrial.title}</Text>
-                    )}
-                  </View>
-                  <Text style={styles.selectChevron}>{showTrials ? "▲" : "▼"}</Text>
-                </Pressable>
-                {showTrials && (
-                  <View style={styles.trialOptions}>
-                    {trials.length ? trials.map((trial) => (
-                      <Pressable
-                        key={trial.id}
-                        onPress={() => {
-                          setSelectedTrialId(trial.id);
-                          setShowTrials(false);
-                          setUploadComplete(false);
-                          setImportSummary(null);
-                        }}
-                        style={[
-                          styles.trialOption,
-                          selectedTrialId === trial.id && styles.trialOptionSelected,
-                        ]}
-                      >
-                        <Text style={styles.trialOptionProtocol}>{trial.protocolId}</Text>
-                        <Text numberOfLines={1} style={styles.trialOptionTitle}>{trial.title}</Text>
-                      </Pressable>
-                    )) : (
-                      <Text style={styles.uploadNote}>No trials are available for roster upload.</Text>
-                    )}
-                  </View>
-                )}
-
-                <Pressable
-                  onPress={pickSiteDocument}
-                  disabled={saving}
-                  style={({ pressed }) => [
-                    styles.uploadBox,
-                    uploadAsset && styles.uploadBoxSelected,
-                    pressed && styles.pressed,
-                  ]}
-                >
-                  {uploadAsset
-                    ? <FileText size={25} color={colors.success} />
-                    : <UploadCloud size={27} color={colors.primary} />}
-                  <Text style={styles.uploadTitle}>
-                    {uploadAsset?.name || "Choose a site roster"}
-                  </Text>
-                  <Text style={styles.uploadHint}>
-                    {uploadAsset ? "Tap to replace this file" : "CSV file · one site per row"}
-                  </Text>
-                </Pressable>
-                <Text style={styles.uploadNote}>
-                  Headers: name, address, city, state, hospital_type, department, pi_name, pi_email, pi_phone, target_enrollment, access_type.
-                </Text>
-                {uploadComplete && importSummary && (
-                  <View style={styles.uploadSuccess}>
-                    <FileCheck2 size={18} color={colors.success} />
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.uploadSuccessTitle}>
-                        {importSummary.imported} of {importSummary.total} sites imported
-                      </Text>
-                      <Text style={styles.uploadSuccessCopy}>
-                        {importSummary.failed
-                          ? `${importSummary.failed} row${importSummary.failed === 1 ? "" : "s"} need correction before retrying.`
-                          : `Every PI invitation for ${selectedTrial?.protocolId} was created successfully.`}
-                      </Text>
-                    </View>
-                  </View>
-                )}
-                {!!importSummary?.results.length && (
-                  <ScrollView style={styles.importResults} nestedScrollEnabled>
-                    {importSummary.results.map((result) => (
-                      <View
-                        key={`${result.row}-${result.status}`}
-                        style={styles.importResultRow}
-                      >
-                        <View style={[
-                          styles.resultMark,
-                          result.status === "error" && styles.resultMarkError,
-                        ]}>
-                          {result.status === "imported"
-                            ? <Check size={11} color={colors.success} />
-                            : <X size={11} color={colors.destructive} />}
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={styles.importResultTitle}>
-                            Row {result.row} · {result.status === "imported" ? "Imported" : "Needs correction"}
-                          </Text>
-                          {!!result.error && (
-                            <Text style={styles.importResultError}>{result.error}</Text>
-                          )}
-                        </View>
-                      </View>
-                    ))}
-                  </ScrollView>
-                )}
-                {!!formError && <Text style={styles.formError}>{formError}</Text>}
-                </ScrollView>
-                <Pressable
-                  onPress={uploadSiteDocument}
-                  disabled={saving || uploadComplete || !uploadAsset || !selectedTrialId}
-                  style={[
-                    styles.primaryButton,
-                    (saving || uploadComplete || !uploadAsset || !selectedTrialId)
-                      && styles.primaryButtonDisabled,
-                  ]}
-                >
-                  {saving ? (
-                    <ActivityIndicator color={colors.white} />
-                  ) : uploadComplete ? (
-                    <>
-                      <Check size={18} color={colors.white} />
-                      <Text style={styles.primaryButtonText}>Uploaded</Text>
-                    </>
-                  ) : (
-                    <>
-                      <UploadCloud size={18} color={colors.white} />
-                      <Text style={styles.primaryButtonText}>Import sites & invite PIs</Text>
-                    </>
-                  )}
-                </Pressable>
-              </>
+              <SiteFileUpload
+                trialId={selectedTrialId}
+                trialPicker={trialPicker}
+                protocolId={selectedTrial?.protocolId}
+                inTrial={sites.flatMap((site) => site.trials.filter((trial) => trial.id === selectedTrialId).map((trial) => ({ name: site.name, piName: trial.piName })))}
+                onUnsaved={setUnsaved}
+                onSaved={() => void load()}
+                onDone={() => closeAdd(true)}
+              />
             ) : (
               <>
                 <ScrollView
@@ -900,37 +719,7 @@ export default function SponsorSitesScreen() {
                   keyboardShouldPersistTaps="handled"
                   showsVerticalScrollIndicator={false}
                 >
-                  <Text style={styles.panelLabel}>TRIAL DETAILS</Text>
-                  <Text style={styles.fieldLabel}>PROTOCOL / TRIAL *</Text>
-                  <Pressable
-                    onPress={() => setShowTrials((value) => !value)}
-                    style={[styles.input, styles.selectInput]}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <Text style={selectedTrial ? styles.selectValue : styles.selectPlaceholder}>
-                        {selectedTrial ? selectedTrial.protocolId : "Select a trial"}
-                      </Text>
-                      {!!selectedTrial && <Text numberOfLines={1} style={styles.selectMeta}>{selectedTrial.title}</Text>}
-                    </View>
-                    <Text style={styles.selectChevron}>{showTrials ? "▲" : "▼"}</Text>
-                  </Pressable>
-                  {showTrials && (
-                    <View style={styles.trialOptions}>
-                      {trials.length ? trials.map((trial) => (
-                        <Pressable
-                          key={trial.id}
-                          onPress={() => {
-                            setSelectedTrialId(trial.id);
-                            setShowTrials(false);
-                          }}
-                          style={[styles.trialOption, selectedTrialId === trial.id && styles.trialOptionSelected]}
-                        >
-                          <Text style={styles.trialOptionProtocol}>{trial.protocolId}</Text>
-                          <Text numberOfLines={1} style={styles.trialOptionTitle}>{trial.title}</Text>
-                        </Pressable>
-                      )) : <Text style={styles.uploadNote}>No trials are available for site assignment.</Text>}
-                    </View>
-                  )}
+                  {trialPicker}
 
                   <Text style={styles.panelLabel}>SITE DETAILS</Text>
                   <FormField label="SITE / HOSPITAL NAME *" value={siteName} onChangeText={(v: string) => setSiteName(sanitizeOrgName(v))} placeholder="Apollo Site 04" />
@@ -1043,6 +832,12 @@ export default function SponsorSitesScreen() {
           </View>
         </View>
       )}
+      {leaving && (
+        <BlurCard testID="leave-site-file" icon={AlertTriangle} tone={colors.warning} title="Leave without saving?"
+          message="The sites from your file are not saved yet. If you leave, you have to upload the file again."
+          onBack={() => setLeaving(false)}
+          actions={[{ label: "Keep checking", go: () => setLeaving(false) }, { label: "Leave", go: () => closeAdd(true) }]} />
+      )}
     </View>
   );
 }
@@ -1152,10 +947,6 @@ const styles = StyleSheet.create({
   warningRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   warningText: { fontFamily: fonts.medium, fontSize: 10.5, color: colors.destructive },
   sectionTitle: { marginBottom: 8, fontFamily: fonts.semibold, fontSize: 9, letterSpacing: 1.1, color: colors.mutedFg },
-  trialPanel: { marginBottom: 9, padding: 13, borderRadius: 17, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
-  protocol: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.info },
-  trialTitle: { marginTop: 8, fontFamily: fonts.semibold, fontSize: 12.5, color: colors.foreground },
-  trialMeta: { marginTop: 4, fontFamily: fonts.regular, fontSize: 10.5, color: colors.mutedFg },
   accessSummary: { flexDirection: "row", alignItems: "flex-start", gap: 10, padding: 13, borderRadius: 17, borderWidth: 1, borderColor: "rgba(45,108,181,0.22)", backgroundColor: "rgba(45,108,181,0.08)" },
   accessSummaryLabel: { fontFamily: fonts.bold, fontSize: 7.5, letterSpacing: 0.9, color: colors.info },
   accessSummaryTitle: { marginTop: 2, fontFamily: fonts.semibold, fontSize: 11.5, color: colors.foreground },
@@ -1207,21 +998,7 @@ const styles = StyleSheet.create({
   accessOptionTitleActive: { color: colors.primaryDeep },
   accessOptionCopy: { marginTop: 2, fontFamily: fonts.regular, fontSize: 8.5, lineHeight: 12, color: colors.mutedFg },
   accessHelp: { marginTop: 6, fontFamily: fonts.regular, fontSize: 9.5, lineHeight: 14, color: colors.mutedFg },
-  uploadContent: { paddingVertical: 4 },
-  uploadBox: { minHeight: 150, padding: 20, borderRadius: 19, borderWidth: 1.5, borderStyle: "dashed", borderColor: colors.border, alignItems: "center", justifyContent: "center", backgroundColor: colors.card },
-  uploadBoxSelected: { borderColor: colors.success, backgroundColor: "rgba(30,122,70,0.07)" },
-  uploadTitle: { marginTop: 10, textAlign: "center", fontFamily: fonts.semibold, fontSize: 12.5, color: colors.foreground },
-  uploadHint: { marginTop: 4, fontFamily: fonts.regular, fontSize: 10, color: colors.mutedFg },
   uploadNote: { marginTop: 10, fontFamily: fonts.regular, fontSize: 10.5, lineHeight: 15, color: colors.mutedFg },
-  uploadSuccess: { marginTop: 12, padding: 12, flexDirection: "row", alignItems: "flex-start", gap: 9, borderRadius: 15, borderWidth: 1, borderColor: "rgba(30,122,70,0.25)", backgroundColor: "rgba(30,122,70,0.08)" },
-  uploadSuccessTitle: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.success },
-  uploadSuccessCopy: { marginTop: 2, fontFamily: fonts.regular, fontSize: 9, lineHeight: 13, color: colors.mutedFg },
-  importResults: { maxHeight: 126, marginTop: 9, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
-  importResultRow: { minHeight: 43, paddingHorizontal: 10, paddingVertical: 8, flexDirection: "row", alignItems: "flex-start", gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border },
-  resultMark: { width: 19, height: 19, borderRadius: 7, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(30,122,70,0.12)" },
-  resultMarkError: { backgroundColor: "rgba(194,48,48,0.10)" },
-  importResultTitle: { fontFamily: fonts.semibold, fontSize: 9.5, color: colors.foreground },
-  importResultError: { marginTop: 2, fontFamily: fonts.regular, fontSize: 8.5, lineHeight: 12, color: colors.destructive },
   formError: { marginTop: 10, fontFamily: fonts.regular, fontSize: 11, color: colors.destructive },
   primaryButton: { marginTop: 12, height: 48, borderRadius: 999, flexDirection: "row", gap: 7, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary },
   primaryButtonDisabled: { opacity: 0.48 },

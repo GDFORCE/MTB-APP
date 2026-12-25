@@ -18,6 +18,7 @@ access (Production-Grade Implementation Plan v1.3's resource-level ABAC).
 from __future__ import annotations
 
 from datetime import datetime
+import os
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Header, HTTPException, UploadFile
@@ -54,7 +55,15 @@ from app.services.remote_audit.mutation_guard import (
     new_correlation_id,
 )
 
-router = APIRouter(prefix="/api/remote-audit")
+
+def _switched_on() -> None:
+    """Remote audit is off (owner, 2026-12-25): its screens lead Home and every address here answers as if it did not
+    exist. REMOTE_AUDIT_ENABLED=true turns the server side on again; the screens' _layout files need changing too."""
+    if os.environ.get("REMOTE_AUDIT_ENABLED", "false").strip().lower() not in ("1", "true", "yes", "on"):
+        raise HTTPException(404, "Not found")
+
+
+router = APIRouter(prefix="/api/remote-audit", dependencies=[Depends(_switched_on)])
 
 _idempotency = IdempotencyStore(db)
 _job_queue = JobQueue(db)
@@ -1336,7 +1345,7 @@ async def list_capas_endpoint(audit_id: str, status: Optional[str] = None, user=
     capas = await queries_service.list_capas(db, audit_id, status=status)
     # Overdue is computed, never stored — a persisted flag goes stale the
     # moment the clock passes it and nobody has run a sweep.
-    return serialize([{**c, "is_overdue": queries_service.is_overdue(c)} for c in capas])
+    return [serialize({**c, "is_overdue": queries_service.is_overdue(c)}) for c in capas]
 
 
 @router.get("/capas/{capa_id}")

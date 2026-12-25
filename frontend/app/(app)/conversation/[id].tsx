@@ -14,6 +14,10 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
 import { downloadFile } from "@/src/lib/upload";
 import { AddMemberSheet } from "@/src/components/AddMemberSheet";
+import { BlurCard } from "@/src/components/BlurCard";
+import { SoftBackground } from "@/src/components/SoftBackground";
+import { GoneChatCard, goneChat, type GoneChat } from "@/src/features/chat/GoneChat";
+import { PATIENTS_TOGETHER, patientsWillSeeEachOther } from "@/src/features/chat/groups";
 
 function formatSize(bytes?: number): string {
   if (!bytes) return "";
@@ -59,6 +63,7 @@ export default function ConversationInfo() {
   const [conv, setConv] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [gone, setGone] = useState<GoneChat | null>(null);
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState("");
   const [editDescription, setEditDescription] = useState("");
@@ -71,13 +76,20 @@ export default function ConversationInfo() {
   const [reportReason, setReportReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [previewFiles, setPreviewFiles] = useState<any[]>([]);
+  // Patients who would see each other: what to do once staff confirm it.
+  const [together, setTogether] = useState<{ label: string; go: () => Promise<void> } | null>(null);
+  const [togetherError, setTogetherError] = useState("");
+  const isPatient = user?.role === "patient";
+
+  const refresh = () => api.get(`/conversations/${id}`).then((r) => setConv(r.data)).catch(() => {});
 
   const load = async () => {
-    setLoading(true); setError("");
+    setLoading(true); setError(""); setGone(null);
     try {
       const r = await api.get(`/conversations/${id}`);
       setConv(r.data);
-    } catch {
+    } catch (e) {
+      setGone(goneChat(e));
       setError("Couldn't load this channel. Check your connection and retry.");
     } finally {
       setLoading(false);
@@ -142,7 +154,7 @@ export default function ConversationInfo() {
     setBusy(true);
     try {
       const r = await api.get(`/conversations/${id}/invite-link`);
-      await Share.share({ message: `Join "${conv.title}" on My Trial Board: mytrialboard://conversations/join/${r.data.token}` });
+      await Share.share({ message: `Join "${conv.title}" on My Trial Board: ${r.data.link || `mytrialboard://conversations/join/${r.data.token}`}` });
     } catch {
       Alert.alert("Couldn't create invite link", "Try again in a moment.");
     } finally {
@@ -150,20 +162,29 @@ export default function ConversationInfo() {
     }
   };
 
+  const askTogether = (label: string, go: () => Promise<void>) => { setTogetherError(""); setTogether({ label, go }); };
+  const confirmTogether = async () => {
+    setBusy(true); setTogetherError("");
+    try { await together?.go(); setTogether(null); }
+    catch (e: any) { setTogetherError(typeof e?.response?.data?.detail === "string" ? e.response.data.detail : "Not saved. Check your connection and try again."); }
+    finally { setBusy(false); }
+  };
+
   const setupSimilarChannel = async () => {
+    const others = (conv.participants || []).filter((p: any) => p.id !== user?.id);
+    if (patientsWillSeeEachOther(others)) { askTogether("Create group", () => copyChannel(others, true)); return; }
     setBusy(true);
-    try {
-      const memberIds = (conv.participants || []).map((p: any) => p.id).filter((pid: string) => pid !== user?.id);
-      const r = await api.post("/conversations", {
-        participant_ids: memberIds, is_group: true,
-        title: `${conv.title} (copy)`, description: conv.description, trial_id: conv.trial_id,
-      });
-      router.replace({ pathname: "/(app)/conversation/[id]", params: { id: r.data.id } });
-    } catch {
-      Alert.alert("Couldn't set up a similar channel", "Try again in a moment.");
-    } finally {
-      setBusy(false);
-    }
+    try { await copyChannel(others, false); }
+    catch { Alert.alert("Couldn't set up a similar channel", "Try again in a moment."); }
+    finally { setBusy(false); }
+  };
+
+  const copyChannel = async (others: any[], patientsOk: boolean) => {
+    const r = await api.post("/conversations", {
+      participant_ids: others.map((p) => p.id), is_group: true, patients_ok: patientsOk,
+      title: `${conv.title} (copy)`, description: conv.description, trial_id: conv.trial_id,
+    });
+    router.replace({ pathname: "/(app)/conversation/[id]", params: { id: r.data.id } });
   };
 
   const clearMessages = () => {
@@ -218,6 +239,12 @@ export default function ConversationInfo() {
       </SafeAreaView>
     );
   }
+  if (gone) return (
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+      <SoftBackground />
+      <GoneChatCard chat={gone} onClose={() => router.replace("/(app)/chat")} />
+    </View>
+  );
   if (error || !conv) {
     return (
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.background, padding: spacing.md }}>
@@ -311,14 +338,14 @@ export default function ConversationInfo() {
       <ScrollView contentContainerStyle={{ padding: spacing.md, paddingTop: 0, paddingBottom: spacing.xxl, gap: spacing.sm }}>
         {conv.is_group && (
           <View style={s.actionsCard}>
-            <Pressable testID="conv-info-add-member" style={s.heroAction} onPress={() => setAddMemberOpen(true)}>
+            {!isPatient && <Pressable testID="conv-info-add-member" style={s.heroAction} onPress={() => setAddMemberOpen(true)}>
               <View style={[s.actionIcon, { backgroundColor: colors.primary + "1A" }]}><UserPlus size={18} color={colors.primary} /></View>
               <Small color={colors.foreground} style={{ fontSize: 11, fontFamily: fonts.semibold }}>Add member</Small>
-            </Pressable>
-            <Pressable testID="conv-info-invite-link" style={s.heroAction} onPress={shareInviteLink} disabled={busy}>
+            </Pressable>}
+            {!isPatient && <Pressable testID="conv-info-invite-link" style={s.heroAction} onPress={shareInviteLink} disabled={busy}>
               <View style={[s.actionIcon, { backgroundColor: colors.violet + "1F" }]}><Link2 size={18} color={colors.violet} /></View>
               <Small color={colors.foreground} style={{ fontSize: 11, fontFamily: fonts.semibold }}>Invite link</Small>
-            </Pressable>
+            </Pressable>}
             <Pressable testID="conv-info-find-member" style={s.heroAction} onPress={() => { setShowMemberSearch(v => !v); if (showMemberSearch) setMemberQuery(""); }}>
               <View style={[s.actionIcon, { backgroundColor: colors.info + "1F" }]}><Search size={18} color={colors.info} /></View>
               <Small color={colors.foreground} style={{ fontSize: 11, fontFamily: fonts.semibold }}>Find member</Small>
@@ -474,7 +501,7 @@ export default function ConversationInfo() {
           </View>
         </View>
 
-        {conv.is_group && (
+        {conv.is_group && !isPatient && (
           <Pressable testID="conv-info-duplicate" onPress={setupSimilarChannel} disabled={busy}>
             <Card style={{ flexDirection: "row", alignItems: "center", gap: 12, borderRadius: radii.lg, borderStyle: "dashed", borderColor: colors.primary + "4D", backgroundColor: colors.card + "99" }}>
               <View style={[s.controlIcon, { backgroundColor: colors.primary + "1A" }]}><Copy size={17} color={colors.primary} /></View>
@@ -516,8 +543,22 @@ export default function ConversationInfo() {
         onClose={() => setAddMemberOpen(false)}
         conversationId={String(id)}
         existingIds={participants.map((p) => p.id)}
-        onMemberAdded={(updated) => setConv((prev: any) => ({ ...prev, participant_ids: updated.participant_ids }))}
+        onMemberAdded={() => void refresh()}
+        mustConfirm={(person) => patientsWillSeeEachOther([person], participants)}
+        onConfirm={(person) => {
+          setAddMemberOpen(false);
+          askTogether(`Add ${person.full_name}`, async () => {
+            await api.post(`/conversations/${id}/members`, { user_ids: [person.id], patients_ok: true });
+            await refresh();
+          });
+        }}
       />
+
+      {together && (
+        <BlurCard testID="patients-together" icon={Users} tone={colors.violet} title={PATIENTS_TOGETHER.title} message={PATIENTS_TOGETHER.message} error={togetherError} busy={busy}
+          onBack={() => { if (!busy) setTogether(null); }}
+          actions={[{ label: together.label, go: () => void confirmTogether() }, { label: "Cancel", go: () => setTogether(null) }]} />
+      )}
 
       {reportOpen && (
         <View style={s.reportOverlay}>

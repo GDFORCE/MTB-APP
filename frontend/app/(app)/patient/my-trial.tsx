@@ -11,7 +11,7 @@ import { errorText } from "@/src/api/errorText";
 import { activeTrialId, fetchMyTrials } from "@/src/features/patient/myTrials";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
-import { visitDays, visitStatus } from "@/src/features/patient/visitStatus";
+import { journey, visitDays, visitStatus } from "@/src/features/patient/visitStatus";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
@@ -26,6 +26,7 @@ export default function MyTrial() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [undated, setUndated] = useState(0);   // visits to come without a date yet
 
   const load = useCallback(async () => {
     try {
@@ -33,6 +34,7 @@ export default function MyTrial() {
       const rows = Array.isArray(v.data) ? v.data : [];
       const trialId = activeTrialId(mine) || rows.find((row: any) => row.trial_id)?.trial_id;
       setVisits(rows);
+      setUndated(v.undated || 0);
       setEnrolled(Boolean(trialId));
       setTrial((Array.isArray(t.data) ? t.data : []).find((row: any) => row.id === trialId) || null);
       setError("");
@@ -45,11 +47,9 @@ export default function MyTrial() {
   useLive(load);
   useReconnect(load);
 
-  const completed = visits.filter(v => v.status === "completed").length;
-  const total = visits.length;
   const next = [...visits].filter(v => v.status === "upcoming" || v.status === "scheduled")
     .sort((a, b) => String(a.scheduled_date || "").localeCompare(String(b.scheduled_date || "")))[0];
-  const pct = total ? Math.round((completed / total) * 100) : 0;
+  const { pct, text: progress } = journey(visits, undated);
   const trialLine = trial ? [trial.protocol_id, trial.condition].filter(Boolean).join(" · ") : "";
 
   return (
@@ -61,11 +61,11 @@ export default function MyTrial() {
         <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
             <Eyebrow color={colors.white}>Your journey</Eyebrow>
-            <Body weight="700" color={colors.primaryFg}>{pct}%</Body>
+            {!loading && <Body weight="700" color={colors.primaryFg}>{pct}%</Body>}
           </View>
           <View style={s.barTrack}><View style={[s.barFill, { width: `${pct}%` }]} /></View>
           <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 8 }}>
-            <Small color={colors.white}>{total ? `${completed} of ${total} visits done` : "Schedule pending"}</Small>
+            <Small color={colors.white}>{progress || (loading ? "Loading your visits…" : "Schedule pending")}</Small>
             {next && <Small color={colors.white}>Next · {next.name}</Small>}
           </View>
         </LinearGradient>
@@ -130,6 +130,9 @@ export default function MyTrial() {
             </Pressable>
           );
         })}
+        {!loading && visits.length > 0 && undated > 0 ? (
+          <Small testID="more-visits" style={{ textAlign: "center", marginTop: 6 }}>More visits will follow. They show here when your study team sets the dates.</Small>
+        ) : null}
       </ScrollView>
       <PatientBottomNav active="visits" />
     </ScreenContainer>

@@ -11,7 +11,7 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "test:api-cache": "node --experimental-strip-types --test tests/api-cache.test.ts",
-    "test:brief": "node --experimental-strip-types --test tests/clinical-attention.test.ts tests/visit-update.test.ts tests/trial-filters.test.ts tests/brief-conditions.test.ts tests/brief-record.test.ts tests/visit-days.test.ts tests/org-admin.test.ts tests/brief-event-dates.test.ts tests/brief-pages.test.ts tests/audit-trail.test.ts tests/notice.test.ts tests/api-cache.test.ts tests/offline.test.ts",
+    "test:brief": "node --experimental-strip-types --test tests/clinical-attention.test.ts tests/visit-update.test.ts tests/trial-filters.test.ts tests/brief-conditions.test.ts tests/brief-record.test.ts tests/visit-days.test.ts tests/org-admin.test.ts tests/brief-event-dates.test.ts tests/brief-pages.test.ts tests/audit-trail.test.ts tests/notice.test.ts tests/api-cache.test.ts tests/offline.test.ts tests/chat-groups.test.ts tests/gone-chat.test.ts tests/role-screens.test.ts tests/invited.test.ts tests/site-file.test.ts",
     "test:visit-timing": "node --experimental-strip-types --test tests/visit-timing.test.ts",
     "test:uctsm-presentation": "node --experimental-strip-types --test tests/uctsm-presentation.test.ts",
     "check:actions": "node ./scripts/action-map-check.js",

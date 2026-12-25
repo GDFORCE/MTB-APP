@@ -11,6 +11,9 @@ export const roleOne = (role: string) => ROLES[role]?.one ?? role.toUpperCase();
 export const roleMany = (role: string) => ROLES[role]?.many ?? role.toUpperCase();
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** "3 patients and 1 waiting patient invitation"; empty when there is nothing to hand over. */
+export const looksAfter = ({ patients, waiting }: { patients: number; waiting: number }) =>
+  [patients && plural(patients, "patient"), waiting && plural(waiting, "waiting patient invitation")].filter(Boolean).join(" and ");
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
 
 export const initials = (name: string) => name.replace(/^(Dr|Mr|Mrs|Ms)\.?\s+/i, "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";

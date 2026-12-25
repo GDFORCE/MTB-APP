@@ -1,5 +1,5 @@
 // "My organization" on Trial Access: the PIs and CRCs of the same organization who were picked to view a trial.
-//   list ... GET    /trial-shares   {people: [person], trials: [{id, protocol_id, title, shared: [person], people_ids}]}
+//   list ... GET    /trial-shares   {people: [person], trials: [{id, protocol_id, title, shared_by, shared: [person], people_ids}]}
 //   add .... POST   /trials/{id}/shares   {user_ids}
 //   stop ... DELETE /trials/{id}/shares/{user_id}
 import React, { useCallback, useEffect, useMemo, useState } from "react";
@@ -11,7 +11,8 @@ import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
 
 type Person = { id: string; full_name?: string; role: "pi" | "crc"; designation?: string };
 // people_ids: who can still be added (they cannot open the trial yet).
-type SharedTrial = { id: string; protocol_id?: string; title?: string; shared: Person[]; people_ids: string[] };
+// shared_by: the other organization this trial belongs to, when it was shared with ours.
+type SharedTrial = { id: string; protocol_id?: string; title?: string; shared_by?: string; shared: Person[]; people_ids: string[] };
 type Shares = { people: Person[]; trials: SharedTrial[] };
 type Role = "all" | "pi" | "crc";
 
@@ -59,6 +60,7 @@ function TrialCard({ trial, people, reload }: { trial: SharedTrial; people: Pers
         <View style={{ flex: 1, minWidth: 0 }}>
           <Body weight="700" numberOfLines={1}>{trialName}</Body>
           {trial.protocol_id && trial.title ? <Small numberOfLines={1} style={{ marginTop: 1 }}>{trial.title}</Small> : null}
+          {trial.shared_by ? <Small testID={`given-by-${trial.id}`} numberOfLines={1} color={colors.primary} style={{ marginTop: 2 }}>Shared with us by {trial.shared_by}</Small> : null}
         </View>
         <Pressable testID={`share-trial-${trial.id}`} accessibilityRole="button" accessibilityLabel={`Share ${trialName}`} onPress={() => setPicking(true)} hitSlop={6} style={s.add}>
           <UserPlus size={15} color={colors.primary} /><Small weight="700" color={colors.primary}>Share</Small>
@@ -72,7 +74,7 @@ function TrialCard({ trial, people, reload }: { trial: SharedTrial; people: Pers
           </Pressable>
         </View>
       ))}</View> : <Small style={{ marginTop: 8 }}>Not shared with anyone</Small>}
-      {picking ? <PickSheet people={people.filter((person) => trial.people_ids.includes(person.id))} trialId={trial.id} trialName={trialName} onClose={() => setPicking(false)} onDone={async () => { setPicking(false); await reload(); }} /> : null}
+      {picking ? <PickSheet people={people.filter((person) => trial.people_ids.includes(person.id))} trialId={trial.id} trialName={trialName} owner={trial.shared_by} onClose={() => setPicking(false)} onDone={async () => { setPicking(false); await reload(); }} /> : null}
       {removing ? <RemoveSheet person={removing} trialId={trial.id} trialName={trialName} onClose={() => setRemoving(null)} onDone={async () => { setRemoving(null); await reload(); }} /> : null}
     </View>
   );
@@ -114,7 +116,7 @@ const ErrorLine = ({ text }: { text: string }) => text ? (
 
 type SheetProps = { trialId: string; trialName: string; onClose: () => void; onDone: () => Promise<void> };
 
-function PickSheet({ people, trialId, trialName, onClose, onDone }: SheetProps & { people: Person[] }) {
+function PickSheet({ people, trialId, trialName, owner, onClose, onDone }: SheetProps & { people: Person[]; owner?: string }) {
   const [picked, setPicked] = useState<string[]>([]);
   const [role, setRole] = useState<Role>("all");
   const [search, setSearch] = useState("");
@@ -138,7 +140,7 @@ function PickSheet({ people, trialId, trialName, onClose, onDone }: SheetProps &
 
   return (
     <Sheet title={`Share ${trialName}`} busy={busy} onClose={onClose}>
-      <Small style={s.explain}>Only the people you pick can open it. They can view the trial, but can’t edit it or add patients.</Small>
+      <Small style={s.explain}>Only the people you pick can open it. They can view the trial, but can’t edit it or add patients.{owner ? ` They don’t see the patients of ${owner}.` : ""}</Small>
       <View style={s.search}>
         <Search size={17} color={colors.mutedFg} />
         <TextInput testID="share-search" value={search} onChangeText={setSearch} placeholder="Search by name" placeholderTextColor={colors.mutedFg} style={s.searchInput} />

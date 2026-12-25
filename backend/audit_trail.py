@@ -27,6 +27,8 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 
+import local_day
+
 # ── Where a request comes from ───────────────────────────────────────────────
 _client: ContextVar[Dict[str, str]] = ContextVar("audit_client", default={})
 
@@ -74,9 +76,11 @@ class ClientInfoMiddleware:
             return await self.app(scope, receive, send)
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers") or []}
         token = _client.set({"ip": _ip(headers, (scope.get("client") or ("",))[0] or ""), "device": _device(headers)})
+        day = local_day.begin(headers.get(local_day.HEADER))
         try:
             await self.app(scope, receive, send)
         finally:
+            local_day.end(day)
             _client.reset(token)
 
 
@@ -99,14 +103,15 @@ TITLES = {
     "account.terms_accept": "Terms accepted", "contact.change": "Phone or email changed",
     "support.request": "Support request sent", "support.reply": "Replied to support",
     "notifications.read_all": "Notifications marked as read",
-    "patient.enroll": "Patient added", "patient.invite": "Patient invited", "patient.brief_record": "Patient record updated",
-    "patient.uctsm_reconcile": "Patient schedule rebuilt", "patient.view": "Patient record opened",
+    "patient.enroll": "Patient added", "patient.staff_change": "Patient given to a colleague", "patient.invite": "Patient invited", "patient.brief_record": "Patient record updated",
+    "patient.uctsm_reconcile": "Patient schedule rebuilt", "patient.view": "Patient record opened", "patient.contact_change": "Phone or email changed by the patient",
     "visit.patch": "Trial visit updated", "visit_instance.patch": "Visit updated",
     "visit_instance.add_unscheduled": "Unscheduled visit added", "visit_instance.delete_unscheduled": "Unscheduled visit removed",
     "visit_instance.task_complete": "Visit task completed", "visit_instance.task_reopen": "Visit task reopened",
     "visit_instance.comment_add": "Visit comment added", "medication.create": "Medicine prescribed", "dose.log": "Dose recorded",
     "trial.create": "Trial added", "trial.update": "Trial details changed", "trial.site_add": "Site added to trial",
-    "trial.site_import": "Sites imported", "trial.extract_details": "Protocol details read",
+    "trial.site_pi_change": "PI of a site changed", "trial.site_remove": "Site removed from trial",
+    "trial.site_import": "Sites imported", "trial.site_file_read": "Site file read", "trial.extract_details": "Protocol details read",
     "trial.extract_protocol": "Protocol read", "trial.extract_schedule": "Visit schedule read",
     "trial.consume_protocol_extraction": "Protocol schedule used", "trial.uctsm_link": "Schedule linked",
     "trial.uctsm_schedule_build": "Schedule built", "trial.share": "Trial shared", "trial.unshare": "Trial sharing stopped",
@@ -121,18 +126,21 @@ TITLES = {
     "org.member_assign_site": "Member given a site", "team.member_update": "Member details changed",
     "team.member_remove": "Member removed", "org.site_add": "Hospital added", "org.site_remove": "Hospital removed",
     "org.ownership_transfer_start": "Ownership transfer started", "org.ownership_transfer_accept": "Ownership accepted",
-    "org.ownership_transfer_decline": "Ownership declined", "org.delegation_request": "Asked to add trials",
+    "org.ownership_transfer_decline": "Ownership declined", "org.ownership_transfer_cancel": "Ownership transfer cancelled",
+    "org.delegation_request": "Asked to add trials",
     "org.trial_edit": "Trial details changed", "org.trial_archive": "Trial archived", "org.trial_unarchive": "Trial brought back",
     "org.trial_access_request": "Asked for a trial", "org.trial_access_share": "Trial shared with an organization",
     "org.trial_access_grant": "Trial access allowed", "org.trial_access_reject": "Trial access declined",
     "org.trial_access_revoke": "Trial access removed", "invitation.create": "Invitation sent",
     "invitation.resend": "Invitation sent again", "invitation.cancel": "Invitation cancelled",
-    "invitation.accept": "Invitation accepted", "conversation.add_members": "Chat members added",
+    "invitation.accept": "Invitation accepted", "conversation.add_members": "Chat members added", "conversation.patient_group": "Group chat with patients made",
+    "conversation.message_patients": "Message sent to many patients", "conversation.join_link": "Joined a group by its link",
     "conversation.report": "Chat reported", "authorization.grant": "Permission given", "authorization.revoke": "Permission removed",
     "authorization.denied": "Action not allowed", "emergency.request": "Emergency access asked",
     "emergency.approve": "Emergency access approved", "emergency.deny": "Emergency access refused",
-    "emergency.end": "Emergency access ended", "emergency.read": "Patient details read in an emergency",
-    "admin.user_create": "User added", "admin.user_status": "User status changed", "admin.user_unlock": "User unlocked",
+    "emergency.end": "Emergency access ended", "emergency.cancel": "Emergency access request cancelled", "emergency.read": "Patient details read in an emergency",
+    "admin.user_create": "User added", "admin.admin_create": "MTB admin added",
+    "admin.password_check_failed": "Wrong password for an admin change", "admin.user_status": "User status changed", "admin.user_unlock": "User unlocked",
     "admin.user_force_logout": "User signed out by admin", "admin.user_reset_password": "Password reset sent",
     "admin.users_export": "User list downloaded", "admin.audit_export": "Audit trail downloaded",
     "admin.org_create": "Organization added", "admin.org_update": "Organization changed", "admin.org_merge": "Organizations merged",
@@ -345,7 +353,8 @@ def create_router(current_user: Callable[..., Any], *, db: Any, find_org: Callab
             near = own or kind in ("admin", "hospital") or (kind == "network" and (r.get("org") or "") == (user.get("organization") or "").strip())
             return {
                 "id": r.get("id"), "at": r.get("created_at"), "area": area_of(action), "action": action,
-                "title": (clinical and r.get("private_title")) or r.get("title") or title_of(action),
+                "title": (clinical and r.get("private_title")) or r.get("title") or (
+                    "Joined the study" if action == "patient.enroll" and r.get("role") == "patient" else title_of(action)),
                 "failed": r.get("status") in FAILED, "mine": own,
                 "who": who or "System", "who_id": r.get("user_id") or NONE, "role": r.get("role") or "", "org": r.get("org") or "",
                 "patient": patient_label(by_id.get(pid), pid) if pid else "", "patient_id": pid or "",
@@ -488,14 +497,13 @@ def workbook(items: List[dict], zone: Any, zone_name: str) -> bytes:
     heads = [f"When ({zone_name})", "Who", "Role", "Organization", "Action", "Result", "Trial", "Patient", "What changed", "Reason", "Phone or browser", "IP address"]
     sheet.append(heads)
     clean = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-    for i in items:
+    for row, i in enumerate(items, 2):
         changed = "; ".join(f"{c['what']}: {c['from']} -> {c['to']}" if c["from"] else f"{c['what']}: {c['to']}" if c["to"] else c["what"]
                             for c in i["changes"])
-        sheet.append([""] * len(heads))
         for column, value in enumerate([i["at"].astimezone(zone).strftime("%Y-%m-%d %H:%M:%S"), i["who"], i["role"], i["org"], i["title"],
                                         "Failed" if i["failed"] else "Done", i["trial"], i["patient"], changed, i["reason"],
                                         i["device"], i["ip"]], 1):
-            cell = sheet.cell(sheet.max_row, column)
+            cell = sheet.cell(row, column)      # never sheet.max_row here: it reads the whole sheet for every cell
             cell.value = clean.sub("", str(value))[:32000]
             cell.data_type = "s"                          # text that starts with "=" stays text
     for column, width in zip("ABCDEFGHIJKL", (22, 24, 10, 26, 32, 9, 18, 20, 48, 28, 28, 18)):

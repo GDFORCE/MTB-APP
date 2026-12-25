@@ -8,6 +8,7 @@ import * as Notifications from "expo-notifications";
 import { useRouter } from "expo-router";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { showNoticeTrial } from "@/src/features/patient/myTrials";
 import { registerForPush, removeMedicineAlarms, targetOf, type NoticeTarget } from "./index";
 
 export function NotificationsBridge() {
@@ -29,7 +30,8 @@ export function NotificationsBridge() {
       if (handled.current === id) return;
       handled.current = id;
       if (t.notificationId) api.post(`/notifications/${t.notificationId}/read`).catch(() => undefined);
-      if (t.route) router.push({ pathname: t.route as any, params: t.params || {} });
+      const route = t.route;
+      if (route) void showNoticeTrial(route, t.params).then(() => router.push({ pathname: route as any, params: t.params || {} }));
     };
     Notifications.getLastNotificationResponseAsync().then((r) => {
       if (r) open(targetOf(r), r.notification.request.identifier);

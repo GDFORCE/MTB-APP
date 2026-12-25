@@ -3,7 +3,7 @@
 
 export type FilterTrial = {
   protocol_id?: string; title?: string; condition?: string; drug?: string; site_names?: string[];
-  phase?: string; status?: string; recruitment_status?: string; sponsor_name?: string; created_at?: string | null;
+  phase?: string; status?: string; recruitment_status?: string; archived?: boolean; sponsor_name?: string; created_at?: string | null;
 };
 export type FilterGroup = "status" | "phase" | "sponsor";
 /** The chosen values of each group; an empty group lets every trial through. */
@@ -22,7 +22,7 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** What a trial says for a group, as the protocol or sponsor wrote it. A trial with no status counts as Active, as on its card. */
 export function labelOf(trial: FilterTrial, group: FilterGroup): string {
-  if (group === "status") return capital(tidy(trial.recruitment_status || trial.status).replace(/_/g, " ") || "Active");
+  if (group === "status") return trial.archived ? "Archived" : capital(tidy(trial.recruitment_status || trial.status).replace(/_/g, " ") || "Active");
   return tidy(group === "phase" ? trial.phase : trial.sponsor_name) || NOT_STATED;
 }
 /** Two spellings are one choice only when they differ in capitals or spaces. */

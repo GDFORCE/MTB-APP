@@ -12,9 +12,12 @@ type AddMemberSheetProps = {
   existingIds: string[];
   autoFocusSearch?: boolean;
   onMemberAdded: (updatedConversation: any) => void;
+  /** Someone the person must confirm first (a second patient): the page asks, not this sheet. */
+  mustConfirm?: (person: any) => boolean;
+  onConfirm?: (person: any) => void;
 };
 
-export function AddMemberSheet({ visible, onClose, conversationId, existingIds, autoFocusSearch, onMemberAdded }: AddMemberSheetProps) {
+export function AddMemberSheet({ visible, onClose, conversationId, existingIds, autoFocusSearch, onMemberAdded, mustConfirm, onConfirm }: AddMemberSheetProps) {
   const [query, setQuery] = useState("");
   const [candidates, setCandidates] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
@@ -38,8 +41,9 @@ export function AddMemberSheet({ visible, onClose, conversationId, existingIds, 
       const r = await api.post(`/conversations/${conversationId}/members`, { user_ids: [userId] });
       setAddedIds((prev) => [...prev, userId]);
       onMemberAdded(r.data);
-    } catch {
-      setLoadError("Couldn't add that person. Try again.");
+    } catch (e: any) {
+      const detail = e?.response?.data?.detail;
+      setLoadError(typeof detail === "string" ? detail : "Couldn't add that person. Try again.");
     } finally {
       setAddingId(null);
     }
@@ -84,7 +88,7 @@ export function AddMemberSheet({ visible, onClose, conversationId, existingIds, 
                 key={u.id}
                 testID={`add-member-${u.id}`}
                 disabled={!!addingId}
-                onPress={() => addMember(u.id)}
+                onPress={() => mustConfirm?.(u) && onConfirm ? onConfirm(u) : addMember(u.id)}
                 style={{ flexDirection: "row", alignItems: "center", paddingVertical: 10, gap: 10, opacity: addingId && addingId !== u.id ? 0.6 : 1 }}
               >
                 <View style={s.avatar}><Small weight="700" color={colors.primary}>{u.avatar_initials}</Small></View>

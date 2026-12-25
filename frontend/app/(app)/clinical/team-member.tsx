@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   Linking,
   Pressable,
   ScrollView,
@@ -26,6 +25,7 @@ import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
 import { Body, Button, Card, Small } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
+import { HandoverSheet } from "@/src/features/org-admin/HandoverSheet";
 import { sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
 
 type Member = {
@@ -95,6 +95,7 @@ export default function TeamMemberDetail() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [removing, setRemoving] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -153,32 +154,6 @@ export default function TeamMemberDetail() {
     } finally {
       setSaving(false);
     }
-  };
-
-  const remove = () => {
-    if (!member || !canRemove) return;
-    Alert.alert(
-      "Remove organization member?",
-      `${member.full_name || member.email || "This member"} will be signed out and can no longer use the app.`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Remove",
-          style: "destructive",
-          onPress: async () => {
-            try {
-              await api.delete(`/team/${member.id}`);
-              router.back();
-            } catch (err: any) {
-              setError(
-                err?.response?.data?.detail
-                || "Couldn't remove this member.",
-              );
-            }
-          },
-        },
-      ],
-    );
   };
 
   const headerAction = useMemo(() => {
@@ -319,13 +294,21 @@ export default function TeamMemberDetail() {
           )}
 
           {canRemove && mode === "view" ? (
-            <Pressable testID="member-remove" onPress={remove} style={s.remove}>
+            <Pressable testID="member-remove" onPress={() => setRemoving(true)} style={s.remove}>
               <Trash2 size={16} color={colors.destructive} />
               <Small color={colors.destructive}>Remove from organization</Small>
             </Pressable>
           ) : null}
         </ScrollView>
       )}
+      {removing && member ? (
+        <HandoverSheet
+          name={member.full_name || member.email || "This member"} path={`/team/${member.id}`} onClose={() => setRemoving(false)}
+          leaving={{ title: `Remove ${member.full_name || member.email || "this member"}?`, button: "Remove",
+            message: "They are signed out and can no longer use the app. Their work stays in the records." }}
+          onDone={() => router.back()}
+        />
+      ) : null}
     </ScreenContainer>
   );
 }

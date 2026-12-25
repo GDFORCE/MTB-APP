@@ -13,6 +13,27 @@ export function visitStatus(visit: { status?: string; due?: boolean }): { label:
   }
 }
 
+/** How far a patient is. `undated`: visits to come without a date yet. They are not on the list, so the words say that
+ * more is coming instead of "1 of 1 visits done". A cancelled visit no longer counts. */
+export function journey(visits: { status?: string }[], undated = 0): { pct: number; text: string } {
+  const done = visits.filter((v) => v.status === "completed").length;
+  const listed = visits.filter((v) => v.status !== "cancelled").length;
+  const all = listed + undated;
+  const word = (n: number) => (n === 1 ? "visit" : "visits");
+  return {
+    pct: all ? Math.round((done / all) * 100) : 0,
+    text: !all ? "" : undated ? `${done} ${word(done)} done · more to come` : `${done} of ${listed} ${word(listed)} done`,
+  };
+}
+
+/** Whole days from today (this phone's date) to a visit's day, or null without a day. Counted between calendar days:
+ * counting hours from now gave one day too many between midnight and 05:30 in India. */
+export function daysUntil(iso?: string | null, today = new Date()): number | null {
+  const day = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso || "");
+  if (!day) return null;
+  return Math.round((Date.UTC(+day[1], +day[2] - 1, +day[3]) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86_400_000);
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** The days a visit still to come may take place, in a patient's words, or "" when there is no choice of days. */

@@ -12,10 +12,10 @@ import { FOCUS as G } from "@/src/features/common/focus";
 import { Banner, s as fs, SectionHead } from "@/src/features/common/forms";
 import { deviceToday, type ProgramPatient } from "@/src/features/brief/recordApi";
 import { DateField, ValueField } from "@/src/features/brief/RecordViews";
-import { addInput, addVisit, dmyToIso, removeInput, removeVisit, short, type ProgramRecord } from "@/src/features/brief/record";
+import { addInput, addVisit, answerText, dmyToIso, removeInput, removeVisit, short, type ProgramRecord } from "@/src/features/brief/record";
 import { eventEntries } from "./visitUpdate";
 import { BriefTimeline, CardGroup, InputCard } from "./BriefTimeline";
-import { eventRows, eventsAtVisit, generalInputs, inputLabel, isEventDay, isoToDmy, participationOver, patientSections, pendingEventDates, plain, shortDate, type BOutline, type BResult, type BRow } from "./timeline";
+import { eventRows, eventsAtVisit, generalInputs, inputLabel, isEventDay, isoToDmy, neededDates, participationOver, patientSections, pendingEventDates, plain, shortDate, type BOutline, type BResult, type BRow } from "./timeline";
 
 /** "Needed: consent_signed for V2" -> "Enter consent signed (for V2)"; other notes in plain words. */
 const plainNote = (n: string) => {
@@ -58,7 +58,7 @@ export function BriefPatientView({ data, loadError, canEdit, onBack, onHistory, 
   const laid = o && data && !data.schedule.error ? patientSections(o, data.schedule as BResult) : null;
   const answered = (id: string) => {
     const e = data?.record.inputs[id];
-    return e?.length ? `${String(e[e.length - 1].value)} (${short(e[e.length - 1].date)})` : null;
+    return e?.length ? answerText(e[e.length - 1].value, e[e.length - 1].date) : null;
   };
   // Once participation is over (e.g. answered "not eligible"), nothing new is asked: only answers already given stay,
   // so a wrong one can be changed, and no events or visits are offered.
@@ -115,7 +115,9 @@ export function BriefPatientView({ data, loadError, canEdit, onBack, onHistory, 
     : next ? `Next: ${next.name} on ${next.day} ${next.mon}` : data.schedule.ended?.date ? `Ended on ${shortDate(data.schedule.ended.date)}`
     : data.patient.full_name || data.patient.subject_id || "Schedule";
   const sched = data?.schedule as BResult | undefined;
-  const general = o ? stillAsked(generalInputs(o, sched?.notAsked ?? [], sched?.askedAt ?? {})) : [];
+  const loose = o ? stillAsked(generalInputs(o, sched?.notAsked ?? [], sched?.askedAt ?? {})) : [];
+  const needed = o && data && !over ? neededDates(o, loose, sched?.pending, data.record.inputs) : [];
+  const general = loose.filter((i) => !needed.some((n) => n.input.id === i.id));   // each is asked in one place
   const events = o?.events ?? [];
   const pending = o && data ? pendingEventDates(o, data.record.inputs) : [];
   // The events grouped by what they do, so the list reads at a glance.
@@ -234,8 +236,12 @@ export function BriefPatientView({ data, loadError, canEdit, onBack, onHistory, 
       {!!data.schedule.error && <View style={fs.banners}><Banner tone="red" title="The schedule could not be worked out." text={data.schedule.error} /></View>}
       {data.schedule.ended && <View style={fs.banners}><Banner tone="violet" title={`Participation ends on ${short(data.schedule.ended.date || "")}.`} text={plain(data.schedule.ended.why, 90) + (over ? " Nothing more is asked for this patient; answers already entered can still be changed." : "")} /></View>}
 
-      {canEdit && !over && pending.length > 0 && <View style={{ marginTop: 12, gap: 8 }} testID="brief-pending-dates">
+      {canEdit && !over && needed.length + pending.length > 0 && <View style={{ marginTop: 12, gap: 8 }} testID="brief-pending-dates">
         <Text style={st.recordTitle}>Still to enter</Text>
+        {needed.map((n) => <View key={n.input.id} style={{ gap: 4 }} testID={`brief-needed-${n.input.id}`}>
+          <Text style={fs.meta}>{`${n.visits} ${n.visits === 1 ? "visit has" : "visits have"} no date until this is entered.`}</Text>
+          {card(n.input, false)}
+        </View>)}
         {pending.map((p) => <View key={`${p.event}-${p.input.id}`} style={{ gap: 4 }} testID={`brief-pending-${p.input.id}`}>
           <Text style={fs.meta}>{`For the ${plain(p.eventName, 40).toLowerCase()} on ${short(p.eventDate)}. Visits that depend on it have no date until it is entered.`}</Text>
           <InputCard input={p.input} inset={false} saving={saving}
@@ -274,7 +280,7 @@ export function BriefPatientView({ data, loadError, canEdit, onBack, onHistory, 
               <Text style={[fs.bannerAction, { color: G.accent }]}>Remove</Text></Pressable>
           </View>))}
           {Object.entries(data.record.inputs).flatMap(([iid, entries]) => entries.map((e, i) => <View key={`${iid}.${i}`} style={fs.line}>
-            <Text style={fs.lineLabel}>{`${o ? inputLabel({ id: iid } as any) : iid}: ${String(e.value)} (${short(e.date)})`}</Text>
+            <Text style={fs.lineLabel}>{`${o ? inputLabel({ id: iid } as any) : iid}: ${answerText(e.value, e.date)}`}</Text>
             <Pressable accessibilityRole="button" disabled={saving} onPress={() => void save((r) => removeInput(r, iid, i))} hitSlop={8}>
               <Text style={[fs.bannerAction, { color: G.accent }]}>Remove</Text></Pressable>
           </View>))}

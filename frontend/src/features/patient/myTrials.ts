@@ -14,4 +14,10 @@ export async function fetchMyTrials(): Promise<MyTrials> {
 export const activeTrialId = (mine: MyTrials | null) => mine?.trials.find((trial) => trial.active)?.trial_id;
 
 export const showTrial = (patientId: string) => api.put(`/me/trials/${patientId}/active`);
+/** Before a notice opens one of the patient's screens: show the study the notice is about, also in the screens around it. */
+export async function showNoticeTrial(pathname: string, params?: Record<string, string>): Promise<void> {
+  if (!params?.patient || !/\/patient\//.test(pathname)) return;
+  // Without internet the screen still opens after 3 seconds; an opened visit asks for its own study anyway.
+  await Promise.race([showTrial(params.patient).catch(() => undefined), new Promise((done) => setTimeout(done, 3000))]);
+}
 export const joinTrial = (invitationId: string) => api.post(`/me/trials/invitations/${invitationId}/accept`);

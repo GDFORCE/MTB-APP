@@ -9,6 +9,7 @@ import { ChevronLeft } from "lucide-react-native";
 import { colors, spacing, radii, fonts, shadows } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { settingSaved, settingSaving } from "@/src/hooks/use-calendar-settings";
 
 // ── Preference shape (server keys) ───────────────────────────────────────────
 // The same keys the rest of the app reads (2026-12-22): the calendars open in calendar_default_view and start the
@@ -146,6 +147,7 @@ export default function CalendarSettings() {
     const prev = prefs[key];
     if (prev === value) return;
     setPrefs((p) => ({ ...p, [key]: value }));
+    settingSaving(key, value);
     try {
       await api.patch("/preferences", { [key]: value });
     } catch {
@@ -153,6 +155,8 @@ export default function CalendarSettings() {
       // value must still equal what THIS request optimistically set.
       setPrefs((p) => (p[key] === value ? { ...p, [key]: prev } : p));
       showToast("Couldn't save. Please try again.");
+    } finally {
+      settingSaved(key, value);
     }
   }, [prefs, showToast]);
 

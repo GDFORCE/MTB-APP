@@ -27,6 +27,8 @@ _os.environ.setdefault("NOTIFY_EMAIL", "0")
 _os.environ.setdefault("MSG91_INVITE_TEMPLATE_ID", "")
 # Test accounts are made without a code (POST /auth/register); a running server refuses it.
 _os.environ.setdefault("LEGACY_REGISTER", "1")
+# Remote audit is switched off in the app (2026-12-25); its own tests still run.
+_os.environ.setdefault("REMOTE_AUDIT_ENABLED", "true")
 
 import asyncio
 import os

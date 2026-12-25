@@ -58,8 +58,10 @@ def test_event_days_are_not_decisions():
     assert got["decisions"] == []
 
 
-def test_nothing_after_participation_ended_or_on_error():
-    assert not any(bs.attention(BRIEF, result(ended={"date": "2026-12-15"})).values())
+def test_only_visits_after_participation_ended_and_nothing_on_error():
+    # The visits the protocol wants after the end (2026-12-24) are still to be done; questions are not asked any more.
+    got = bs.attention(BRIEF, result(ended={"date": "2026-12-15"}, pending=[{"input": "consent_date", "neededFor": []}]))
+    assert [v["visit"] for v in got["today"]] == ["V3", "V4"] and got["decisions"] == []
     assert not any(bs.attention(BRIEF, {"asOf": "2026-12-19", "error": "x", "visits": []}).values())
 
 

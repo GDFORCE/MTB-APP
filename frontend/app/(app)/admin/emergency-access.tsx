@@ -95,6 +95,18 @@ export default function AdminEmergencyAccess() {
   }, [toastAnim]);
   useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
+  // Leaving this page never ends the access: the running session, or the request still waiting, is shown again.
+  const [finding, setFinding] = useState(true);
+  useEffect(() => {
+    let on = true;
+    api.get<{ request?: EmergencyRequest | null; session?: Session | null }>("/admin/emergency/current").then(({ data }) => {
+      if (!on || !data.request) return;
+      setRequest(data.request);
+      if (data.session) { setSession(data.session); setStep(3); } else setStep(2);
+    }).catch(() => { if (on) showToast("Couldn't check for a running session"); }).finally(() => { if (on) setFinding(false); });
+    return () => { on = false; };
+  }, [showToast]);
+
   const canSubmit = !!category && reasonText.trim().length >= 10;
 
   const loadInbox = useCallback(async () => {
@@ -208,6 +220,19 @@ export default function AdminEmergencyAccess() {
     setRequest(null); setSession(null); setLog([]); setRemaining(0);
   };
 
+  const cancelRequest = async () => {
+    if (!request) return;
+    setBusy(true);
+    try {
+      await api.post(`/admin/emergency/requests/${request.id}/cancel`);
+      showToast("Request cancelled");
+      resetFlow();
+    } catch (e) {
+      showToast(errMsg(e, "Couldn't cancel the request"));
+      await pollRequest(true);      // it may have been answered in the meantime
+    } finally { setBusy(false); }
+  };
+
   const endSession = async () => {
     if (!session) return;
     setBusy(true);
@@ -226,7 +251,7 @@ export default function AdminEmergencyAccess() {
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <Hero onMenu={open} />
 
-        <View style={{ marginTop: -20, paddingHorizontal: 16, gap: 14 }}>
+        <View style={{ marginTop: 14, paddingHorizontal: 16, gap: 14 }}>
           <View style={em.warnBanner}>
             <AlertTriangle size={20} color={C.destructive} />
             <View style={{ flex: 1 }}>
@@ -245,7 +270,7 @@ export default function AdminEmergencyAccess() {
             </Pressable>
           </View>
 
-          {mode === "request" ? (
+          {mode === "request" && finding ? <ActivityIndicator color={C.primary} style={{ marginVertical: 24 }} /> : mode === "request" ? (
             <>
               <Stepper step={step} />
 
@@ -312,7 +337,7 @@ export default function AdminEmergencyAccess() {
                     <Pressable onPress={() => pollRequest(false)} style={[em.ghostBtn, { flex: 1 }]}>
                       <RefreshCcw size={14} color={C.mutedFg} /><RNText style={em.ghostBtnTxt}>Refresh</RNText>
                     </Pressable>
-                    <Pressable onPress={resetFlow} style={[em.ghostBtn, { flex: 1 }]}><RNText style={em.ghostBtnTxt}>Cancel</RNText></Pressable>
+                    <Pressable testID="emergency-cancel" disabled={busy} onPress={cancelRequest} style={[em.ghostBtn, { flex: 1, opacity: busy ? 0.5 : 1 }]}><RNText style={em.ghostBtnTxt}>Cancel request</RNText></Pressable>
                   </View>
                 </View>
               )}

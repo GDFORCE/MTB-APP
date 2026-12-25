@@ -21,6 +21,7 @@ import * as DocumentPicker from "expo-document-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   CalendarDays,
   Check,
@@ -80,6 +81,8 @@ type Trial = {
   /** "view": another organization, or a colleague, shared this trial with the reader. */
   access?: "full" | "view";
   shared_by?: string;
+  /** Read only for everyone until its administrator brings it back. */
+  archived?: boolean;
   created_at?: string;
   updated_at?: string;
   updated_by_name?: string;
@@ -310,13 +313,15 @@ export default function TrialSummary() {
   );
   const sponsorLike = user?.role === "sponsor" || user?.role === "cro";
   const viewOnly = trial?.access === "view";
-  // Opened because our people have patients in it: the numbers below are theirs, not the whole trial's.
-  const ownOnly = viewOnly && !trial?.shared_by;
-  // SMO and Site never open a patient by name.
-  const noPatientPage = viewOnly || user?.role === "smo" || user?.role === "site";
-  const canAddPatient = !viewOnly && (user?.role === "pi" || user?.role === "crc");
-  const canEdit = !viewOnly && (sponsorLike || (user?.role === "pi" && trial?.created_by === user.id));
-  const canUpload = !viewOnly && (sponsorLike || user?.role === "pi" || user?.role === "crc");
+  const staff = user?.role === "pi" || user?.role === "crc";
+  // Hospital people see and count only their own organization's patients, unless the owner shared the trial with their
+  // organization; then its administrators see all of it.
+  const ownOnly = !sponsorLike && !(viewOnly && !!trial?.shared_by && (!staff || !!user?.org_admin));
+  // A shared trial and an archived one are only to read.
+  const works = !viewOnly && !trial?.archived;
+  const canAddPatient = works && (user?.role === "pi" || user?.role === "crc");
+  const canEdit = works && (sponsorLike || (user?.role === "pi" && trial?.created_by === user.id));
+  const canUpload = works && (sponsorLike || user?.role === "pi" || user?.role === "crc");
 
   // Doc 9 - a subject linked to the canonical engine opens the full schedule
   // there (activities, conditional requirements, confinement, anchor status)
@@ -544,12 +549,22 @@ export default function TrialSummary() {
           </Animated.View>
         )}
 
+        {trial.archived ? (
+          <View testID="archived" style={s.viewOnly}>
+            <Archive size={18} color={colors.warning} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.viewOnlyTitle}>Archived</Text>
+              <Text style={s.viewOnlyText}>Everything can still be read. Nothing can be changed and no patients can be added until the organization&apos;s administrator brings it back.</Text>
+            </View>
+          </View>
+        ) : null}
         {viewOnly ? (
           <View testID="view-only" style={s.viewOnly}>
             <Eye size={18} color={colors.primary} />
             <View style={{ flex: 1 }}>
               <Text style={s.viewOnlyTitle}>View only</Text>
-              <Text style={s.viewOnlyText}>{trial.shared_by ? `Shared by ${trial.shared_by}` : "Your organization has patients in this trial. Only those patients are shown."}</Text>
+              <Text style={s.viewOnlyText}>{!trial.shared_by ? "Your organization has patients in this trial. Only those patients are shown."
+                : `Shared by ${trial.shared_by}${ownOnly ? ". Only your own organization's patients are shown." : ""}`}</Text>
             </View>
           </View>
         ) : null}
@@ -559,7 +574,7 @@ export default function TrialSummary() {
               <View style={s.protocolPill}><Text style={s.protocol}>{trial.protocol_id}</Text></View>
               <View style={s.statusPill}>
                 <View style={s.statusDot} />
-                <Text style={s.statusText}>{trial.recruitment_status || trial.status || "Active"}</Text>
+                <Text style={s.statusText}>{trial.archived ? "Archived" : trial.recruitment_status || trial.status || "Active"}</Text>
               </View>
             </View>
             <Text style={s.heroTitle}>{trial.title}</Text>
@@ -593,9 +608,10 @@ export default function TrialSummary() {
           <Section
             title="Sites · Recruitment Status"
             icon={MapPin}
-            action={sponsorLike ? (
+            action={sponsorLike && works && user?.org_admin ? (
               <Pressable
-                onPress={() => router.push({ pathname: "/(app)/sponsor/sites", params: { trialId: trial.id } })}
+                testID="add-site"
+                onPress={() => router.push({ pathname: "/(app)/sponsor/sites", params: { add: "1", trialId: trial.id } })}
                 style={s.inlineAction}
               >
                 <Text style={s.inlineActionText}>Add Site</Text>
@@ -691,7 +707,8 @@ export default function TrialSummary() {
                   key={subject.id}
                   testID={`subject-${subject.id}`}
                   onPress={() => openSubject(subject)}
-                  disabled={noPatientPage || (sponsorLike && !subject.uctsm_patient_id)}
+                  // Only the patient's own PI and CRC open their page; a sponsor opens the de-identified schedule.
+                  disabled={sponsorLike ? !subject.uctsm_patient_id : !subject.can_open}
                   style={s.subjectCard}
                 >
                   <View style={s.between}>
@@ -701,7 +718,7 @@ export default function TrialSummary() {
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={s.subjectId}>{subject.subject_id}</Text>
-                        <Text style={s.subjectMeta}>{subject.site} · {subject.visits_completed} visits completed</Text>
+                        <Text style={s.subjectMeta}>{subject.site} · {subject.visits_completed} {subject.visits_completed === 1 ? "visit" : "visits"} completed</Text>
                       </View>
                     </View>
                     <View style={[
@@ -711,7 +728,7 @@ export default function TrialSummary() {
                           ? colors.destructive + "16"
                           : subjectStatus === "completed"
                             ? colors.info + "16"
-                            : subjectStatus === "withdrawn" || subjectStatus === "dropout"
+                            : subjectStatus === "withdrawn" || subjectStatus === "dropout" || subjectStatus === "ended"
                               ? colors.mutedFg + "22"
                               : colors.success + "18",
                       },
@@ -723,7 +740,7 @@ export default function TrialSummary() {
                             ? colors.destructive
                             : subjectStatus === "completed"
                               ? colors.info
-                              : subjectStatus === "withdrawn" || subjectStatus === "dropout"
+                              : subjectStatus === "withdrawn" || subjectStatus === "dropout" || subjectStatus === "ended"
                                 ? colors.mutedFg
                                 : colors.success,
                         },
@@ -736,7 +753,7 @@ export default function TrialSummary() {
                     <PatientField label="VISIT TYPE" value={visit?.visit_type || "—"} />
                     <PatientField label="VISIT DATE" value={scheduledDateLabel(visit?.scheduled_date)} />
                   </View>
-                  {!noPatientPage && (subject.uctsm_patient_id || !sponsorLike) && (
+                  {(sponsorLike ? !!subject.uctsm_patient_id : subject.can_open) && (
                     <View style={s.subjectVisits}>
                       <Text style={s.viewScheduleLink}>
                         {subject.uctsm_patient_id || subject.brief_schedule ? "View protocol schedule ›" : "View patient ›"}

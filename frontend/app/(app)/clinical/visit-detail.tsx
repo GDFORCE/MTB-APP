@@ -8,6 +8,7 @@ import { Eyebrow, H1, Body, Small, Card, Button } from "@/src/components/ui";
 import { useAuth } from "@/src/auth/AuthContext";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
+import { deviceToday } from "@/src/features/brief/recordApi";
 import { animateNextLayout } from "@/src/lib/motion";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";
 
@@ -102,7 +103,7 @@ function orderVisits(list: Instance[]): Instance[] {
 const visitLabel = (visit: Instance) =>
   visit.unscheduled ? "Extra" : `Visit ${visit.seq ?? visit.visit_number ?? "—"}`;
 
-const todayISO = () => new Date().toISOString().slice(0, 10);
+const todayISO = () => deviceToday();
 
 function pillFor(status: string): { label: string; bg: string; fg: string } {
   switch (status) {
@@ -410,7 +411,7 @@ export default function ClinicalVisitDetail() {
         <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.finalHero}>
           <View style={s.finalHeroTop}><View style={s.finalIdentity}><View style={s.finalAvatar}><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || (patient.full_name || "?").slice(0, 2).toUpperCase()}</Body></View><View><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || "Participant"}</Body><Small color={colors.overlay25}>{patient.subject_id || `SUBJ-${String(patient.id).slice(-3)}`}{patient.age ? ` · Age ${patient.age}` : ""}</Small></View></View><View style={s.finalStatus}><Small color={colors.primaryFg} weight="700">{recordStatus.label}</Small></View></View>
           <View style={s.finalGrid}>{[
-            { label: "PROTOCOL", value: trial?.protocol_id || "—" }, { label: "SITE", value: trial?.site_names?.[0] || patient.site_name || "—" },
+            { label: "PROTOCOL", value: trial?.protocol_id || "—" }, { label: "SITE", value: trial?.site_name || patient.site_name || trial?.site_names?.[0] || "—" },
             { label: "CURRENT VISIT", value: currentVisit ? visitLabel(currentVisit) : "—" }, { label: "VISIT DATE", value: fmtScheduleDate(currentVisit?.scheduled_date) },
             { label: "VISIT COMPLETED", value: currentVisit?.status === "completed" ? "Yes" : "No" }, { label: "LAST UPDATED", value: currentVisit?.completed_at ? fmtInstantDate(currentVisit.completed_at) : "—" },
           ].map(field => <View key={field.label} style={s.finalField}><Eyebrow color={colors.overlay25} style={s.finalLabel}>{field.label}</Eyebrow><Small color={colors.primaryFg} weight="700" numberOfLines={1} style={s.finalValue}>{field.value}</Small></View>)}</View>
@@ -514,7 +515,7 @@ export default function ClinicalVisitDetail() {
             <View style={[s.recordStatus, { backgroundColor: visits.some(v => v.status === "overdue") ? colors.destructive + "20" : colors.success + "20" }]}><Small weight="700" color={visits.some(v => v.status === "overdue") ? colors.destructive : colors.success}>{visits.some(v => v.status === "overdue") ? "Overdue" : "On Track"}</Small></View>
           </View>
           <View style={s.recordGrid}>{[
-            { label: "PROTOCOL", value: trial?.protocol_id || "—" }, { label: "SITE", value: trial?.site_names?.[0] || patient.site_name || "—" },
+            { label: "PROTOCOL", value: trial?.protocol_id || "—" }, { label: "SITE", value: trial?.site_name || patient.site_name || trial?.site_names?.[0] || "—" },
             { label: "CURRENT VISIT", value: (() => { const v = visits.find(x => x.status === "overdue") || visits.find(x => x.status !== "completed"); return `Visit ${v?.seq ?? v?.visit_number ?? "—"}`; })() },
             { label: "VISIT DATE", value: fmtScheduleDate((visits.find(x => x.status === "overdue") || visits.find(x => x.status !== "completed"))?.scheduled_date) },
             { label: "VISIT COMPLETED", value: visits.some(v => v.status !== "completed") ? "No" : "Yes" }, { label: "LAST UPDATED", value: patient.updated_at ? fmtInstantDate(patient.updated_at) : fmtScheduleDate(patient.enrolled_date) },

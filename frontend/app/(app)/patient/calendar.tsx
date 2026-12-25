@@ -8,8 +8,8 @@ import {
   CalendarDays, Clock, Stethoscope, AlertTriangle,
 } from "lucide-react-native";
 import { colors, spacing, radii, fonts, shadows, dawnGradient } from "@/src/theme/tokens";
-import { api } from "@/src/api/client";
 import { useLive } from "@/src/hooks/use-live";
+import { useCalendarSettings } from "@/src/hooks/use-calendar-settings";
 import { visitStatus } from "@/src/features/patient/visitStatus";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
@@ -72,15 +72,7 @@ export default function PatientCalendar() {
   const [visits, setVisits] = useState<Visit[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [view, setView] = useState<"day" | "week" | "month">("month");
-  // Calendar settings (Profile/Calendar -> Settings): the view it opens in and the first day of the week.
-  const [weekStartsOn, setWeekStartsOn] = useState(0);
-  useEffect(() => {
-    api.get("/preferences").then(({ data }) => {
-      if (data?.calendar_default_view === "day" || data?.calendar_default_view === "week") setView(data.calendar_default_view);
-      setWeekStartsOn(data?.week_start === "monday" ? 1 : 0);
-    }).catch(() => undefined);
-  }, []);
+  const { view, setView, weekStartsOn } = useCalendarSettings();
 
   const today = useMemo(() => startOfDay(new Date()), []);
   const [selected, setSelected] = useState<Date>(today);

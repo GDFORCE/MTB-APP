@@ -21,11 +21,15 @@ from pydantic import BaseModel, EmailStr, Field
 from starlette.concurrency import run_in_threadpool
 
 import otp_service
+import audit_trail
+import notify_service
+import handover
 import trial_access
 from server import (
     ORG_TEAM_ROLES,
     PUBLIC_USER,
     INVITE_TTL_DAYS,
+    NOT_WORKING,
     Role,
     _account_closed,
     _can_work_on_trial,
@@ -43,6 +47,7 @@ from server import (
     organization_name_key,
     serialize,
     write_audit,
+    _set_study_status,
 )
 
 router = APIRouter(prefix='/api/org')
@@ -107,7 +112,7 @@ def _masked_subject(p: dict) -> dict:
     return {
         'subject': f"SUBJ-{(p.get('id') or '')[-3:]}",
         'initials': p.get('avatar_initials', ''),
-        'status': p.get('status', ''),
+        'status': p.get('status') or 'active',
         'enrolled_date': p.get('enrolled_date', ''),
     }
 
@@ -145,12 +150,12 @@ class AssignSiteIn(BaseModel):
 
 
 # The choice for an SMO's own people who work at no particular hospital (the app sends the same words).
-SMO_OFFICE = 'SMO office'
+SMO_OFFICE = trial_access.SMO_OFFICE
 
 
 async def _workplace(org: dict, sites: Optional[List[str]], site: str = '') -> dict:
-    """Where a member works: ``sites`` holds every hospital, ``site`` is the same as one line to show. A label only:
-    it opens no trial and no patient."""
+    """Where a member works: ``sites`` holds every hospital, ``site`` is the same as one line to show. It
+    opens no trial or patient; in an SMO it keeps the patients of different hospitals apart (trial_access.own_patients)."""
     if sites is None:
         return {'site': (site or '').strip()}
     names = list(dict.fromkeys(x.strip() for x in sites if x.strip()))
@@ -165,17 +170,16 @@ async def _workplace(org: dict, sites: Optional[List[str]], site: str = '') -> d
     return {'sites': names, 'site': ', '.join(names)}
 
 
-def _workplaces(person: dict) -> List[str]:
-    """The hospitals a person works at; accounts from before several could be chosen carry one name."""
-    names = person.get('sites') or [(person.get('site') or '').strip()]
-    return [x for x in names if x and x != SMO_OFFICE]
+_workplaces = trial_access.workplaces
+
 
 @router.get('/{org_id}/members')
 async def org_members(ctx=Depends(org_admin_ctx)):
     org, user = ctx['org'], ctx['user']
     rows = await db.users.find({'organization': org['name'], 'role': {'$ne': 'patient'}}, USER_PROJECTION) \
         .sort('created_at', 1).to_list(2000)
-    members = [_member_row(u, user['id']) for u in rows]
+    has = await handover.patients_by_person(db, rows)
+    members = [{**_member_row(u, user['id']), 'patients': has.get(u['id'], 0)} for u in rows]
     # pending invitations show as "invited" roster rows
     invites = await db.invitations.find(
         {'org': org['name'], 'status': 'pending', 'role': {'$ne': 'patient'}}, {'_id': 0}).to_list(500)
@@ -244,17 +248,38 @@ async def org_invite_member(body: OrgInviteIn, ctx=Depends(org_admin_ctx)):
 
 
 @router.delete('/{org_id}/members/{member_id}')
-async def org_remove_member(member_id: str, ctx=Depends(org_admin_ctx)):
-    """Deactivate a roster member (record retained — regulated app)."""
+async def org_remove_member(member_id: str, successor_id: Optional[str] = None, ctx=Depends(org_admin_ctx)):
+    """Deactivate a roster member (record retained — regulated app). ``successor_id``: who takes over their patients."""
     org, user = ctx['org'], ctx['user']
     if member_id == user['id']:
         raise HTTPException(400, 'You cannot remove yourself — transfer ownership instead')
     member = await _member_or_404(org, member_id)
+    if _account_closed(member):
+        raise HTTPException(400, 'This person is already deactivated')
+    given = await handover.move(db, member, successor_id, user, write_audit)
     await _close_membership(member_id, user)
     await write_audit(user, 'org.member_remove',
                       f"Deactivated {member.get('email')} in {org['name']}",
                       target_id=member_id, org_id=org['id'])
-    return {'ok': True, 'id': member_id, 'status': 'deactivated'}
+    return {'ok': True, 'id': member_id, 'status': 'deactivated', **given}
+
+
+class HandoverIn(BaseModel):
+    successor_id: str
+
+
+@router.get('/{org_id}/members/{member_id}/handover')
+async def org_member_handover(member_id: str, ctx=Depends(org_admin_ctx)):
+    """What this person looks after, and who can take it over."""
+    member = await _member_or_404(ctx['org'], member_id)
+    return {'role': member.get('role'), **await handover.counts(db, member), 'colleagues': await handover.colleagues(db, member)}
+
+
+@router.post('/{org_id}/members/{member_id}/handover')
+async def org_hand_over_patients(member_id: str, body: HandoverIn, ctx=Depends(org_admin_ctx)):
+    """Give a person's patients to a colleague, also when that person has already left."""
+    member = await _member_or_404(ctx['org'], member_id)
+    return {'ok': True, **await handover.move(db, member, body.successor_id, ctx['user'], write_audit)}
 
 
 @router.post('/{org_id}/members/{member_id}/make-admin')
@@ -293,18 +318,66 @@ async def org_assign_site(member_id: str, body: AssignSiteIn, ctx=Depends(org_ad
 class OwnershipTransferIn(BaseModel):
     successor_id: str
     reason: str = Field(min_length=10)
-    handover: Literal['deactivate', 'remove'] = 'deactivate'
+    # What happens to the outgoing admin: the account is closed (and leaves the list), or they stay as an ordinary member.
+    handover: Literal['deactivate', 'remove', 'keep'] = 'deactivate'
+    from_id: Optional[str] = None     # MTB admin only: whose admin work moves, when the organization has several admins
 
 
 class OwnershipTransferDeclineIn(BaseModel):
     reason: Optional[str] = Field('', max_length=1000)
 
 
+async def _waiting_transfer(org: dict) -> Optional[dict]:
+    """The transfer still waiting for an answer. One whose chosen person has left can never be answered, so it is closed
+    here and a new one can start."""
+    async for waiting in db.ownership_transfers.find(
+            {'org_id': org['id'], 'status': 'pending'}, {'_id': 0}).sort('created_at', -1):
+        successor = await db.users.find_one({'id': waiting['to_user']}, USER_PROJECTION)
+        if successor and _same_org(successor, org) and successor.get('status') not in NOT_WORKING:
+            return waiting
+        await db.ownership_transfers.update_one({'id': waiting['id'], 'status': 'pending'}, {'$set': {
+            'status': 'cancelled', 'cancelled_at': now(), 'cancel_reason': 'The chosen person left'}})
+    return None
+
+
+async def _outgoing_admin(org: dict, from_id: Optional[str]) -> Optional[dict]:
+    """Whose admin work MTB moves. None when the organization has no admin left."""
+    if org.get('status') in ('suspended', 'merged'):
+        raise HTTPException(400, f"{org['name']} is {org['status']}. Its admin cannot be changed now.")
+    admins = [u for u in await db.users.find(
+        {'organization': org['name'], 'org_admin': True, 'role': {'$nin': ['patient', 'admin']}},
+        USER_PROJECTION).to_list(500) if not _account_closed(u)]
+    if from_id:
+        admins = [u for u in admins if u['id'] == from_id]
+        if not admins:
+            raise HTTPException(400, 'This person is not an admin of the organization')
+    if len(admins) > 1:
+        raise HTTPException(400, 'Choose which admin hands over')
+    return admins[0] if admins else None
+
+
+async def _tell_about_transfer(user_id: Optional[str], transfer: dict, title: str, body: str, **target) -> None:
+    await notify_service.deliver(
+        db, user_id, code='S24', kind='ownership_transfer', title=f"{title} · {transfer['org_name']}", body=body,
+        extra={'org_id': transfer['org_id'], 'transfer_id': transfer['id']}, **target)
+
+
+async def _tell_transfer_answer(transfer: dict, title: str, body: str) -> None:
+    """The answer goes to the outgoing admin, and to MTB when MTB started it."""
+    await _tell_about_transfer(transfer.get('from_user'), transfer, title, body, route='/(app)/clinical/team')
+    if transfer.get('by_mtb'):
+        await _tell_about_transfer(transfer['started_by'], transfer, title, body,
+                                   route='/(app)/admin/organizations', params={'focus': transfer['org_id']})
+
+
 @router.post('/{org_id}/ownership-transfer')
 async def org_start_ownership_transfer(body: OwnershipTransferIn, ctx=Depends(org_admin_ctx)):
-    org, user = ctx['org'], ctx['user']
-    if body.successor_id == user['id']:
-        raise HTTPException(400, 'You already administer this organization')
+    """Ask a member to take over as admin. Started by an admin of the organization for themselves, or by MTB for one of
+    the organization's admins: MTB's own account is never part of it."""
+    org, user, by_mtb = ctx['org'], ctx['user'], ctx['platform_admin']
+    outgoing = await _outgoing_admin(org, body.from_id) if by_mtb else user
+    if outgoing and body.successor_id == outgoing['id']:
+        raise HTTPException(400, 'This person is already the admin' if by_mtb else 'You already administer this organization')
     successor = await db.users.find_one({'id': body.successor_id}, USER_PROJECTION)
     if not successor or not _same_org(successor, org):
         raise HTTPException(404, 'Successor not found in this organization')
@@ -312,28 +385,35 @@ async def org_start_ownership_transfer(body: OwnershipTransferIn, ctx=Depends(or
         raise HTTPException(400, 'A patient account cannot receive ownership')
     if _account_closed(successor):
         raise HTTPException(400, 'This person no longer works in the organization')
-    pending = await db.ownership_transfers.find_one(
-        {'org_id': org['id'], 'status': 'pending'})
-    if pending:
+    if by_mtb and successor.get('org_admin'):
+        raise HTTPException(400, 'This person is already an admin of the organization')
+    if await _waiting_transfer(org):
         raise HTTPException(400, 'An ownership transfer is already pending for this organization')
+    outgoing_name = (outgoing or {}).get('full_name', '')
     doc = {
         'id': str(uuid.uuid4()), 'org_id': org['id'], 'org_name': org['name'],
-        'from_user': user['id'], 'from_name': user.get('full_name', ''),
+        'from_user': (outgoing or {}).get('id'), 'from_name': outgoing_name,
+        'started_by': user['id'], 'by_mtb': by_mtb,
         'to_user': successor['id'], 'to_name': successor.get('full_name', ''),
         'reason': body.reason, 'handover': body.handover,
         'status': 'pending', 'created_at': now(),
     }
     await db.ownership_transfers.insert_one(doc)
-    await db.notifications.insert_one({
-        'id': str(uuid.uuid4()), 'user_id': successor['id'],
-        'title': f"Ownership transfer · {org['name']}",
-        'body': f"{user.get('full_name', 'The current admin')} has asked you to take over "
-                f"as the organization admin. Review the transfer to accept or decline.",
-        'kind': 'ownership_transfer', 'org_id': org['id'],
-        'transfer_id': doc['id'], 'read': False, 'created_at': now()})
+    asker = 'My Trial Board' if by_mtb else user.get('full_name') or 'The current admin'
+    await _tell_about_transfer(
+        successor['id'], doc, 'Ownership transfer',
+        f'{asker} has asked you to take over as the organization admin'
+        + (f' from {outgoing_name}' if by_mtb and outgoing_name else '')
+        + '. Review the transfer to accept or decline.', route='/(app)/ownership-transfer')
+    if by_mtb and outgoing:
+        await _tell_about_transfer(
+            outgoing['id'], doc, 'Admin change',
+            f"My Trial Board has asked {doc['to_name']} to take over as the organization admin from you. "
+            'You stay the admin until they accept.', route='/(app)/clinical/team')
     await write_audit(user, 'org.ownership_transfer_start',
-                      f"Proposed ownership transfer of {org['name']} to "
-                      f"{successor.get('email')} — {body.reason}",
+                      f"Proposed ownership transfer of {org['name']}"
+                      + (f' from {outgoing_name}' if by_mtb and outgoing_name else '')
+                      + f" to {successor.get('email')} — {body.reason}",
                       target_id=doc['id'], org_id=org['id'])
     return serialize({**doc})
 
@@ -346,6 +426,61 @@ async def org_pending_ownership_transfer(ctx=Depends(org_member_ctx)):
         'org_id': org['id'], 'to_user': user['id'], 'status': 'pending',
     }, {'_id': 0}, sort=[('created_at', -1)])
     return serialize(transfer) if transfer else None
+
+
+def _may_cancel_transfer(transfer: dict, ctx: dict) -> bool:
+    """What MTB started only MTB can cancel: the outgoing admin must not be able to stop their own replacement."""
+    return ctx['platform_admin'] or not transfer.get('by_mtb')
+
+
+@router.get('/{org_id}/ownership-transfer/waiting')
+async def org_waiting_ownership_transfer(ctx=Depends(org_admin_ctx)):
+    """The organization's transfer that waits for an answer, for its admins and MTB."""
+    transfer = await _waiting_transfer(ctx['org'])
+    return {**serialize(transfer), 'can_cancel': _may_cancel_transfer(transfer, ctx)} if transfer else None
+
+
+@router.post('/{org_id}/ownership-transfer/{transfer_id}/cancel')
+async def org_cancel_ownership_transfer(transfer_id: str, ctx=Depends(org_admin_ctx)):
+    """Take the request back before it is answered. Nobody's rights change."""
+    org, user = ctx['org'], ctx['user']
+    transfer = await db.ownership_transfers.find_one({'id': transfer_id, 'org_id': org['id']}, {'_id': 0})
+    if not transfer:
+        raise HTTPException(404, 'Transfer not found')
+    if not _may_cancel_transfer(transfer, ctx):
+        raise HTTPException(403, 'My Trial Board started this transfer. Contact them to cancel it.')
+    changed = await db.ownership_transfers.update_one(
+        {'id': transfer_id, 'status': 'pending'},
+        {'$set': {'status': 'cancelled', 'cancelled_at': now(), 'cancelled_by': user['id']}})
+    if not changed.modified_count:
+        raise HTTPException(409, 'This transfer was already answered')
+    who = 'My Trial Board' if ctx['platform_admin'] else user.get('full_name') or 'The admin'
+    words = f"{who} cancelled the request for {transfer['to_name']} to take over as the organization admin."
+    await _tell_about_transfer(transfer['to_user'], transfer, 'Ownership transfer cancelled', words)
+    if transfer.get('from_user') != user['id']:
+        await _tell_about_transfer(transfer.get('from_user'), transfer, 'Ownership transfer cancelled', words,
+                                   route='/(app)/clinical/team')
+    await write_audit(user, 'org.ownership_transfer_cancel',
+                      f"Cancelled the ownership transfer of {org['name']} to {transfer['to_name']}",
+                      target_id=transfer_id, org_id=org['id'])
+    return {'ok': True, 'id': transfer_id, 'status': 'cancelled'}
+
+
+async def _end_outgoing_admin(transfer: dict, org: dict, actor: dict) -> None:
+    """Only a person who still works in this organization: never an MTB admin, nor someone who moved elsewhere."""
+    outgoing = await db.users.find_one({'id': transfer.get('from_user')}, USER_PROJECTION)
+    if not outgoing or outgoing.get('role') == 'admin' or not _same_org(outgoing, org):
+        return
+    if transfer.get('handover') == 'keep':
+        await db.users.update_one({'id': outgoing['id']}, {'$set': {'org_admin': False}})
+        return
+    # Their patients go to the new administrator when that person has the same role, else to the first colleague who has.
+    # With nobody to take them the patients stay listed under the old administrator, to be moved from the Members page.
+    able = [c['id'] for c in await handover.colleagues(db, outgoing)]
+    if able:
+        await handover.move(db, outgoing, actor['id'] if actor['id'] in able else able[0], actor, write_audit)
+    # Both other choices end the old administrator's access; "remove" also takes them off the organization's list.
+    await _close_membership(outgoing['id'], actor, 'Removed' if transfer.get('handover') == 'remove' else 'Deactivated')
 
 
 @router.post('/{org_id}/ownership-transfer/{transfer_id}/accept')
@@ -367,14 +502,9 @@ async def org_accept_ownership_transfer(transfer_id: str, ctx=Depends(org_member
         raise HTTPException(409, 'This transfer was already actioned')
     await db.users.update_one({'id': user['id']}, {'$set': {'org_admin': True}})
     handover = transfer.get('handover', 'deactivate')
-    # Both choices end the old administrator's access; "remove" also takes them off the organization's list.
-    await _close_membership(transfer['from_user'], user, 'Removed' if handover == 'remove' else 'Deactivated')
-    await db.notifications.insert_one({
-        'id': str(uuid.uuid4()), 'user_id': transfer['from_user'],
-        'title': f"Ownership transfer accepted · {org['name']}",
-        'body': f"{user.get('full_name', 'The successor')} accepted organization ownership.",
-        'kind': 'ownership_transfer', 'org_id': org['id'],
-        'transfer_id': transfer_id, 'read': False, 'created_at': n})
+    await _end_outgoing_admin(transfer, org, user)
+    await _tell_transfer_answer(transfer, 'Ownership transfer accepted',
+                                f"{user.get('full_name', 'The successor')} is now the organization admin.")
     await write_audit(user, 'org.ownership_transfer_accept',
                       f"Accepted ownership of {org['name']} from {transfer.get('from_name')} "
                       f"(handover: {handover})",
@@ -404,15 +534,10 @@ async def org_decline_ownership_transfer(
         }})
     if not changed.modified_count:
         raise HTTPException(409, 'This transfer was already actioned')
-    await db.notifications.insert_one({
-        'id': str(uuid.uuid4()), 'user_id': transfer['from_user'],
-        'title': f"Ownership transfer declined · {org['name']}",
-        'body': (
-            f"{user.get('full_name', 'The successor')} declined organization ownership."
-            + (f" {(body.reason or '').strip()}" if (body.reason or '').strip() else '')
-        ),
-        'kind': 'ownership_transfer', 'org_id': org['id'],
-        'transfer_id': transfer_id, 'read': False, 'created_at': n})
+    await _tell_transfer_answer(
+        transfer, 'Ownership transfer declined',
+        f"{user.get('full_name', 'The successor')} declined organization ownership."
+        + (f" {(body.reason or '').strip()}" if (body.reason or '').strip() else ''))
     await write_audit(
         user, 'org.ownership_transfer_decline',
         f"Declined ownership of {org['name']} from {transfer.get('from_name')}"
@@ -429,15 +554,21 @@ async def org_audit_trail(kind: Optional[str] = None, limit: int = 300,
                           ctx=Depends(org_admin_ctx)):
     org = ctx['org']
     member_ids = await _org_member_ids(org)
-    q: Dict = {'$or': [{'org': org['name']}, {'user_id': {'$in': member_ids}},
-                       {'org_id': org['id']}]}
+    q: Dict = {'role': {'$ne': 'patient'}, '$or': [{'org': org['name']}, {'user_id': {'$in': member_ids}},
+                                                   {'org_id': org['id']}]}
     if kind:
         q['category'] = kind
     rows = await db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1) \
         .to_list(max(1, min(limit, 1000)))
+
+    def words(r: dict) -> str:
+        # Free text about a patient or a chat may carry names: the administrator gets what was done, as on the screens.
+        action = r.get('action') or ''
+        plain = audit_trail.SAFE_DETAIL.match(action) and not audit_trail.patient_id_of(r)
+        return r.get('detail', '') if plain else audit_trail.title_of(action)
     return [{
         'id': r.get('id'), 'at': iso(r.get('created_at')), 'actor': r.get('user_name', ''),
-        'action': r.get('action', ''), 'detail': r.get('detail', ''),
+        'action': r.get('action', ''), 'detail': words(r),
         'kind': r.get('category', ''), 'trial': r.get('trial_id'),
         'status': r.get('status', ''),
     } for r in rows]
@@ -479,10 +610,15 @@ async def org_remove_site(site_id: str, ctx=Depends(org_admin_ctx)):
     if not site:
         raise HTTPException(404, 'Site not found in this organization')
     await db.org_sites.delete_one({'id': site_id})
+    ended = await trial_access.end_site_access(db, site)
+    said = [text for text in (
+        f"{ended['cancelled']} unused PI invitation(s) cancelled" if ended['cancelled'] else '',
+        f"{ended['closed']} PI trial access ended" if ended['closed'] else '',
+        f"{ended['kept']} kept (the PI has patients there)" if ended['kept'] else '') if text]
     await write_audit(user, 'org.site_remove',
-                      f"Removed site \"{site.get('name')}\" from {org['name']}",
+                      f"Removed site \"{site.get('name')}\" from {org['name']}" + (f" - {', '.join(said)}" if said else ''),
                       target_id=site_id, org_id=org['id'])
-    return {'ok': True, 'id': site_id}
+    return {'ok': True, 'id': site_id, 'access': ended}
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -534,7 +670,9 @@ async def org_trials(ctx=Depends(org_admin_ctx)):
                 or t['id'] in granted)
         own_only = not full and opens_own      # listed only because the organization's people have patients in it
         full = full or own_only
-        own = trial_access.patients_of(list(member_ids)) if own_only else {}
+        # A hospital or SMO sees its own patients and staff, also in a trial it added itself that others work on too.
+        own = trial_access.patients_of(list(member_ids)) if own_only or (
+            org.get('type') in ('site', 'smo') and t['id'] not in granted) else {}
         owner = (trial_access.is_sponsor(org['name'], t)
                  or t.get('owning_organization_id') == org['id']
                  or t.get('created_by') in member_ids)
@@ -582,7 +720,7 @@ async def org_trials(ctx=Depends(org_admin_ctx)):
             },
         }
         assigned_staff = await db.patients.find(
-            {'trial_id': t['id']}, {'_id': 0, 'pi_id': 1, 'crc_id': 1}
+            {'trial_id': t['id'], **own}, {'_id': 0, 'pi_id': 1, 'crc_id': 1}
         ).to_list(1000)
         pi_ids = sorted({
             patient.get('pi_id') for patient in assigned_staff
@@ -623,7 +761,8 @@ async def org_trials(ctx=Depends(org_admin_ctx)):
             for v in visits
         ]
         if full:
-            patients = await db.patients.find({'trial_id': t['id'], **own}, {'_id': 0}).to_list(1000)
+            patients = await db.patients.find({'trial_id': t['id'], **own}, {'_id': 0}).to_list(None)
+            await _set_study_status(patients)
             row['subjects'] = [_masked_subject(p) for p in patients]
         out.append(row)
     return out
@@ -976,12 +1115,15 @@ async def trial_revoke_access(trial_id: str, request_id: str, user=Depends(curre
     # Access first: a failure after this line must never leave the trial open.
     await db.org_trial_access.update_one(
         {'org_id': req['org_id'], 'trial_id': trial_id}, {'$set': {'granted': False, 'revoked_at': values['revoked_at']}})
+    picked = await _end_picked_people(trial_id, req['org_id'])
     await _decide(req, 'granted', values)
     await db.trial_access_requests.update_many(
         {'org_id': req['org_id'], 'trial_id': trial_id, 'status': 'granted'}, {'$set': values})
     await trial_access.tell_ended(db, trial, 'Trial access removed',
                                   f'{trial_access.label(trial)} is no longer shared with your organization.',
                                   await _to_tell(req), request_id)
+    await trial_access.tell_ended(db, trial, 'Trial access removed',
+                                  f'{trial_access.label(trial)} is no longer shared with you.', picked, personal=True)
     await write_audit(user, 'org.trial_access_revoke',
                       f"Removed {req.get('org_name')} access to trial {trial.get('protocol_id', trial_id)}",
                       target_id=request_id, trial_id=trial_id, org_id=req['org_id'])
@@ -1007,14 +1149,37 @@ async def _colleagues(user: dict) -> List[dict]:
          'status': {'$nin': list(trial_access.INACTIVE)}}, {'_id': 0}).sort('full_name', 1).to_list(2000) if org else []
 
 
+async def _end_picked_people(trial_id: str, org_id: str) -> List[str]:
+    """The trial another organization gave is taken back: the PIs and CRCs its administrator had picked lose it too.
+    Returns who they were."""
+    org = await db.organizations.find_one({'id': org_id}, {'_id': 0, 'name': 1})
+    if not org:
+        return []
+    query = {'trial_id': trial_id, 'organization': org['name']}
+    people = await db.trial_shares.distinct('user_id', query)
+    await db.trial_shares.delete_many(query)
+    return people
+
+
+async def _given_trials(user: dict) -> Dict[str, str]:
+    """{trial id: the organization that shared it}: trials other organizations opened for this administrator's
+    organization. The administrator picks which of its PIs and CRCs may see them (owner, 2026-12-25)."""
+    org = await db.organizations.find_one({'name': trial_access.org_name(user)}, {'_id': 0, 'id': 1}) \
+        if user.get('org_admin') and trial_access.org_name(user) else None
+    rows = await db.org_trial_access.find({'org_id': org['id'], 'granted': True}, {'_id': 0}).to_list(2000) if org else []
+    return {r['trial_id']: r.get('owner_org_name') or 'Another organization' for r in rows}
+
+
 async def _shareable_trials(user: dict, trial_id: Optional[str] = None) -> List[dict]:
-    """Trials this person may share inside their organization: the ones they added; an administrator, all of its."""
+    """Trials this person may share inside their organization: the ones they added; an administrator, all of its and
+    those another organization shared with it."""
     org = trial_access.org_name(user)
     if not org or user['role'] in ('patient', 'admin'):
         return []
     ties: List[dict] = [{'created_by': user['id']}]
     if user.get('org_admin'):
-        ties += [trial_access.sponsored_by(org), {'created_by': {'$in': await db.users.distinct('id', {'organization': org})}}]
+        ties += [trial_access.sponsored_by(org), {'created_by': {'$in': await db.users.distinct('id', {'organization': org})}},
+                 {'id': {'$in': list(await _given_trials(user))}}]
     return await db.trials.find({'$or': ties, 'archived': {'$ne': True}, **({'id': trial_id} if trial_id else {})},
                                 {'_id': 0}).sort('created_at', -1).to_list(1000)
 
@@ -1029,7 +1194,9 @@ async def _shareable_or_403(user: dict, trial_id: str) -> dict:
 @trial_share_router.get('/trial-shares')
 async def list_trial_shares(user=Depends(current_user)):
     """The caller's shareable trials, who each is shared with, and who could still be added."""
-    trials, people = await _shareable_trials(user), await _colleagues(user)
+    if user['role'] == 'patient':
+        return {'people': [], 'trials': []}
+    trials, people, given = await _shareable_trials(user), await _colleagues(user), await _given_trials(user)
     ids = [trial['id'] for trial in trials]
     by_id = {row['id']: row for row in people}
     shared: Dict[str, List[str]] = {}
@@ -1047,6 +1214,7 @@ async def list_trial_shares(user=Depends(current_user)):
     return serialize({
         'people': [_person(row) for row in people],
         'trials': [{'id': trial['id'], 'protocol_id': trial.get('protocol_id', ''), 'title': trial.get('title', ''),
+                    'shared_by': given.get(trial['id'], ''),
                     'shared': [_person(by_id[uid]) for uid in shared.get(trial['id'], [])],
                     'people_ids': [row['id'] for row in people if row['id'] not in shared.get(trial['id'], [])
                                    and row['id'] not in works[trial['id']] and not row.get('org_admin')]}

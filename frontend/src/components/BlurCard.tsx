@@ -1,18 +1,20 @@
 // A small card over the blurred screen: what stopped the person, and one or two things to do. Drawn in the page, not in
 // a Modal: Android can only blur what is in the same window. Put it last inside the screen's outer view.
 import React, { useEffect, useRef } from "react";
-import { BackHandler, Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
+import { BackHandler, Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { BlurView } from "expo-blur";
 import type { LucideIcon } from "lucide-react-native";
 import { Small } from "@/src/components/ui";
 import { colors, fonts, radii } from "@/src/theme/tokens";
 
-export type CardAction = { label: string; go: () => void };
+export type CardAction = { label: string; go: () => void; /** Colour of a filled (first) button. */ tone?: string };
 
-export function BlurCard({ icon: Icon, tone = colors.primary, title, message, error, actions, busy = false, onBack, testID }: {
+export function BlurCard({ icon: Icon, tone = colors.primary, title, message, error, actions, busy = false, onBack, testID, children }: {
   icon: LucideIcon; tone?: string; title: string; message: string; error?: string; actions: CardAction[]; busy?: boolean;
   /** The phone's back button. */
   onBack: () => void; testID?: string;
+  /** Fields to fill in, under the message. */
+  children?: React.ReactNode;
 }) {
   const back = useRef(onBack);
   back.current = onBack;
@@ -22,21 +24,22 @@ export function BlurCard({ icon: Icon, tone = colors.primary, title, message, er
     return () => listener.remove();
   }, []);
   return (
-    <View testID={testID} style={[StyleSheet.absoluteFill, s.layer]} accessibilityViewIsModal>
+    <KeyboardAvoidingView testID={testID} behavior={Platform.OS === "ios" ? "padding" : undefined} style={[StyleSheet.absoluteFill, s.layer]} accessibilityViewIsModal>
       <BlurView intensity={35} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />
       <View style={s.card}>
         <View style={[s.icon, { backgroundColor: tone + "1A" }]}><Icon size={22} color={tone} /></View>
         <Text style={s.title}>{title}</Text>
         <Small style={s.text}>{message}</Small>
+        {children}
         {!!error && <Small color={colors.destructive} style={[s.text, { marginTop: 10 }]}>{error}</Small>}
         {actions.map((action, i) => (
           <Pressable key={i} testID={`card-action-${i + 1}`} accessibilityRole="button" disabled={busy} onPress={action.go}
-            style={({ pressed }) => [s.button, i ? s.outline : s.primary, (pressed || busy) && { opacity: 0.75 }]}>
+            style={({ pressed }) => [s.button, i ? s.outline : s.primary, !i && !!action.tone && { backgroundColor: action.tone }, (pressed || busy) && { opacity: 0.75 }]}>
             <Small color={i ? colors.primary : colors.primaryFg} weight="700">{action.label}</Small>
           </Pressable>
         ))}
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

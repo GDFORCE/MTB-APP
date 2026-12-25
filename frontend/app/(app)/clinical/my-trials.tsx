@@ -16,8 +16,8 @@ import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 
 type Trial = {
   id: string; protocol_id?: string; title?: string; phase?: string; condition?: string; drug?: string;
-  status?: string; recruitment_status?: string; site_names?: string[]; sponsor_name?: string;
-  pi_name?: string; department?: string; created_by_name?: string; created_at?: string | null;
+  status?: string; recruitment_status?: string; archived?: boolean; site_names?: string[]; sponsor_name?: string;
+  pi_name?: string; site_name?: string; department?: string; created_by_name?: string; created_by_role?: string; created_at?: string | null;
 };
 
 export default function MyTrials() {
@@ -71,9 +71,9 @@ function StatusChip({ label, count, on, onPress, testID }: { label: string; coun
 }
 
 function TrialCard({ trial, onPress }: { trial: Trial; onPress: () => void }) {
-  const state = trial.recruitment_status || trial.status || "Active";
-  const statusColor = state.toLowerCase().includes("complete") ? colors.success : state.toLowerCase().includes("terminat") || state.toLowerCase().includes("withdraw") ? colors.destructive : colors.accent;
-  const details = [{ label: "SPONSOR", value: trial.sponsor_name || trial.created_by_name || "Not assigned" }, { label: "PI", value: trial.pi_name || trial.created_by_name || "Study team" }, { label: "SITE", value: trial.site_names?.[0] || "Not assigned" }, { label: "DEPARTMENT", value: trial.department || "Not assigned" }];
+  const state = trial.archived ? "Archived" : trial.recruitment_status || trial.status || "Active";
+  const statusColor = trial.archived ? colors.mutedFg : state.toLowerCase().includes("complete") ? colors.success : state.toLowerCase().includes("terminat") || state.toLowerCase().includes("withdraw") ? colors.destructive : colors.accent;
+  const details = [{ label: "SPONSOR", value: trial.sponsor_name || (["sponsor", "cro"].includes(trial.created_by_role || "") && trial.created_by_name) || "Not given" }, { label: "PI", value: trial.pi_name || "Not assigned" }, { label: "SITE", value: trial.site_name || trial.site_names?.[0] || "Not assigned" }, { label: "DEPARTMENT", value: trial.department || "Not assigned" }];
   const tags = [trial.phase, trial.condition, trial.drug].filter(Boolean) as string[];
   return <Pressable testID={`trial-card-${trial.id}`} onPress={onPress} style={({ pressed }) => [s.trialCard, pressed && s.trialCardPressed]}><View style={s.trialStripe} /><View style={s.trialContent}><View style={s.trialTop}><Small color={colors.primary} weight="700" style={s.protocol}>{trial.protocol_id || "NO PROTOCOL"}</Small><View style={s.stateAction}><View style={[s.statusPill, { backgroundColor: statusColor + "20" }]}><Small color={statusColor} weight="700">{state}</Small></View><View style={s.arrow}><ArrowUpRight size={15} color={colors.mutedFg} /></View></View></View><Body weight="700" numberOfLines={2} style={s.trialTitle}>{trial.title || "Untitled trial"}</Body>{tags.length > 0 && <View style={s.tags}>{tags.map(tag => <View key={tag} style={s.tag}><Small numberOfLines={1}>{tag}</Small></View>)}</View>}<View style={s.detailGrid}>{details.map(detail => <View key={detail.label} style={s.detailItem}><Eyebrow style={s.detailLabel}>{detail.label}</Eyebrow><Small numberOfLines={1} weight="700" style={s.detailValue}>{detail.value}</Small></View>)}</View></View></Pressable>;
 }
