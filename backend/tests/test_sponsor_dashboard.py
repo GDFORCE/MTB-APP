@@ -256,15 +256,20 @@ def test_trial_site_is_persistent_and_scoped(world):
                 headers=world["headers_a"], json=body)
             assert foreign.status_code == 403, foreign.text
 
-            # A non-admin sponsor cannot mutate even its own trial-site network.
+            # A member who is not the administrator adds a hospital too (owner, 2026-12-28).
             # headers_b belongs to ORG_B's founding member, who is an admin by
             # definition (server.py auto-grants org_admin to whoever creates a
             # brand-new org) - headers_b2 is a second, later member of the same
             # org and is the actual non-admin case this assertion needs.
-            non_admin = await cli.post(
-                f"/api/sponsor/trials/{world['trial_b']['id']}/sites",
-                headers=world["headers_b2"], json=body)
-            assert non_admin.status_code == 403, non_admin.text
+            # They work only on trials they added or were given (member_trials.py).
+            path = f"/api/sponsor/trials/{world['trial_b']['id']}/sites"
+            assert (await cli.post(path, headers=world["headers_b2"], json=body)).status_code == 403
+            member = (await cli.get("/api/auth/me", headers=world["headers_b2"])).json()["id"]
+            given = await cli.post(f"/api/trials/{world['trial_b']['id']}/team", headers=world["headers_b"], json={"people": [member]})
+            assert given.status_code == 200, given.text
+            non_admin = await cli.post(path, headers=world["headers_b2"], json=body)
+            assert non_admin.status_code == 200, non_admin.text
+            SITE_IDS.append(non_admin.json()["site"]["id"])
     run(flow())
 
 

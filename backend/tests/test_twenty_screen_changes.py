@@ -140,8 +140,11 @@ def test_home_counts_every_visit_of_every_day_and_names_the_next_ones():
         for who, path in ((pi, "/pi/dashboard"), (desk, "/site/dashboard")):
             body = await get(who, path)
             assert len(body["day_counts"]) == 21 and {k: v for k, v in body["day_counts"].items() if v} == want, path
-        first, *_ = shown = body["next_visits"]
+        still_open, first, *_ = shown = body["next_visits"]
         assert len(shown) == 3
+        # Yesterday's visit can still take place today: it is counted at the top and named first (2026-12-28).
+        assert (still_open["name"], still_open["scheduled_date"][:10]) == ("Visit 2", day(-1))
+        assert body["today"] == {"total": 13, "completed": 0, "pending": 13, "overdue": 0}
         assert (first["name"], first["scheduled_date"][:10], first["pi_name"], first["trial_title"]) == (
             "Visit 1", day(0), pi["full_name"], "Study")
         assert "Made Up" not in str(body)                                                            # numbers, never names

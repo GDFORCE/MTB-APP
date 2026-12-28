@@ -11,23 +11,29 @@ import { colors, fonts, spacing } from "@/src/theme/tokens";
 
 const EYEBROW: Record<string, string> = { crc: "RESEARCH TEAM", site: "SITE", smo: "SMO" };
 
-export function TabHeader({ title }: { title: string }) {
+export function TabHeader({ title, action }: { title: string;
+  /** In the place of the bell, on the page the bell opens: its own button, or nothing. */
+  action?: React.ReactNode }) {
   const router = useRouter();
   const { user } = useAuth();
   const unread = useUnreadCount();
   const initials = user?.avatar_initials || (user?.full_name || "").split(" ").map((word) => word[0]).join("").slice(0, 2).toUpperCase() || "?";
+  // A sponsor and a CRO have their own bell page and profile; their header says for which organization.
+  const sponsorLike = user?.role === "sponsor" || user?.role === "cro";
+  const eyebrow = sponsorLike ? [user?.role === "cro" ? "CRO" : "SPONSOR", (user?.organization || "").toUpperCase()].filter(Boolean).join(" · ") : EYEBROW[user?.role || ""] || "PRINCIPAL INVESTIGATOR";
   return (<>
     <View style={s.header}>
-      <View style={{ flex: 1 }}>
-        <Text style={s.eyebrow}>{EYEBROW[user?.role || ""] || "PRINCIPAL INVESTIGATOR"}</Text>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text numberOfLines={1} style={s.eyebrow}>{eyebrow}</Text>
         <Text accessibilityRole="header" style={s.title}>{title}</Text>
       </View>
       <OfflineSign />
-      <Pressable testID="header-bell" accessibilityRole="button" accessibilityLabel="Notifications" hitSlop={6} onPress={() => router.push("/(app)/notifications")} style={s.round}>
+      {action !== undefined ? action : <Pressable testID="header-bell" accessibilityRole="button" accessibilityLabel="Notifications" hitSlop={6} onPress={() => router.push(sponsorLike ? "/(app)/sponsor/notifications" : "/(app)/notifications")} style={s.round}>
         <Bell size={18} color={colors.primaryFg} />
         {(unread ?? 0) > 0 && <View style={s.unread}><Text style={s.unreadText}>{unread}</Text></View>}
-      </Pressable>
-      <View style={s.round}><Text style={s.initials}>{initials}</Text></View>
+      </Pressable>}
+      {sponsorLike ? <Pressable testID="header-me" accessibilityRole="button" accessibilityLabel="My profile" hitSlop={6} onPress={() => router.push("/(app)/sponsor/profile")} style={s.round}><Text style={s.initials}>{initials}</Text></Pressable>
+        : <View style={s.round}><Text style={s.initials}>{initials}</Text></View>}
     </View>
     <MessageAnchor />
   </>);

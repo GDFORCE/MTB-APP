@@ -36,7 +36,6 @@ import { NotSaid, useReason } from "@/src/features/brief/ReasonPopup";
 import { withItsDay } from "@/src/features/brief/reasons";
 import { VisitSheet, type SheetTarget } from "@/src/features/brief/VisitSheet";
 import { briefVisitOf } from "@/src/features/brief/visitUpdate";
-import { ReviewCard } from "@/src/features/org-admin/ReviewCard";
 import { AttentionBlock } from "@/src/features/clinical/components/AttentionBlock";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { say } from "@/src/lib/messages";
@@ -93,7 +92,7 @@ export default function PiDashboard() {
   const [dayCounts, setDayCounts] = useState<Record<string, number>>({});
   const [siteCount, setSiteCount] = useState(0);
   // A hospital's or SMO's visits of today, for the ring.
-  const [hospitalToday, setHospitalToday] = useState<{ total: number; completed: number } | null>(null);
+  const [hospitalToday, setHospitalToday] = useState<{ total: number; completed: number; pending: number; overdue: number } | null>(null);
   // Until one answer has come there is nothing to say: a failed first load is not "0 trials, 0 overdue".
   const [loaded, setLoaded] = useState(false);
   const [smoSponsorCount, setSmoSponsorCount] = useState(0);
@@ -164,7 +163,6 @@ export default function PiDashboard() {
   }, [trials]);
   // PI review queue = trials awaiting schedule sign-off (server type schedule_review).
   const reviews = useMemo(() => tasks.filter(t => t.type === "schedule_review"), [tasks]);
-  const overdueVisits = useMemo(() => tasks.filter(t => t.type === "overdue_visit"), [tasks]);
   const attention = useMemo(() => attentionRows([...(isSmo ? hospitalTasks || [] : tasks), ...accessTasks]), [accessTasks, hospitalTasks, isSmo, tasks]);
   const sponsorCount = useMemo(
     () => isSmo ? smoSponsorCount : (dashboard?.totals.sponsors
@@ -189,6 +187,7 @@ export default function PiDashboard() {
   const completedToday = hospitalToday?.completed ?? dashboard?.today.completed
     ?? visitsToday.filter(visit => visit.status === "completed").length;
   const totalToday = hospitalToday?.total ?? dashboard?.today.total ?? visitsToday.length;
+  const overdueCount = hospitalToday?.overdue ?? dashboard?.today.overdue ?? 0;
   const dayProgress = blank || totalToday === 0 ? 0 : completedToday / totalToday;
   const openVisit = (visit: TeamVisit) => {
     router.push({
@@ -306,9 +305,9 @@ export default function PiDashboard() {
                 <Text maxFontSizeMultiplier={1.15} style={pi.eyebrowLight}>{todayLabel.toUpperCase()}</Text>
                 <Text maxFontSizeMultiplier={1.15} style={pi.heroSubtitle}>{isSmo ? "Your network today" : "Your review queue"}</Text>
                 <View style={{ flexDirection: "row", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-                  <View style={pi.heroChip}><ListTodo size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : (dashboard?.today.pending ?? tasks.length)} pending</Text></View>
-                  <View style={[pi.heroChip, !loading && overdueVisits.length > 0 && { backgroundColor: "rgba(194,48,48,0.30)" }]}>
-                    <AlertTriangle size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : (dashboard?.today.overdue ?? overdueVisits.length)} overdue</Text>
+                  <View style={pi.heroChip}><ListTodo size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : (hospitalToday?.pending ?? dashboard?.today.pending ?? 0)} pending</Text></View>
+                  <View style={[pi.heroChip, !blank && overdueCount > 0 && { backgroundColor: "rgba(194,48,48,0.30)" }]}>
+                    <AlertTriangle size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : overdueCount} overdue</Text>
                   </View>
                 </View>
               </View>
@@ -326,7 +325,6 @@ export default function PiDashboard() {
             <Stat compact icon={Home} iconColor={C.success} iconBg="rgba(30,122,70,0.14)" glow="rgba(30,122,70,0.18)" value={blank ? null : siteTotal} label="Sites" onPress={() => router.push("/(app)/clinical/sites")} />
           </DashboardReveal>
 
-          <ReviewCard />
           {/* Needs attention: the 3 most urgent patients; "See all" has the rest */}
           {(loading || (isSmo ? hospitalTasks : dashboard)) && (
             <>
@@ -340,7 +338,7 @@ export default function PiDashboard() {
           )}
 
           {/* Quick actions */}
-          <Section label="QUICK ACTIONS" />
+          {(!isSmo || user?.org_admin) && <><Section label="QUICK ACTIONS" />
           <View style={{ flexDirection: "row", gap: 10 }}>
             {(isSmo ? user?.org_admin : loading || dashboard?.capabilities.can_create_trial) && <QA
               icon={FilePlus2}
@@ -351,7 +349,7 @@ export default function PiDashboard() {
               testID="qa-new-trial"
             />}
             {(isSmo || loading || dashboard?.capabilities.can_add_patient) && <QA icon={UserPlus} gradient label="Add Patient" onPress={() => router.push("/(app)/clinical/add-patient")} testID="qa-add-patient" />}
-          </View>
+          </View></>}
 
           {(loading || loaded) && <>
           <Section label="THIS WEEK" action={
@@ -364,15 +362,15 @@ export default function PiDashboard() {
           {/* Upcoming visits */}
           <Section label="UPCOMING VISITS" action={
             <Text style={{ fontSize: 11, fontWeight: "700", color: C.muted, fontVariant: ["tabular-nums"] }}>
-              {isSmo ? `${dayCounts[todayIso] || 0} TODAY` : `${upcomingVisits.filter(visit => visit.status === "completed").length}/${upcomingVisits.length} DONE`}
+              {isSmo ? `${hospitalToday?.pending ?? 0} TODAY` : `${upcomingVisits.filter(visit => visit.status === "completed").length}/${upcomingVisits.length} DONE`}
             </Text>
           } />
           <View style={{ gap: 10 }}>
             {loading && <LoadingCard />}
             {!loading && (isSmo ? nextVisits : upcomingVisits).length === 0 && <EmptyCard text={isSmo ? "No upcoming visits" : "No upcoming visits this week"} />}
             {!loading && isSmo && nextVisits.map((visit) => {
-              const when = shortDay(visit.scheduled_date, todayIso);
-              const isToday = when === "Today";
+              const isToday = (visit.scheduled_date || "").slice(0, 10) <= todayIso;   // an earlier day: its window is still open
+              const when = isToday ? "Today" : shortDay(visit.scheduled_date, todayIso);
               return (
                 <Pressable
                   key={visit.id}

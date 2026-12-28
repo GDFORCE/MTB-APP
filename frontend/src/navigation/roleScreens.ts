@@ -23,7 +23,7 @@ export function mayOpen({ role, org_admin }: Person, group?: string, screen?: st
   const sponsor = role === "sponsor" || role === "cro";
   if (group === "org-admin") {
     if (screen === "trial-access-requests") return true;      // an old address: it leads to the trial or Home
-    if (screen === "downloads" || screen === "who-may-get-in") return Boolean(org_admin);     // who took which file, and what for
+    if (screen === "downloads") return Boolean(org_admin);     // who took which file, and what for
     return Boolean(org_admin) && (screen === "sponsor") === sponsor;
   }
   // Invited patients are shown by name, so only to the people who treat them.

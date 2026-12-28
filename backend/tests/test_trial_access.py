@@ -249,6 +249,7 @@ def test_a_merge_takes_shared_trials_sites_and_ownership_along(w):
                  {"id": str(uuid.uuid4()), "org_id": b["id"], "name": "Bare"}, site(a, "Bare", ["t5"], "six@x.in")]
         try:
             await db.organizations.insert_many([dict(a), dict(b)])
+            person["org_admin"] = True          # a sponsor's member sees only the trials they were given (member_trials.py)
             await db.users.insert_many([dict(boss), dict(person)])
             await db.trials.insert_many([dict(x) for x in t.values()])
             # "owned" was shared by the duplicate with the real one: after the merge it is simply their own

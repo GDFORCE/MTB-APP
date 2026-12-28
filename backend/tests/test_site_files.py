@@ -148,14 +148,19 @@ def test_without_an_ai_key_the_person_is_told_what_to_do(w, trial, monkeypatch):
     assert site_files.provider() == "anthropic"
 
 
-def test_only_the_administrator_reads_files_and_not_without_end(w, trial, ai, monkeypatch):  # noqa: F811
+def test_only_the_trials_own_people_read_files_and_not_without_end(w, trial, ai, monkeypatch):  # noqa: F811
     path, file = f"/sponsor/trials/{trial}/sites", {"files": {"file": ("a.txt", b"Apollo")}}
     member = add("users", full_name="Nila", role="sponsor", organization=w["sponsor"]["organization"], org_admin=False, status="Active", email="nila@example.com")
     other = add("users", full_name="Else", role="sponsor", organization="Another sponsor", org_admin=True, status="Active", email="else@example.com")
-    for who in (member, other, w["pi"]):
+    for who in (other, w["pi"]):
         call("POST", f"{path}/read-file", who, 403, **file)
         call("POST", f"{path}/bulk", who, 403, json={"sites": [{"name": "Apollo"}]})
+    call("POST", f"{path}/read-file", member, 403, **file)      # not given the trial (member_trials.py)
     assert ai.asked == []
+    call("POST", f"/trials/{trial}/team", w["sponsor"], json={"people": [member["id"]]})
+    call("POST", f"{path}/read-file", member, **file)           # a member who is not the administrator (2026-12-28)
+    assert len(ai.asked) == 1
+    ai.asked.clear()
     monkeypatch.setattr(server, "SITE_FILE_READS_PER_DAY", 1)
     upload(w, trial, b"Apollo")
     assert "many files today" in upload(w, trial, b"Apollo", 429)["detail"] and len(ai.asked) == 1

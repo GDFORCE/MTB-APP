@@ -150,7 +150,7 @@ def test_portfolio_numbers_leave_out_archived_trials_and_missing_parts():
         assert (total["enrolled"], total["target"], total["enrollment_pct"], total["alerts"]) == (1, 4, 25, 0)
         assert (total["compliance_pct"], total["adherence_pct"]) == (100, None)
         assert total["health_score"] == 62 and total["recruitment"]["active"] == 2           # (25 + 100) / 2, not 75
-        assert {t["status"] for t in body["trials"]} == {"active", "archived"} and body["totals"]["subjects"] == 3
+        assert {t["status"] for t in body["trials"]} == {"active", "archived"} and body["totals"]["subjects"] == 2      # as Patient Stats says at its top
         [card] = body["sites"]
         assert (card["performance_score"], card["enrolled"], card["target_enrollment"], card["overdue_visits"]) == (100, 2, None, 0)
         # The site has no target of its own: the trial's 4 is never shown as the site's.
@@ -222,6 +222,13 @@ def test_an_smo_is_not_one_of_its_hospitals():
             (pi, crc, east), (both, crc, west), (both, None, ""))}                    # two hospitals: not guessed
         home = await get(desk, "/smo/dashboard")
         assert home["totals"]["sites"] == 2 and {s["id"]: s["site"] for s in home["subjects"]} == rows
+        # The Sites page names the same hospitals as the number on Home, each once; one without a trial yet as well.
+        assert await get(desk, "/my-sites") == sorted([east, west], key=str.lower)
+        far = name("Far")
+        await server.db.org_sites.insert_one({"id": far, "org_id": smo["id"], "name": far, "trial_ids": []})
+        assert (await get(desk, "/smo/dashboard"))["totals"]["sites"] == 3 == len(await get(desk, "/my-sites"))
+        boss = await someone("smo", smo, "Boss", org_admin=True)
+        assert [t["own_sites"] for t in await get(boss, "/trials")] == [sorted([east, west])]
         [listed] = await get(pi, "/trials")
         assert listed["site_names"] == sorted([east, west]) and listed["site_name"] == east
         assert smo["name"] not in (await get(pi, "/pi/dashboard"))["sites"]

@@ -28,26 +28,27 @@ import {
   ChevronRight,
   FileText,
   FlaskConical,
-  Info,
   MapPin,
   RefreshCcw,
   Sun,
-  TrendingUp,
   UserCheck,
   Users,
+  type LucideIcon,
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { greetName } from "@/src/features/clinical/greeting";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
-import { ReviewCard } from "@/src/features/org-admin/ReviewCard";
+import { BlurCard } from "@/src/components/BlurCard";
 import { MessageAnchor } from "@/src/components/MessageLayer";
+import { SectionScroller } from "@/src/components/SectionScroller";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { colors as C, dawnGradient, fonts } from "@/src/theme/tokens";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
+import { siteDone, visitsDone, VISITS_DONE } from "@/src/features/sponsor/homeWords";
+import { archivedLast } from "@/src/features/sponsor/siteWords";
 import type {
   SponsorDashboard as SponsorDashboardData,
-  SponsorNotification as DashboardNotification,
   SponsorSite as DashboardSite,
   SponsorTrial as DashboardTrial,
 } from "@/src/features/sponsor/types";
@@ -65,15 +66,12 @@ const W = {
 
 const EMPTY: SponsorDashboardData = {
   portfolio: {
-    healthScore: 0,
     status: "No portfolio data",
     activeTrials: 0,
     alerts: 0,
     enrolled: 0,
     target: 0,
     enrollmentPct: 0,
-    compliancePct: 0,
-    adherencePct: 0,
     recruitment: {
       screened: 0,
       screen_fail: 0,
@@ -113,29 +111,6 @@ function useReducedMotion() {
   return reduced;
 }
 
-function healthLabel(score = 0, status?: string) {
-  if (status) {
-    const normalized = status.replace(/_/g, " ").trim();
-    return normalized.charAt(0).toUpperCase() + normalized.slice(1);
-  }
-  if (score >= 80) return "On track";
-  if (score >= 60) return "Steady";
-  if (score > 0) return "Needs attention";
-  return "No portfolio data";
-}
-
-function timeLabel(value: unknown) {
-  if (typeof value !== "string" || !value) return "";
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return value;
-  const minutes = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 60000));
-  if (minutes < 1) return "Now";
-  if (minutes < 60) return `${minutes}m`;
-  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
-  if (minutes < 10080) return `${Math.floor(minutes / 1440)}d`;
-  return parsed.toLocaleDateString(undefined, { day: "numeric", month: "short" });
-}
-
 function creatorRoleLabel(value?: string) {
   if (!value?.trim()) return "Role not recorded";
   if (value.trim().toLowerCase() === "cro") return "CRO";
@@ -168,6 +143,7 @@ export default function SponsorDashboard() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [card, setCard] = useState<"done" | null>(null);      // what the circle opened
 
   const load = useCallback(async () => {
     try {
@@ -199,6 +175,8 @@ export default function SponsorDashboard() {
     [dashboard.trials],
   );
 
+  const done = visitsDone(dashboard.portfolio.compliancePct);
+  const openSite = (siteId: string) => router.push({ pathname: "/(app)/sponsor/sites", params: { siteId } });
   const openSites = () => router.push("/(app)/sponsor/sites");
   const openAddSite = () => router.push({
     pathname: "/(app)/sponsor/sites",
@@ -246,26 +224,19 @@ export default function SponsorDashboard() {
 
             <MessageAnchor />
             <View style={styles.portfolioDeck}>
-              <ProgressRing value={loaded ? (dashboard.portfolio.healthScore ?? 0) / 100 : 0} reducedMotion={reducedMotion}>
-                <Text style={styles.ringValue}>
-                  {!loaded || dashboard.portfolio.healthScore === undefined ? "–" : <><CountUp value={dashboard.portfolio.healthScore} reducedMotion={reducedMotion} />%</>}
-                </Text>
-                <Text style={styles.ringLabel}>HEALTH</Text>
-              </ProgressRing>
+              <Pressable testID="visits-done" accessibilityRole="button" accessibilityLabel={`Visits done: ${loaded ? done.value : "not loaded yet"}`} disabled={!loaded}
+                onPress={() => setCard("done")} style={({ pressed }) => pressed && styles.pressed}>
+                <ProgressRing value={loaded ? (dashboard.portfolio.compliancePct ?? 0) / 100 : 0} reducedMotion={reducedMotion}>
+                  <Text style={styles.ringValue}>
+                    {!loaded || dashboard.portfolio.compliancePct === undefined ? "–" : <><CountUp value={dashboard.portfolio.compliancePct} reducedMotion={reducedMotion} />%</>}
+                  </Text>
+                  <Text style={styles.ringLabel}>Visits done</Text>
+                </ProgressRing>
+              </Pressable>
               <View style={styles.portfolioCopy}>
-                <Text style={styles.heroEyebrow}>PORTFOLIO HEALTH</Text>
-                <Text style={styles.portfolioTitle}>{loading ? "Loading…" : !loaded ? "Not loaded yet" : healthLabel(dashboard.portfolio.healthScore, dashboard.portfolio.status)}</Text>
+                <Text testID="visits-line" style={styles.portfolioTitle}>{loading ? "Loading…" : !loaded ? "Not loaded yet" : done.line}</Text>
                 <View style={styles.heroChips}>
-                  <HeroChip icon={FlaskConical} label={`${!loaded ? "–" : dashboard.portfolio.activeTrials} active`} />
-                  <HeroChip
-                    icon={Users}
-                    label={!loaded
-                      ? "– enrolled"
-                      : dashboard.portfolio.target > 0
-                        ? `${dashboard.portfolio.enrolled}/${dashboard.portfolio.target} enrolled`
-                        : `${dashboard.portfolio.enrolled} enrolled`}
-                  />
-                  <HeroChip icon={CalendarClock} label={`${!loaded ? "–" : dashboard.portfolio.alerts} overdue visit${dashboard.portfolio.alerts === 1 ? "" : "s"}`} danger={dashboard.portfolio.alerts > 0} />
+                  <HeroChip icon={FlaskConical} label={`${!loaded ? "–" : dashboard.portfolio.activeTrials} active trial${dashboard.portfolio.activeTrials === 1 ? "" : "s"}`} />
                 </View>
               </View>
             </View>
@@ -283,7 +254,6 @@ export default function SponsorDashboard() {
           </MotionItem>
 
           {error ? <ErrorCard text={error} onRetry={load} /> : null}
-          <ReviewCard />
           <MotionItem index={1} reducedMotion={reducedMotion}>
             <SectionLabel label="QUICK ACTIONS" />
             <View style={styles.actionRow}>
@@ -304,9 +274,10 @@ export default function SponsorDashboard() {
           {loading ? (
             <LoadingCard label="Loading trials…" />
           ) : !loaded ? null : visibleTrials.length === 0 ? (
-            <EmptyCard icon={FlaskConical} title="No active trials" description="Your active studies will appear here." />
+            <EmptyCard icon={FlaskConical} title="No active trials" description={user?.role === "sponsor" && !user.org_admin ? "You see the trials you add and those your administrator gives you." : "Your active studies will appear here."} />
           ) : (
-            <View style={styles.sectionStack}>
+            <SectionScroller testID="my-trials" count={visibleTrials.length} threshold={1} maxHeight={390}>
+              <View style={styles.sectionStack}>
               {visibleTrials.map((trial, index) => (
                 <MotionItem key={trial.id} index={index + 2} reducedMotion={reducedMotion}>
                   <TrialCard
@@ -316,51 +287,34 @@ export default function SponsorDashboard() {
                   />
                 </MotionItem>
               ))}
-            </View>
+              </View>
+            </SectionScroller>
           )}
 
-          <SectionLabel label="SITE PERFORMANCE" actionLabel="View all" onAction={openSites} />
+          <SectionLabel label="SITES" actionLabel="See all" onAction={openSites} />
           {loading ? (
             <LoadingCard label="Loading sites…" />
           ) : !loaded ? null : dashboard.sites.length === 0 ? (
-            <EmptyCard icon={Building2} title="No site data yet" description="Site performance appears after sites are assigned to a trial." />
+            <EmptyCard icon={Building2} title="No sites yet" description="Your hospitals appear here once they are added to a trial." />
           ) : (
-            <View style={styles.performanceCard}>
-              {dashboard.sites.slice(0, 4).map((site, index) => (
-                <SitePerformance
-                  key={site.id}
-                  site={site}
-                  last={index === Math.min(4, dashboard.sites.length) - 1}
-                  reducedMotion={reducedMotion}
-                  onPress={() => router.push({
-                    pathname: "/(app)/sponsor/sites",
-                    params: { siteId: site.id },
-                  })}
-                />
-              ))}
-            </View>
-          )}
-
-          <SectionLabel
-            label="NOTIFICATIONS"
-            actionLabel="See all"
-            onAction={() => router.push("/(app)/sponsor/notifications")}
-          />
-          {loading ? (
-            <LoadingCard label="Loading updates…" />
-          ) : !loaded ? null : dashboard.recentNotifications.length === 0 ? (
-            <EmptyCard icon={Bell} title="You're all caught up" description="New portfolio updates will appear here." />
-          ) : (
-            <View style={styles.sectionStack}>
-              {dashboard.recentNotifications.slice(0, 2).map((notification) => (
-                <NotificationCard key={notification.id} item={notification} onPress={() => router.push("/(app)/sponsor/notifications")} />
-              ))}
-            </View>
+            <SectionScroller testID="site-performance" count={dashboard.sites.length} threshold={4} maxHeight={290}>
+              <View style={styles.performanceCard}>
+                {archivedLast(dashboard.sites).map((site, index) => (
+                  <SitePerformance key={site.id} site={site} last={index === dashboard.sites.length - 1} reducedMotion={reducedMotion} onPress={() => openSite(site.id)} />
+                ))}
+              </View>
+            </SectionScroller>
           )}
         </View>
       </ScrollView>
 
       <SponsorBottomNav active="dashboard" unread={unread ?? 0} />
+      {card === "done" && <BlurCard testID="visits-done-card" icon={CalendarClock} title="Visits done" message={VISITS_DONE} onBack={() => setCard(null)} actions={[{ label: "Close", go: () => setCard(null) }]}>
+        <View style={styles.cardRows}>
+          {archivedLast(dashboard.sites).map((site) => <CardRow key={site.id} name={site.name} value={siteDone(site)} />)}
+          {!dashboard.sites.length && <CardRow name="No hospital yet" value="" />}
+        </View>
+      </BlurCard>}
     </View>
   );
 }
@@ -480,10 +434,10 @@ function AmbientHeroArt({ reducedMotion }: { reducedMotion: boolean }) {
   );
 }
 
-function HeroChip({ icon: Icon, label, danger }: any) {
+function HeroChip({ icon: Icon, label }: { icon: LucideIcon; label: string }) {
   return (
-    <View style={[styles.heroChip, danger && styles.heroChipDanger]}>
-      <Icon size={12} color={C.primaryFg} />
+    <View style={styles.heroChip}>
+      <Icon size={13} color={C.primaryFg} />
       <Text style={styles.heroChipText}>{label}</Text>
     </View>
   );
@@ -498,8 +452,8 @@ function ProgressRing({
   children: React.ReactNode;
   reducedMotion: boolean;
 }) {
-  const size = 76;
-  const stroke = 6;
+  const size = 96;
+  const stroke = 7;
   const radius = (size - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
   const progress = Math.max(0, Math.min(1, value));
@@ -653,14 +607,16 @@ function SitePerformance({
   onPress: () => void;
   reducedMotion: boolean;
 }) {
-  const score = site.performanceScore;
+  // A hospital whose PI has not joined has no performance yet: 0% would read as a bad one.
+  const invited = site.status.toLowerCase() === "invited";
+  const score = invited ? undefined : site.performanceScore;
   return (
     <Pressable onPress={onPress} style={({ pressed }) => [styles.siteRow, !last && styles.siteDivider, pressed && styles.pressed]}>
       <View style={styles.siteMeta}>
         <View style={styles.siteTitleWrap}>
           <Text style={styles.siteName} numberOfLines={1}>{site.name}</Text>
           <Text style={styles.siteSubscore} numberOfLines={1}>
-            {[site.target > 0 ? `Enrollment ${site.enrollmentPct}%` : "", site.visitCompliance === undefined ? "No visits due yet" : `Compliance ${site.visitCompliance}%`,
+            {invited ? "Invited · the PI has not joined yet" : [site.target > 0 ? `Enrollment ${site.enrollmentPct}%` : "", site.visitCompliance === undefined ? "No visits due yet" : `Compliance ${site.visitCompliance}%`,
               site.adherencePct === undefined ? "" : `Adherence ${site.adherencePct}%`].filter(Boolean).join(" · ")}
           </Text>
         </View>
@@ -722,27 +678,13 @@ function AnimatedProgress({
   );
 }
 
-function notificationTone(type: string) {
-  const normalized = type.toLowerCase();
-  if (normalized.includes("milestone") || normalized.includes("recruit")) return { Icon: TrendingUp, bg: "rgba(30,122,70,0.14)", color: C.success };
-  if (normalized.includes("overdue") || normalized.includes("alert")) return { Icon: AlertTriangle, bg: "rgba(194,48,48,0.12)", color: C.destructive };
-  if (normalized.includes("site")) return { Icon: MapPin, bg: "rgba(11,128,116,0.14)", color: C.accent };
-  if (normalized.includes("trial")) return { Icon: FlaskConical, bg: "rgba(45,108,181,0.12)", color: C.info };
-  return { Icon: Info, bg: C.surface, color: C.mutedFg };
-}
-
-function NotificationCard({ item, onPress }: { item: DashboardNotification; onPress: () => void }) {
-  const tone = notificationTone(item.type || "system");
+/** A hospital and its number, in the card over the page. */
+function CardRow({ name, value }: { name: string; value: string }) {
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.notificationCard, pressed && styles.pressed]}>
-      <View style={[styles.notificationIcon, { backgroundColor: tone.bg }]}><tone.Icon size={17} color={tone.color} /></View>
-      <View style={styles.notificationCopy}>
-        <Text style={styles.notificationTitle} numberOfLines={1}>{item.title}</Text>
-        {item.message ? <Text style={styles.notificationMessage} numberOfLines={1}>{item.message}</Text> : null}
-      </View>
-      {item.time ? <Text style={styles.notificationTime}>{timeLabel(item.time)}</Text> : null}
-      {item.unread ? <View style={styles.unreadDot} /> : null}
-    </Pressable>
+    <View style={styles.cardRow}>
+      <Text style={styles.cardRowName}>{name}</Text>
+      <Text style={styles.cardRowValue}>{value}</Text>
+    </View>
   );
 }
 
@@ -797,16 +739,15 @@ const styles = StyleSheet.create({
   avatarText: { color: C.primaryFg, fontFamily: fonts.bold, fontSize: 12 },
   portfolioDeck: { flexDirection: "row", alignItems: "center", marginTop: 18 },
   portfolioCopy: { flex: 1, minWidth: 0, marginLeft: 14 },
-  portfolioTitle: { color: C.primaryFg, fontFamily: fonts.heading, fontSize: 20, marginTop: 2 },
+  portfolioTitle: { color: C.primaryFg, fontFamily: fonts.heading, fontSize: 19, lineHeight: 24 },
   heroChips: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 },
-  heroChip: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 9, height: 24, borderRadius: 999, backgroundColor: W.w15, borderWidth: 1, borderColor: W.w15 },
-  heroChipDanger: { backgroundColor: "rgba(194,48,48,0.28)" },
-  heroChipText: { color: C.primaryFg, fontFamily: fonts.semibold, fontSize: 9 },
-  ring: { width: 76, height: 76, alignItems: "center", justifyContent: "center" },
+  heroChip: { flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 10, minHeight: 30, borderRadius: 999, backgroundColor: W.w15, borderWidth: 1, borderColor: W.w15 },
+  heroChipText: { color: C.primaryFg, fontFamily: fonts.semibold, fontSize: 12 },
+  ring: { width: 96, height: 96, alignItems: "center", justifyContent: "center" },
   ringSvg: { position: "absolute", transform: [{ rotate: "-90deg" }] },
   ringContent: { alignItems: "center" },
-  ringValue: { color: C.primaryFg, fontFamily: fonts.heading, fontSize: 17, lineHeight: 19 },
-  ringLabel: { color: W.w70, fontFamily: fonts.bold, fontSize: 7, letterSpacing: 1.1, marginTop: 2 },
+  ringValue: { color: C.primaryFg, fontFamily: fonts.heading, fontSize: 23, lineHeight: 26 },
+  ringLabel: { color: W.w80, fontFamily: fonts.semibold, fontSize: 10.5, marginTop: 1 },
   body: { marginTop: -39, paddingHorizontal: 14, paddingBottom: 20 },
   statRow: { flexDirection: "row", gap: 7 },
   statTile: { flex: 1, minHeight: 82, alignItems: "center", backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, paddingHorizontal: 5, paddingVertical: 9, shadowColor: C.foreground, shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 3 },
@@ -862,13 +803,6 @@ const styles = StyleSheet.create({
   siteScore: { fontFamily: fonts.mono, fontSize: 10 },
   siteTrack: { height: 7, borderRadius: 999, backgroundColor: C.surface, overflow: "hidden" },
   siteFill: { height: "100%", borderRadius: 999 },
-  notificationCard: { flexDirection: "row", alignItems: "flex-start", gap: 9, minHeight: 58, backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 10 },
-  notificationIcon: { width: 34, height: 34, borderRadius: 11, alignItems: "center", justifyContent: "center" },
-  notificationCopy: { flex: 1, minWidth: 0, paddingTop: 1 },
-  notificationTitle: { fontFamily: fonts.medium, fontSize: 11, lineHeight: 14 },
-  notificationMessage: { color: C.mutedFg, fontFamily: fonts.regular, fontSize: 9, lineHeight: 12, marginTop: 2 },
-  notificationTime: { color: C.mutedFg, fontFamily: fonts.regular, fontSize: 8, marginTop: 2 },
-  unreadDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: C.destructive, marginTop: 4 },
   loadingCard: { minHeight: 82, alignItems: "center", justifyContent: "center", backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border },
   loadingText: { color: C.mutedFg, fontSize: 10, marginTop: 7 },
   emptyCard: { flexDirection: "row", alignItems: "center", gap: 11, backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border, padding: 13 },
@@ -882,5 +816,9 @@ const styles = StyleSheet.create({
   retryText: { color: C.primary, fontFamily: fonts.semibold, fontSize: 9 },
   pressed: { opacity: 0.8, transform: [{ scale: 0.985 }] },
   disabled: { opacity: 0.45 },
+  cardRows: { alignSelf: "stretch", marginTop: 14 },
+  cardRow: { minHeight: 46, paddingVertical: 8, flexDirection: "row", alignItems: "center", gap: 10, borderTopWidth: 1, borderTopColor: C.border },
+  cardRowName: { flex: 1, fontFamily: fonts.medium, fontSize: 14, lineHeight: 19 },
+  cardRowValue: { fontFamily: fonts.semibold, fontSize: 14 },
   disabledText: { color: C.border },
 });

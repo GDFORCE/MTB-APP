@@ -23,7 +23,7 @@ from pymongo.errors import DuplicateKeyError
 import otp_service
 import audit_trail
 import notify_service
-import access_review
+import change_reason
 import handover
 import hospital_names
 import cro_sponsor
@@ -259,7 +259,7 @@ async def send_member_invitation(org: dict, user: dict, body: OrgInviteIn, asked
         'email': email, 'org_id': org['id'], 'status': 'pending'})
     if pending and _invitation_status(pending) == 'pending':
         raise HTTPException(400, 'A pending invitation already exists for this email')
-    trials = await chosen_trials(org, body.trials) if body.role in trial_team.ROLES else []
+    trials = await chosen_trials(org, body.trials) if body.role in (*trial_team.ROLES, *trial_access.OWN_TRIALS_ONLY) else []
     asker = await db.users.find_one({'id': asked['asked_by']}, {'_id': 0, 'id': 1, 'role': 1}) if asked else None
     token = new_invite_code()
     doc = {
@@ -312,7 +312,7 @@ async def org_remove_member(member_id: str, body: Optional[handover.HandoverIn] 
     member = await _member_or_404(org, member_id)
     if _account_closed(member):
         raise HTTPException(400, 'This person is already deactivated')
-    reason = access_review.why(body.reason if body else None)
+    reason = change_reason.why(body.reason if body else None)
     given = await handover.settle(db, member, body or handover.HandoverIn(successor_id=successor_id), True)
     await _ensure_pi_remains(member)           # the same rule as on the Members page, for a PI without patients
     given = await handover.carry_out(db, member, given, user, write_audit)
@@ -352,12 +352,12 @@ async def org_give_coordinator(body: handover.HandoverIn, ctx=Depends(org_admin_
 
 
 @router.post('/{org_id}/members/{member_id}/make-admin')
-async def org_make_admin(member_id: str, body: Optional[access_review.WhyIn] = None, ctx=Depends(org_admin_ctx)):
+async def org_make_admin(member_id: str, body: Optional[change_reason.WhyIn] = None, ctx=Depends(org_admin_ctx)):
     org, user = ctx['org'], ctx['user']
     member = await _member_or_404(org, member_id)
     if _account_closed(member):
         raise HTTPException(400, 'This person no longer works in the organization')
-    reason = access_review.why(body.reason if body else None)
+    reason = change_reason.why(body.reason if body else None)
     await db.users.update_one({'id': member_id}, {'$set': {'org_admin': True}})
     await write_audit(user, 'org.member_make_admin',
                       f"Granted org-admin to {member.get('email')} in {org['name']}",
@@ -730,6 +730,8 @@ async def org_audit_trail(kind: Optional[str] = None, limit: int = 300,
     member_ids = await _org_member_ids(org)
     q: Dict = {'role': {'$ne': 'patient'}, '$or': [{'org': org['name']}, {'user_id': {'$in': member_ids}},
                                                    {'org_id': org['id']}]}
+    if org.get('type') == 'sponsor':                 # only what its own people did there, as on the Audit Trail (2026-12-28)
+        q = await audit_trail.own_people(db, org['name'])
     if kind:
         q['category'] = kind
     rows = await db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1) \

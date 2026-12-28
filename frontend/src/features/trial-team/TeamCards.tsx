@@ -18,9 +18,14 @@ const PILL_COLOR = { looking: colors.mutedFg, invited: colors.info, waiting: col
 
 type Question = { title: string; text: string; yes: string; run: () => Promise<unknown>; done: string; member: TeamMember; patients?: boolean };
 
-export function TeamCards({ team, trialId, trialName, orgAdmin, onChanged }: {
+export function TeamCards({ team, trialId, trialName, orgAdmin, onChanged, look = SMALL, grouped = false }: {
   team: TeamMember[]; trialId: string; trialName: string; orgAdmin: boolean; onChanged: () => Promise<void> | void;
+  /** The sponsor's new trial page draws the same people in its own style (COMPACT). */
+  look?: typeof SMALL;
+  /** They stand under the name of their hospital already: it is not repeated. */
+  grouped?: boolean;
 }) {
+  const s = look;
   const router = useRouter();
   const [question, setQuestion] = useState<Question | null>(null);
   const [moving, setMoving] = useState<TeamMember | null>(null);
@@ -78,8 +83,8 @@ export function TeamCards({ team, trialId, trialName, orgAdmin, onChanged }: {
                   <Text style={[s.pillText, { color }]}>{pill || roleShort(m.role)}</Text>
                 </View>
               </View>
-              <Text style={s.meta}>{waiting || [m.designation, m.hospital || m.organization].filter(Boolean).join(" · ") || "Trial team"}</Text>
-              {waiting && m.hospital ? <Text style={s.meta}>{m.hospital}</Text> : null}
+              {waiting || !grouped || m.designation ? <Text style={s.meta}>{waiting || [m.designation, grouped ? "" : m.hospital || m.organization].filter(Boolean).join(" · ") || "Trial team"}</Text> : null}
+              {waiting && m.hospital && !grouped ? <Text style={s.meta}>{m.hospital}</Text> : null}
               {m.problem ? <Text style={[s.meta, { color: colors.destructive }]}>{m.problem}</Text> : null}
               {m.email || m.phone || list.length ? (
                 <View style={s.under}>
@@ -132,7 +137,7 @@ function Move({ member, onClose, onDone }: { member: TeamMember; onClose: () => 
   return orgId ? <HandoverSheet name={member.name} path={`/org/${orgId}/members/${member.id}`} onClose={onClose} onDone={onDone} /> : null;
 }
 
-const s = StyleSheet.create({
+const SMALL = StyleSheet.create({
   card: { padding: 12, flexDirection: "row", alignItems: "flex-start", gap: 9, borderRadius: 16, borderWidth: 1, borderColor: "#DDE3EA", backgroundColor: "#E8EDF4" },
   avatar: { width: 34, height: 34, alignItems: "center", justifyContent: "center", borderRadius: 17, backgroundColor: "#1B5FC1" },
   avatarText: { fontFamily: fonts.bold, fontSize: 10.5, color: colors.white },
@@ -146,4 +151,20 @@ const s = StyleSheet.create({
   contactText: { flex: 1, fontFamily: fonts.regular, fontSize: 9.5, color: colors.mutedFg },
   actions: { marginTop: 4, flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", columnGap: 18, rowGap: 6 },
   action: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.info },
+});
+/** One thin row under the other inside a panel (features/sponsor/compact.tsx). */
+export const COMPACT: typeof SMALL = StyleSheet.create({
+  ...SMALL,
+  card: { paddingVertical: 9, flexDirection: "row", alignItems: "flex-start", gap: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.input } as any,
+  avatar: { width: 28, height: 28, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: colors.secondaryFg },
+  avatarText: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.white },
+  name: { flex: 1, fontFamily: fonts.semibold, fontSize: 13, color: colors.foreground },
+  pill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  pillText: { fontFamily: fonts.semibold, fontSize: 10.5 },
+  meta: { marginTop: 1, fontFamily: fonts.regular, fontSize: 11.5, lineHeight: 16, color: colors.mutedFg },
+  under: { marginTop: 1, flexDirection: "row", flexWrap: "wrap", columnGap: 12 } as any,
+  contact: { minHeight: 20, maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 5 } as any,
+  contactText: { flexShrink: 1, fontFamily: fonts.regular, fontSize: 11.5, color: colors.primary } as any,
+  actions: { width: "100%", marginTop: 2, flexDirection: "row", flexWrap: "wrap", justifyContent: "flex-end", columnGap: 18, rowGap: 6 } as any,
+  action: { fontFamily: fonts.semibold, fontSize: 12, color: colors.info },
 });

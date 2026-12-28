@@ -152,25 +152,27 @@ def stamp() -> str:
 async def tell_added(db: Any, trial: dict, person: dict, by: dict) -> None:
     label = trial_access.label(trial)
     await tell(db, person["id"], f"S17:team:{trial['id']}:{person['id']}:{stamp()}", f"You are on the team of {label}",
-               f"{name_of(by)} added you. You can add patients now.", push_body="You were added to a trial.", trial_id=trial["id"])
+               f"{name_of(by)} added you. " + ("You can add patients now." if person.get("role") in ROLES else "You can open it now."), push_body="You were added to a trial.", trial_id=trial["id"])
 
 
 async def tell_removed(db: Any, trial: dict, person: dict, by: dict) -> None:
+    mine = "/(app)/clinical/my-trials" if person.get("role") in ROLES else "/(app)/sponsor/trials"
     await db.notifications.update_many({"user_id": person["id"], "trial_id": trial["id"], "code": {"$in": ["S17", "S20"]}},
-                                       {"$set": {"route": "/(app)/clinical/my-trials", "params": {}, "attention": False}})
+                                       {"$set": {"route": mine, "params": {}, "attention": False}})
     await tell(db, person["id"], f"S17:left-team:{trial['id']}:{person['id']}:{stamp()}",
                f"You are no longer on the team of {trial_access.label(trial)}", f"{name_of(by)} removed you. You can no longer open the trial.",
-               push_body="You are no longer on the team of a trial.", route="/(app)/clinical/my-trials", params={})
+               push_body="You are no longer on the team of a trial.", route=mine, params={})
 
 
 async def joined(db: Any, person: dict, invitation: dict) -> List[dict]:
     """A person invited onto trials has their account now: they get each trial their organization still has, and its PIs and
     the administrators hear that they joined. The trials."""
     out, organization = [], trial_access.org_name(person)
-    if person.get("role") not in ROLES or not invitation.get("team_trials"):
+    treats = person.get("role") in ROLES
+    if not (treats or person.get("role") in trial_access.OWN_TRIALS_ONLY) or not invitation.get("team_trials"):
         return out
     inviter = await db.users.find_one({"id": invitation.get("team_by") or invitation.get("invited_by")}, {"_id": 0, "id": 1, "full_name": 1}) or {}
-    colleagues = await staff(db, organization)
+    colleagues = await staff(db, organization) if treats else []       # a sponsor's new member: only the administrators hear it
     admins = [a["id"] for a in await trial_access.org_admins(db, organization)]
     away = {p["id"] for p in colleagues if p["role"] == "pi" and not at_my_hospitals({**p, "org_admin": False}, trial_access.workplaces(person))}
     for trial in await db.trials.find({"id": {"$in": invitation["team_trials"]}}, {"_id": 0}).to_list(None):
@@ -181,7 +183,7 @@ async def joined(db: Any, person: dict, invitation: dict) -> List[dict]:
         out.append(trial)
         label = trial_access.label(trial)
         await tell(db, person["id"], f"S17:{invitation['id']}:{trial['id']}", f"You are on the team of {label}",
-                   f"You work on it as {WORD[person['role']]}. You can add patients now.", push_body="You were added to a trial.", trial_id=trial["id"])
+                   f"You work on it as {WORD[person['role']]}. You can add patients now." if treats else "You can open it now.", push_body="You were added to a trial.", trial_id=trial["id"])
         how = await at_work(db, trial, colleagues)
         pis = [p["id"] for p in colleagues if p["role"] == "pi" and p["id"] in how and p["id"] not in away]
         for who in dict.fromkeys([*pis, *admins, *([invitation["asked_by"]] if invitation.get("asked_by") else [])]):
@@ -260,9 +262,9 @@ def _guest(row: dict, state: str, organization: str) -> dict:
             "phone": "", "can_remove": False}
 
 
-async def invited(db: Any, organization: str, more: Optional[dict] = None) -> List[dict]:
-    """The PIs and CRCs this organization invited who have not joined yet. An expired one stays: it can be sent again."""
-    return await db.invitations.find({"org": organization, "role": {"$in": list(ROLES)}, "status": {"$in": ["pending", "accepting"]},
+async def invited(db: Any, organization: str, more: Optional[dict] = None, roles: tuple = ROLES) -> List[dict]:
+    """The PIs and CRCs (or people of other ``roles``) this organization invited who have not joined yet. An expired one stays: it can be sent again."""
+    return await db.invitations.find({"org": organization, "role": {"$in": list(roles)}, "status": {"$in": ["pending", "accepting"]},
                                       "creates_organization": {"$ne": True}, **(more or {})}, {"_id": 0}).sort("created_at", 1).to_list(None)
 
 

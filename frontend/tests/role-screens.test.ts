@@ -41,8 +41,6 @@ test("the organization admin page is for its administrator", () => {
   assert.equal(who("org-admin", "smo", true), "pi crc smo site");
   assert.equal(who("org-admin", "sponsor", true), "sponsor cro");
   assert.equal(who("org-admin", "trial-access-requests"), "pi crc smo site sponsor cro");
-  assert.equal(who("org-admin", "who-may-get-in"), "");
-  assert.equal(who("org-admin", "who-may-get-in", true), "pi crc smo site sponsor cro");
   assert.equal(who("clinical", "invite-member"), "pi crc");
   for (const screen of ["team", "team-member"]) {
     assert.equal(who("clinical", screen), "");

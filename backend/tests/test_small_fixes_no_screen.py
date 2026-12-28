@@ -97,6 +97,7 @@ def test_only_the_uploader_is_offered_to_finish_the_schedule(tmp_path, monkeypat
         pharma, _, boss, _ = await network()
         mate, sha = await someone("sponsor", pharma, "Mate"), "a" * 64
         study = await trial(boss, pharma["name"])
+        await call(boss, "POST", f"/trials/{study['id']}/team", json={"people": [mate["id"]]})        # a member needs the trial given
         await db.trial_briefs.update_one({"trial_id": study["id"]}, {"$set": {"file_sha256": sha, "template": {"code": None}}})
         (tmp_path / sha).mkdir()
         (tmp_path / sha / "uploaders.json").write_text(json.dumps([boss["id"]]), encoding="utf-8")

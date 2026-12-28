@@ -32,22 +32,25 @@ export function PortfolioDirectory({ kind }: { kind: Kind }) {
   const words = WORDS[kind];
   const role = user?.role === "crc" || user?.role === "site" || user?.role === "smo" ? user.role : "pi";
   const [trials, setTrials] = useState<Trial[] | null>(null);
+  const [mine, setMine] = useState<string[]>([]);   // the hospitals Home counted, also those without a trial yet
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const { data } = await api.get("/trials");
+      const [{ data }, names] = await Promise.all([api.get("/trials"),
+        kind === "sites" ? api.get("/my-sites").then((r) => r.data, (e) => { if (e?.response?.status === 404) return []; throw e; }) : []]);
+      setMine(Array.isArray(names) ? names : []);
       setTrials((Array.isArray(data) ? data : []).filter((trial: Trial) => !onlyLooking(trial)));
       setError("");
     } catch (e) { setError(errorText(e, `Couldn't load the ${words.many}.`)); }
-  }, [words.many]);
+  }, [kind, words.many]);
   useLive(load, 0);
   useReconnect(load);
   const refresh = async () => { setRefreshing(true); bypassApiCache(); await load(); setRefreshing(false); };
 
-  const groups = useMemo(() => groupsBy(trials || [], kind, query), [trials, kind, query]);
+  const groups = useMemo(() => groupsBy(trials || [], kind, query, mine), [trials, kind, query, mine]);
   const named = groups.filter((group) => group.name).length;
   const shown = new Set(groups.flatMap((group) => group.trials.map((trial) => trial.id))).size;
 
@@ -60,7 +63,7 @@ export function PortfolioDirectory({ kind }: { kind: Kind }) {
           ? <View style={s.state}><Text style={[s.stateText, { color: colors.destructive }]}>{error}</Text>
             <Pressable accessibilityRole="button" onPress={() => { setError(""); void load(); }} style={s.retry}><Text style={s.retryText}>Try again</Text></Pressable></View>
           : <View style={s.state}><ActivityIndicator color={colors.primary} /></View>
-          : !trials.length ? <View style={s.state}><Text style={s.stateText}>You have no trials yet. Their {words.many} are listed here.</Text></View> : <>
+          : !trials.length && !mine.length ? <View style={s.state}><Text style={s.stateText}>You have no trials yet. Their {words.many} are listed here.</Text></View> : <>
             <Rise>
               <View style={s.search}>
                 <Search size={18} color={colors.mutedFg} />
@@ -89,7 +92,7 @@ function GroupCard({ group, kind, none, onOpen }: { group: TrialGroup<Trial>; ki
         <View style={[s.icon, !group.name && { backgroundColor: colors.surface }]}><Icon size={21} color={group.name ? colors.primary : colors.mutedFg} /></View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text numberOfLines={2} style={s.name}>{group.name || none}</Text>
-          <Text style={s.count}>{trialCount(group.trials)}</Text>
+          <Text style={s.count}>{group.trials.length ? trialCount(group.trials) : "No trial yet"}</Text>
         </View>
       </View>
       {group.trials.map((trial) => {

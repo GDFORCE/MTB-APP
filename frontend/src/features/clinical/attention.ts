@@ -62,9 +62,11 @@ export function attentionRows(tasks: ClinicalDashboardTask[]) {
 
   const count = (kind: AttentionKind) => items.filter((t) => t.type === kind).length;
   const questions = count("brief_decision");
+  // Planned for another day, but may already (or still) take place today: said apart, so "today" is today's.
+  const open = items.filter((t) => t.type === "visit_today" && t.due_label === "Window open").length;
   const summary = ([
     [count("window_closes_today"), "closing today"], [count("overdue_visit"), "overdue"],
-    [questions, questions === 1 ? "question" : "questions"], [count("visit_today"), "today"],
+    [questions, questions === 1 ? "question" : "questions"], [count("visit_today") - open, "today"], [open, "window open"],
     [asked.length, asked.length === 1 ? "request" : "requests"],
     [replaced.length, replaced.length === 1 ? "new schedule" : "new schedules"],
   ] as [number, string][]).filter(([n]) => n).map(([n, label]) => `${n} ${label}`).join("  ·  ");

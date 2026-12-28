@@ -64,14 +64,16 @@ export default function InviteMember() {
   const [phone, setPhone] = useState("");
   // A hospital's or SMO's people: which trials the new person works on is asked here (owner, 2026-12-28).
   const treats = !["sponsor", "cro"].includes(user?.role || "");
+  // A sponsor's member sees only the trials they are given, so the administrator is asked here too (owner, 2026-12-28).
+  const asksTrials = treats ? role === "pi" || role === "crc" : user?.role === "sponsor" && role === "sponsor";
   const [options, setOptions] = useState<InviteOptions | null>(null);
   const [optionsError, setOptionsError] = useState("");
   const [trials, setTrials] = useState<string[]>(trialId ? [trialId] : []);
   const loadOptions = useCallback(() => {
-    if (!treats) return;
+    if (!treats && user?.role !== "sponsor") return;
     setOptionsError("");
     inviteOptions().then(setOptions).catch((e) => setOptionsError(errorText(e, "Couldn't load your trials.")));
-  }, [treats]);
+  }, [treats, user?.role]);
   useEffect(loadOptions, [loadOptions]);
   useReconnect(loadOptions);
   /** Somebody with this email works here or is invited already. */
@@ -147,7 +149,7 @@ export default function InviteMember() {
         phone: normalizedPhone || undefined,
         role,
         sites: isSmo ? places : undefined,
-        trials: treats && (role === "pi" || role === "crc") ? trials : undefined,
+        trials: asksTrials ? trials : undefined,
       };
       const response = await api.post(`/org/${orgId}/members/invite`, payload);
       if (trialId || from === "add-trial") {
@@ -340,9 +342,10 @@ export default function InviteMember() {
               <HospitalPicker sites={sites} value={places} onChange={(x) => { setPlaces(x); setError(""); }} />
             </View>
           ) : null}
-          {treats && (role === "pi" || role === "crc") ? (
+          {asksTrials ? (
             <View style={s.field}>
               <Small color={colors.foreground} style={s.fieldLabel}>Which trials will they work on?</Small>
+              {!treats ? <Small testID="invite-trials-only" style={{ marginBottom: 8 }}>They see only the trials you choose. You can change this later on the page of a trial.</Small> : null}
               {optionsError ? <Pressable testID="invite-trials-retry" accessibilityRole="button" onPress={loadOptions}><Small color={colors.destructive}>{optionsError} Tap to try again.</Small></Pressable> : null}
               {options && !options.trials.length ? <Small>There is no running trial yet. You can add them to a trial later.</Small> : null}
               {options?.trials.length ? <View style={s.trials}>

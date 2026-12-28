@@ -244,7 +244,7 @@ export default function SponsorTrialsScreen() {
               </Rise>
             );
           }) : !trials.length && !lookingTrials.length ? (
-            <NothingYet title="You have no trials yet" text={canAddTrial ? "Add your first trial with its protocol." : "Trials appear here once they are added."}
+            <NothingYet title="You have no trials yet" text={user?.role === "sponsor" && !user.org_admin ? "You see the trials you add and those your administrator gives you." : canAddTrial ? "Add your first trial with its protocol." : "Trials appear here once they are added."}
               button={canAddTrial ? "Add Trial" : undefined} onPress={() => router.push("/(app)/sponsor/add-trial" as never)} />
           ) : (
             <View style={s.empty}>

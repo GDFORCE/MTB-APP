@@ -775,11 +775,11 @@ export default function AddTrial() {
       match={bJob.match} other={bJob.status === "different"} busy={bBusy} error={err} onBack={cancelAnalysis}
       onChoice={(choice) => answerJob((id) => chooseSavedSchedule(id, choice), "analysing", "This did not work. Try again.")} />}
 
-    {same && <BlurCard testID="same-protocol" icon={Copy} tone={G.accent} title="You already have this trial" onBack={() => setSame(null)}
+    {same && <BlurCard testID="same-protocol" icon={Copy} tone={G.accent} title={same.id === "" ? "Your company has this trial" : "You already have this trial"} onBack={() => setSame(null)}
       message={same.id ? `Your organization already has ${same.protocol_id}: ${same.title}` : same.title}
       actions={[
         ...(same.id ? [{ label: "Open that trial", go: () => { setSame(null); router.replace({ pathname: "/(app)/clinical/trial-summary", params: { id: same.id } }); } }] : []),
-        { label: "Add it again anyway", go: () => { setDuplicateOk(true); setSame(null); void (same.id ? lookup(true) : save(true)); } },
+        { label: "Add it again anyway", go: () => { setDuplicateOk(true); setSame(null); void (same.id !== undefined ? lookup(true) : save(true)); } },
         { label: "Go back", go: () => setSame(null) },
       ]} />}
   </>;

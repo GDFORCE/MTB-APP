@@ -52,7 +52,7 @@ def world():
          "pi": person("pi", apollo, "Pi"), "crc": person("crc", apollo, "Crc"), "boss": person("pi", apollo, "Boss", org_admin=True),
          "far": person("crc", care, "Far"), "sponsor": person("sponsor", pharma, "Sponsor", org_admin=True),
          "clerk": person("sponsor", pharma, "Clerk"), "smo": person("pi", smo, "Smo", org_admin=True),
-         "admin": person("admin", "", "Admin"), "patient_user": person("patient", "", "x")}
+         "admin": person("admin", "", "Admin"), "eye": person("admin", "", "Eye"), "patient_user": person("patient", "", "x")}
     w["patient_user"]["full_name"] = NAME
     people = [v for v in w.values() if isinstance(v, dict)]
     orgs = [{"id": str(uuid.uuid4()), "name": n, "name_key": server.organization_name_key(n), "type": t, "status": "active"}
@@ -119,15 +119,16 @@ def test_who_sees_what(world):
     async def flow():
         w = world
         kinds = {k: (await everything(w[k], "/api/audit/scope"))["kind"] for k in ("pi", "clerk", "boss", "sponsor", "smo", "admin")}
-        assert kinds == {"pi": "mine", "clerk": "mine", "boss": "hospital", "sponsor": "network", "smo": "network", "admin": "admin"}
+        assert kinds == {"pi": "mine", "clerk": "mine", "boss": "hospital", "sponsor": "hospital", "smo": "network", "admin": "admin"}
         assert whos(await everything(w["pi"])) == {w["pi"]["full_name"]}
         assert whos(await everything(w["clerk"])) == {w["clerk"]["full_name"]}
         assert whos(await everything(w["boss"])) == {w["pi"]["full_name"], w["crc"]["full_name"]}
-        # A sponsor: its own people and work on its trial by any hospital; not another sponsor's trial, not sign-ins.
-        seen = await everything(w["sponsor"])
-        assert whos(seen) == {w[k]["full_name"] for k in ("pi", "crc", "far", "clerk")}
-        assert {i["trial_id"] for i in seen["items"]} <= {w["t1"], ""}
-        assert not [i for i in seen["items"] if i["area"] == "account" or (i["who"] != w["clerk"]["full_name"] and i["ip"])]
+        # A sponsor: only its own people (owner, 2026-12-28); nothing a hospital did, also not in the sponsor's own trial.
+        assert whos(await everything(w["sponsor"])) == {w["clerk"]["full_name"]}
+        for asked in ({"trial": w["t1"]}, {"person": w["pi"]["id"]}, {"organization": w["apollo"]}, {"q": "ONE-" + RUN}, {"q": w["far"]["full_name"]}):
+            assert (await everything(w["sponsor"], **asked))["items"] == [], asked
+        # The rows stay: the hospital's administrator still reads them.
+        assert await server.db.audit_logs.count_documents({"trial_id": w["t1"], "org": w["apollo"]})
         # An SMO: everybody's work on the trial it owns. A hospital name it typed itself, in a trial it was given, opens
         # nothing (profile audit 401).
         theirs = await everything(w["smo"])
@@ -146,8 +147,8 @@ def test_patient_names_and_answers_stay_with_the_care_team(world):
         for who in ("sponsor", "smo", "admin"):
             text = str([await everything(w[who]), await everything(w[who], "/api/audit/options"),
                         await everything(w[who], "/api/audit/groups", by="person", limit=50),
-                        await everything(w[who], "/api/audit/groups", by="organization", limit=50)])
-            assert NAME not in text and SECRET not in text and (f"Patient P-{RUN}" in text) == (who != "smo"), who
+                        await everything(w[who], "/api/audit/groups", by="organization", limit=50) if who != "sponsor" else ""])
+            assert NAME not in text and SECRET not in text and (f"Patient P-{RUN}" in text) == (who == "admin"), who
             assert (await everything(w[who], q=NAME))["items"] == []           # searching cannot confirm a name either
         mine = (await everything(w["crc"], area="patients"))["items"][0]
         assert mine["title"] == f"{SECRET} recorded" and len(mine["changes"]) == 2
@@ -205,14 +206,15 @@ def test_groups_pages_filters_and_download(world):
         assert by_patient[0]["count"] == 1 and by_patient[1]["items"][0]["title"] == "Patient invited"
         others = (await everything(w["pi"], patient="-"))["items"]                  # "See all" under Other actions
         assert len(others) == by_patient[1]["count"] and not any(i["patient_id"] for i in others)
-        orgs = {g["label"]: g for g in (await everything(w["sponsor"], "/api/audit/groups", by="organization", limit=50))["items"]}
-        assert set(orgs) == {w["apollo"], w["care"], w["pharma"]} and orgs[w["care"]]["items"][0]["changes"] == [{"what": "Phase", "from": "2", "to": "3"}]
+        orgs = {g["label"]: g for g in (await everything(w["admin"], "/api/audit/groups", by="organization", limit=50))["items"]}
+        assert {w["apollo"], w["care"], w["pharma"]} <= set(orgs) and orgs[w["care"]]["items"][0]["changes"] == [{"what": "Phase", "from": "2", "to": "3"}]
         people = (await everything(w["boss"], "/api/audit/groups", by="person", limit=50))["items"]
         assert {p["label"] for p in people} == {w["pi"]["full_name"], w["crc"]["full_name"]}
         async with client() as cli:
             get = lambda path, who, **p: cli.get(path, headers=auth(w[who]), params=p)
             assert (await get("/api/audit/groups", "pi", by="person")).status_code == 403
             assert (await get("/api/audit/export", "clerk")).status_code == 403
+            assert (await get("/api/audit/groups", "sponsor", by="organization")).status_code == 403      # there is only its own
             # A PI or CRC who is not an admin downloads their own actions only.
             from openpyxl import load_workbook
             assert (await get("/api/audit/export", "pi")).status_code == 426          # an app that does not ask what it is for
@@ -238,7 +240,9 @@ def test_groups_pages_filters_and_download(world):
             assert len(ids) == len(set(ids)) == 9
             assert (await get("/api/audit/entries", "far", **{"from": (at + timedelta(minutes=1)).isoformat()})).json()["items"] == []
             assert len((await get("/api/audit/entries", "far", q="two-" + RUN)).json()["items"]) == 1
-            f = await get("/api/audit/export", "sponsor", tz="Asia/Kolkata", why=await why("sponsor"))
+            f = await get("/api/audit/export", "sponsor", why=await why("sponsor"))
+            assert {row[1].value for row in load_workbook(io.BytesIO(f.content)).active.iter_rows(min_row=2)} <= {w["clerk"]["full_name"], w["sponsor"]["full_name"]}
+            f = await get("/api/audit/export", "eye", tz="Asia/Kolkata", why=await why("eye"))
             sheet = load_workbook(io.BytesIO(f.content)).active
             cells = str([c.value for row in sheet for c in row])
             assert sheet["A1"].value == "When (Asia/Kolkata)" and "Phase: 2 -> 3" in cells and NAME not in cells and SECRET not in cells

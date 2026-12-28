@@ -9,6 +9,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
 
+import member_trials
 import trial_access
 import trial_team
 from org_routes import OrgInviteIn, already_here, chosen_trials, send_member_invitation
@@ -121,7 +122,20 @@ async def candidates_for_new_trial(user=Depends(current_user)):
 
 @router.get('/trials/{trial_id}/team/candidates')
 async def candidates(trial_id: str, user=Depends(current_user)):
+    if user.get('role') in member_trials.ROLES:
+        return await member_trials.candidates(db, user, await _of_sponsor(user, trial_id), _can_be_used)
     return await _candidates(user, *await _may_add(user, trial_id))
+
+
+def _can_be_used(invitation: dict) -> bool:
+    return _invitation_status(invitation) == 'pending'
+
+
+async def _of_sponsor(user: dict, trial_id: str) -> dict:
+    """The trial, when this administrator of a sponsor may choose who of the company works on it."""
+    trial = await _trial(user, trial_id)
+    await member_trials.allowed(db, user, trial)
+    return trial
 
 
 class TeamIn(BaseModel):
@@ -166,9 +180,12 @@ async def put_on(user: dict, trial: dict, people: List[dict], guests: List[dict]
 
 @router.post('/trials/{trial_id}/team')
 async def add_to_team(trial_id: str, body: TeamIn, user=Depends(current_user)):
-    organization, trial = await _may_add(user, trial_id)
     if not body.people and not body.invitations:
         raise HTTPException(422, 'Choose at least one person')
+    if user.get('role') in member_trials.ROLES:
+        trial = await _of_sponsor(user, trial_id)
+        return {'added': await put_on(user, trial, *await member_trials.pick(db, user, trial, body.people, body.invitations, _can_be_used))}
+    organization, trial = await _may_add(user, trial_id)
     people, guests = await pick(user, organization, trial, body)
     return {'added': await put_on(user, trial, people, guests)}
 
@@ -177,6 +194,9 @@ async def add_to_team(trial_id: str, body: TeamIn, user=Depends(current_user)):
 async def remove_from_team(trial_id: str, person_id: str, user=Depends(current_user)):
     """For the administrator and for whoever added them. Never somebody with patients there, the hospital's PI, whoever
     added the trial, or the last person of the organization that added it."""
+    if user.get('role') in member_trials.ROLES:
+        await member_trials.take(db, user, await _of_sponsor(user, trial_id), person_id, write_audit)
+        return {'ok': True}
     organization, trial = await _own(user), await _trial(user, trial_id)
     everyone = await trial_team.staff(db, organization['name'])
     person = next((p for p in everyone if p['id'] == person_id), None)
@@ -216,6 +236,12 @@ async def remove_from_team(trial_id: str, person_id: str, user=Depends(current_u
 @router.get('/trial-team/invite-options')
 async def invite_options(user=Depends(current_user)):
     """For the invite page: the running trials the new person can work on, the hospitals of an SMO, and who sends it."""
+    if user.get('role') in member_trials.ROLES:
+        if not user.get('org_admin'):
+            raise HTTPException(403, 'Only your administrator invites people')
+        return {'organization': trial_access.org_name(user), 'smo': False, 'administrator': user.get('full_name') or '', 'can_send': True, 'hospitals': [],
+                'trials': [{'id': t['id'], 'protocol_id': t.get('protocol_id') or '', 'title': t.get('title') or ''}
+                           for t in (await _working_trials(user))[0] if await member_trials.may_give(db, user, t)]}
     organization = await _own(user)
     smo, admin = organization.get('type') == 'smo', await _administrator(organization)
     out = []

@@ -228,3 +228,31 @@ def test_an_smo_counts_each_patient_at_one_hospital(w):
         rows = (await call("GET", f"/org/{w.orgs['apollo']['id']}/trials", w.apollo_admin)).json()
         assert next(t for t in rows if t["id"] == w.abc["id"])["ownEnrolled"] == 1
     run(go())
+
+
+def test_the_numbers_on_the_sponsors_home_belong_together(w):
+    """Home, its lists and the pages behind them say the same (owner, 2026-12-28)."""
+    async def go():
+        async def home():
+            return (await call("GET", "/sponsor/dashboard", w.sponsor)).json()
+        old = w.patient("old1", "abc", "care_pi", "care_crc")               # an older trial's patient: stored visits
+        await db.patients.insert_one({**old})
+        await db.visit_instances.insert_one({"id": str(uuid.uuid4()), "patient_id": old["id"], "trial_id": w.abc["id"], "status": "scheduled",
+                                             "scheduled_date": "2026-01-05T00:00:00+00:00"})
+        before = await home()
+        await archive(w, "care")                                            # a late stored visit is not late while its hospital stopped
+        after = await home()
+        assert after["portfolio"]["alerts"] == before["portfolio"]["alerts"] - 2
+        await archive(w, "care", False)
+        # The end written as the recruitment status ends the trial on Home too, as on its own page.
+        await db.trials.update_one({"id": w.abc["id"]}, {"$set": {"recruitment_status": "Completed"}})
+        ended = await home()
+        assert ended["portfolio"]["active_trials"] == before["portfolio"]["active_trials"] - 1
+        assert next(t for t in ended["trials"] if t["id"] == w.abc["id"])["status"] == "completed"
+        assert ended["portfolio"]["active_trials"] == sum(t["status"] == "active" for t in ended["trials"])
+        await archive(w, "pharma")
+        body = await home()
+        assert body["totals"]["subjects"] == sum(t["recruitment"]["screened"] for t in body["trials"] if t["status"] != "archived")
+        assert body["totals"]["trials"] == len(body["trials"]) and body["totals"]["sites"] == len(body["sites"])
+        assert body["portfolio"]["alerts"] == sum(s["overdue_visits"] for s in body["sites"])
+    run(go())

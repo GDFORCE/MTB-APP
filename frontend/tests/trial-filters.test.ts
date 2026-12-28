@@ -21,6 +21,8 @@ test("a hospital without a patient yet is on the Sites page, and none is there t
   assert.deepEqual(hospitalsOf({ site_names: ["Care Hospital", ""], site_name: " Care Hospital" }), ["Care Hospital"]);
   assert.deepEqual(hospitalsOf({ site_names: ["East", "West"], site_name: "" }), ["East", "West"]);
   assert.deepEqual(hospitalsOf({}), []);
+  // Two clinics of one SMO are two hospitals, never a third one called "East, West".
+  assert.deepEqual(hospitalsOf({ site_names: ["East", "West"], own_sites: ["East", "West"], site_name: "East, West" }), ["East", "West"]);
 });
 
 test("the choices are whatever the trials have", () => {
@@ -73,6 +75,9 @@ test("sponsors page: every trial is there, also one that names no sponsor", () =
   assert.deepEqual(names("liver"), [["Zeta Ltd", "C"]]);
   assert.deepEqual(names("zeta"), [["Zeta Ltd", "BC"]]);
   assert.equal(trialCount(groupsBy(trials, "sponsors")[1].trials), "2 trials · 1 archived");
+  const clinics = (query = "") => groupsBy([{ protocol_id: "S", own_sites: ["City"] }], "sites", query, ["city ", "Hill"]).map((g) => [g.name, g.trials.length]);
+  assert.deepEqual(clinics(), [["City", 1], ["Hill", 0]]);          // a clinic without a trial is listed too
+  assert.deepEqual(clinics("hill"), [["Hill", 0]]);
   assert.equal(aboutTrial(trials[2]), "Phase II · Knee pain");
   assert.equal(aboutTrial(trials[3]), "");
   assert.deepEqual(groupsBy([{ protocol_id: "S", site_names: ["City", "Apollo"] }, { protocol_id: "N" }], "sites").map((g) => g.name), ["Apollo", "City", ""]);

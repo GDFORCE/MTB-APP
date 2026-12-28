@@ -4,8 +4,9 @@ Rows are written by ``server.write_audit`` into ``audit_logs`` and never changed
 (``tests/test_audit_trail.py`` checks the code for that). This module reads them:
 
 - ``mine``      PI, CRC and other staff: only their own actions;
-- ``hospital``  the admin of a hospital: everyone in it;
-- ``network``   a sponsor, CRO or SMO admin: their own people, plus what others did on their trials (for an SMO, only
+- ``hospital``  the admin of a hospital, and of a sponsor (2026-12-28, owner): everyone in their own organization, and
+                nobody else, also not in the sponsor's own trials;
+- ``network``   a CRO or SMO admin: their own people, plus what others did on their trials (for an SMO, only
                 its hospitals), without sign-ins and never with a patient's name or answers;
 - ``admin``     MTB admins: everyone, patients as numbers.
 
@@ -411,6 +412,17 @@ async def old_rows(db: Any, user: dict, rows: List[dict]) -> List[dict]:
             for i, r in zip(await present_rows(db, none, user, "admin", rows), rows)]
 
 
+async def own_people(db: Any, name: str) -> dict:
+    """Query: what the people of the organization ``name`` did there."""
+    members = await db.users.distinct("id", {"organization": name, "role": {"$ne": "patient"}})
+    # An organization that was renamed: its people's older rows carry the old name. A name that is another
+    # organization's today is that organization's row, even when the person works here now.
+    older = [o for o in await db.audit_logs.distinct("org", {"user_id": {"$in": members}}) if o != name]
+    taken = set(await db.organizations.distinct("name", {"name": {"$in": older}})) if older else set()
+    return {"role": {"$ne": "patient"}, "$or": [{"org": name}, {"user_id": {"$in": members},
+                                                               "org": {"$in": [o for o in older if o not in taken]}}]}
+
+
 def create_router(current_user: Callable[..., Any], *, db: Any, find_org: Callable[[Optional[str]], Any],
                   owned_trials: Callable[[Any, dict], Any], can_access_patient: Callable[[dict, dict], Any],
                   require_patient: Callable[[dict, str], Any], audit: Callable[..., Any]) -> APIRouter:
@@ -425,15 +437,9 @@ def create_router(current_user: Callable[..., Any], *, db: Any, find_org: Callab
         org = await find_org(name) if user.get("org_admin") and name and user["role"] != "patient" else None
         if not org:
             return "mine", mine
-        members = await db.users.distinct("id", {"organization": name, "role": {"$ne": "patient"}})
-        # An organization that was renamed: its people's older rows carry the old name. A name that is another
-        # organization's today is that organization's row, even when the person works here now.
-        older = [o for o in await db.audit_logs.distinct("org", {"user_id": {"$in": members}}) if o != name]
-        taken = set(await db.organizations.distinct("name", {"name": {"$in": older}})) if older else set()
-        own = {"role": {"$ne": "patient"}, "$or": [{"org": name}, {"user_id": {"$in": members},
-                                                                  "org": {"$in": [o for o in older if o not in taken]}}]}
+        own = await own_people(db, name)
         kind = org.get("type")
-        if kind not in ("sponsor", "cro", "smo"):
+        if kind not in ("cro", "smo"):
             return "hospital", own
         # An SMO too: only trials it owns. Until 2026-12-27 the hospital names it typed itself decided, also in trials
         # another organization had given it.

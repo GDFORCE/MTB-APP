@@ -20,6 +20,8 @@ patient's record:
 The trial team (``trial_team``, 2026-12-28, owner): one row {trial_id, user_id, organization} for each PI or CRC that a
 colleague put on a trial. They work on it (``trial_team.py``). It counts only while they are in that organization and the
 organization still has the trial (``has_trial``), so nobody has to clean up when a sponsor takes a hospital off a trial.
+A member of a sponsor who is not its administrator has rows here too: they open only those trials and the ones they added
+(``limited``, ``member_trials.py``; owner, 2026-12-28).
 
 ``server._can_work_on_trial`` holds the full-access rules; ``server._can_access_trial`` is either of the two.
 """
@@ -36,10 +38,29 @@ INACTIVE = ("Suspended", "Deactivated", "Removed", "Inactive", "rejected")
 ORG_ROLES = ("sponsor", "cro", "smo", "site")
 HOSPITAL_ROLES = ("pi", "crc", "smo", "site")
 SMO_OFFICE = "SMO office"
+#: Of these, who is not the administrator opens only their own trials (owner, 2026-12-28).
+OWN_TRIALS_ONLY = ("sponsor",)
 
 
 def org_name(user: dict) -> str:
     return (user.get("organization") or "").strip()
+
+
+def limited(user: dict) -> bool:
+    """A member of a sponsor who sees only the trials they added or were given (``member_trials.py``)."""
+    return user.get("role") in OWN_TRIALS_ONLY and not user.get("org_admin")
+
+
+async def given_to(db: Any, user: dict, trial_id: Optional[str] = None) -> List[str]:
+    """The trials the administrator gave this person, while they are in that organization (or just this one)."""
+    return await db.trial_team.distinct("trial_id", {
+        "user_id": user["id"], "organization": org_name(user), **({"trial_id": trial_id} if trial_id else {})}) if org_name(user) else []
+
+
+async def trials_of_sponsor(db: Any, user: dict) -> List[dict]:
+    """Queries, any of which may match: the trials a sponsor's or CRO's person works on."""
+    org = org_name(user)
+    return [{"created_by": user["id"]}, *([{**sponsored_by(org), **({"id": {"$in": await given_to(db, user)}} if limited(user) else {})}] if org else [])]
 
 
 def patients_of(member_ids: List[str]) -> dict:
@@ -662,7 +683,7 @@ async def shared_with(db: Any, user: dict, trial_id: Optional[str] = None) -> di
     one). The name is empty when nobody shared it: the administrator's own people have patients there."""
     org, one = org_name(user), {"trial_id": trial_id} if trial_id else {}
     staff = user.get("role") in ("pi", "crc")
-    if not org or not (staff or user.get("role") in ORG_ROLES):
+    if not org or limited(user) or not (staff or user.get("role") in ORG_ROLES):
         return {}
     shared: dict = {}
     if not staff or user.get("org_admin"):

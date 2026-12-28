@@ -1,16 +1,21 @@
 // Words the sponsor's lists share: which trials are archived, the hospital's place, a PI's invitation
 // (owner, 2026-12-28, no. 134 to 144).
 export const isArchived = (one: { status?: string }) => (one.status || "").toLowerCase() === "archived";
+/** A hospital can be added to it: not archived and not ended, as server._trial_for_new_sites. */
+export const takesNewSites = (trial: { status?: string; recruitmentStatus?: string }) =>
+  ![trial.status, trial.recruitmentStatus].some((word) => /^(archived|completed|terminated)$/i.test((word || "").trim()));
 /** The same order, with the archived ones at the end. */
 export const archivedLast = <T extends { status?: string }>(rows: T[]): T[] => [...rows.filter((r) => !isArchived(r)), ...rows.filter(isArchived)];
 
 const many = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
-/** "6 patients in 1 running trial · 1 archived" */
-export function patientsLine(trials: { status?: string; recruitment?: { screened: number }; enrolled: number }[]): string {
+/** Every patient of a trial, wherever they stand in it. */
+export const patientsIn = (trial: { recruitment?: { screened: number }; enrolled: number }) => trial.recruitment?.screened ?? trial.enrolled;
+/** Beside the total of patients: "in 1 running trial · 1 archived"; "trials" alone when one of them has ended. */
+export function trialsLine(trials: { status?: string }[]): string {
   const running = trials.filter((t) => !isArchived(t));
-  const patients = running.reduce((sum, t) => sum + (t.recruitment?.screened ?? t.enrolled), 0);
   const archived = trials.length - running.length;
-  return `${many(patients, "patient")} in ${many(running.length, "running trial")}${archived ? ` · ${archived} archived` : ""}`;
+  const ended = running.some((t) => /complete|terminat/i.test(t.status || ""));
+  return `in ${many(running.length, ended ? "trial" : "running trial")}${archived ? ` · ${archived} archived` : ""}`;
 }
 
 const key = (text?: string) => (text || "").trim().toLowerCase().replace(/\s+/g, " ");

@@ -72,10 +72,6 @@ def test_the_other_things_only_an_administrator_does(w):
         await transfer(w, "smo", w.smo_admin, w.smo_office)
         for method, path, body in (
             ("POST", "/invitations", {**invitation, "org": w.name("pharma")}),
-            ("GET", f"/sponsor/pi-lookup?email=pi.{w.run_id}@example.com", None),
-            ("POST", "/sponsor/pi-hospitals", {"sites": []}),
-            ("POST", f"/sponsor/trials/{trial}/sites", {"name": "Apollo", "city": "Chennai", "state": "Tamil Nadu", "pi_name": "Dr Kiran Das",
-                                                        "pi_email": f"pi.{w.run_id}@example.com", "department": "Oncology"}),
             ("PUT", f"/sponsor/trials/{trial}/sites/{site}/pi", {"pi_name": "Dr Kiran Das", "pi_email": f"pi.{w.run_id}@example.com"}),
             ("DELETE", f"/sponsor/trials/{trial}/sites/{site}", None),
         ):
@@ -84,6 +80,6 @@ def test_the_other_things_only_an_administrator_does(w):
         assert (await call("GET", staff, w.smo_office)).status_code == 200
         # A trial of their own organization stays readable, without the administrator's buttons.
         seen = await call("GET", f"/trials/{trial}", w.sponsor)
-        assert seen.status_code == 200 and '"can_add_site": true' not in json.dumps(seen.json())
+        assert seen.status_code == 200 and '"can_manage_organization": true' not in json.dumps(seen.json())
         assert await db.users.count_documents({"organization": w.name("pharma"), "org_admin": True}) == 1
     run(go())

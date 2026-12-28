@@ -91,7 +91,8 @@ def cleanup():
 
 
 def test_the_audit_trail_merges_both_logs_tagged_by_source():
-    sponsor, headers = run(_register("sponsor", org=ORG_SPONSOR))
+    # A CRO: a sponsor reads only what its own people did (2026-12-28), and the schedule engine's log does not say whose it is.
+    sponsor, headers = run(_register("cro", org=ORG_SPONSOR))
 
     async def exercise():
         async with make_client() as cli:

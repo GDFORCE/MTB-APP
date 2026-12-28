@@ -39,7 +39,7 @@ class Choice(BaseModel):
 class HandoverIn(BaseModel):
     choices: Optional[List[Choice]] = Field(default=None, max_length=200)
     successor_id: Optional[str] = None      # app versions before 2026-12-28: one person for everything
-    reason: Optional[str] = Field(default=None, max_length=1000)        # why somebody is deactivated or removed (access_review.why)
+    reason: Optional[str] = Field(default=None, max_length=1000)        # why somebody is deactivated or removed (change_reason.why)
 
 
 def _of(member: dict) -> tuple:

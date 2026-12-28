@@ -37,7 +37,6 @@ import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { FUNNEL } from "@/src/features/patient/studyState";
 import { BlurCard } from "@/src/components/BlurCard";
-import { useOrgContext } from "@/src/components/org-admin-kit";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
@@ -55,7 +54,7 @@ import { indianMobileDigits, sanitizeAddress, sanitizeDesignation, sanitizeDigit
 import { colors, dawnGradient, fonts, shadows } from "@/src/theme/tokens";
 import { refused, say } from "@/src/lib/messages";
 import { errorText } from "@/src/api/errorText";
-import { inviteLine, isArchived, placeLine } from "@/src/features/sponsor/siteWords";
+import { archivedLast, inviteLine, placeLine, takesNewSites } from "@/src/features/sponsor/siteWords";
 import { stateTone } from "@/src/features/sponsor/stateTone";
 import { NothingYet } from "@/src/features/sponsor/components/NothingYet";
 import { MessageAnchor } from "@/src/components/MessageLayer";
@@ -172,7 +171,7 @@ function SiteDetail({ site, onBack, onChanged }: { site: SponsorSite; onBack: ()
           {!!site.overdueVisits && (
             <View style={styles.warningRow}>
               <AlertTriangle size={15} color={colors.destructive} />
-              <Text style={styles.warningText}>{site.overdueVisits} overdue visits need attention</Text>
+              <Text style={styles.warningText}>{site.overdueVisits === 1 ? "1 overdue visit needs" : `${site.overdueVisits} overdue visits need`} attention</Text>
             </View>
           )}
         </View>
@@ -328,7 +327,6 @@ export default function SponsorSitesScreen() {
   const insets = useSafeAreaInsets();
   const { siteId, add, trialId } = useLocalSearchParams<{ siteId?: string; add?: string; trialId?: string }>();
   const { user } = useAuth();
-  const { orgId } = useOrgContext();
   const unread = useUnreadCount();
   const [sites, setSites] = useState<SponsorSite[]>([]);
   const [trials, setTrials] = useState<SponsorTrial[]>([]);
@@ -339,6 +337,7 @@ export default function SponsorSitesScreen() {
   const [filter, setFilter] = useState("All");
   const [selected, setSelected] = useState<SponsorSite | null>(null);
   const cameHere = useRef(false);       // the hospital was opened from another page: Back goes there again
+  const cameToAdd = useRef(false);      // Add Site was tapped on Home, a trial or PIs: closing the form goes there again
   const [showAdd, setShowAdd] = useState(false);
   const [entryMode, setEntryMode] = useState<"single" | "upload">("single");
   const [selectedTrialId, setSelectedTrialId] = useState("");
@@ -362,9 +361,8 @@ export default function SponsorSitesScreen() {
   const [leaving, setLeaving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
-  const canAddSite = Boolean(user?.org_admin && orgId);
-  // Adding a site ends with the administrator rights.
-  useEffect(() => { if (!user?.org_admin) setShowAdd(false); }, [user?.org_admin]);
+  // Every member of the sponsor or CRO adds hospitals; the server asks again for the trial they choose (2026-12-28).
+  const canAddSite = user?.role === "sponsor" || user?.role === "cro";
   const roleLabel = user?.role === "cro" ? "CRO" : "Sponsor";
   const organization = user?.organization || "";
   const fullName = user?.full_name || "";
@@ -401,6 +399,7 @@ export default function SponsorSitesScreen() {
 
   useEffect(() => {
     if (add !== "1" || !canAddSite) return;
+    cameToAdd.current = true;
     if (trialId) setSelectedTrialId(trialId);      // opened from a trial: the new hospital runs that one
     setShowAdd(true);
     router.setParams({ add: undefined, trialId: undefined });
@@ -408,7 +407,7 @@ export default function SponsorSitesScreen() {
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return sites.filter((site) => {
+    return archivedLast(sites).filter((site) => {
       const matchesStatus = filter === "All" || site.status.toLowerCase() === filter.toLowerCase();
       const haystack = [site.name, site.hospital, site.address, site.city, site.state, site.pi]
         .filter(Boolean).join(" ").toLowerCase();
@@ -439,13 +438,18 @@ export default function SponsorSitesScreen() {
   const typed = entryMode === "single" && (typeChosen
     || [siteName, address, city, stateName, piName, department, piEmail, piPhone, targetEnrollment].some((value) => value.trim()));
 
-  const closeAdd = (sure = false) => {
+  /** `saved`: hospitals were added from a file; Sites stays open and shows them, as after one that was typed. */
+  const closeAdd = (sure = false, saved = false) => {
     if (saving) return;
     if ((unsaved || typed) && !sure) { setLeaving(true); return; }
     setLeaving(false);
     setUnsaved(false);
-    setShowAdd(false);
     resetForm();
+    const back = !saved && cameToAdd.current && router.canGoBack();
+    cameToAdd.current = false;
+    if (!back) { setShowAdd(false); return; }
+    router.back();
+    setTimeout(() => setShowAdd(false), 500);      // not before the page is gone, or Sites is seen for a moment
   };
 
   // The phone's Back button closes the form, not the page behind it.
@@ -487,6 +491,7 @@ export default function SponsorSitesScreen() {
         target_enrollment: target,
         pi_confirmed: lookup.ticked,
       });
+      cameToAdd.current = false;
       setShowAdd(false);
       resetForm();
       setLoading(true);
@@ -532,7 +537,7 @@ export default function SponsorSitesScreen() {
     && lookup.status !== "checking",
   );
 
-  const pickable = trials.filter((trial) => !isArchived(trial));       // an archived trial takes no new hospital
+  const pickable = trials.filter(takesNewSites);       // an archived or ended trial takes no new hospital
   const trialPicker = (
     <>
       <Text style={styles.panelLabel}>TRIAL DETAILS</Text>
@@ -563,7 +568,7 @@ export default function SponsorSitesScreen() {
               <Text style={styles.trialOptionProtocol}>{trial.protocolId}</Text>
               <Text numberOfLines={1} style={styles.trialOptionTitle}>{trial.title}</Text>
             </Pressable>
-          )) : <Text style={styles.uploadNote}>No trials are available for site assignment.</Text>}
+          )) : <Text style={styles.uploadNote}>No running trial. Hospitals cannot be added to an archived or ended one.</Text>}
         </View>
       )}
     </>
@@ -688,9 +693,8 @@ export default function SponsorSitesScreen() {
             </Pressable>
           )) : !sites.length ? (
             <NothingYet title="You have no sites yet"
-              text={!trials.length ? "Add a trial first, then the hospitals that run it." : canAddSite ? "Add the first hospital that runs one of your trials."
-                : "Your administrator adds the hospitals that run your trials."}
-              button={!trials.length ? "Add Trial" : canAddSite ? "Add Site" : undefined}
+              text={!trials.length ? "Add a trial first, then the hospitals that run it." : "Add the first hospital that runs one of your trials."}
+              button={trials.length ? "Add Site" : "Add Trial"}
               onPress={() => (trials.length ? setShowAdd(true) : router.push("/(app)/sponsor/add-trial" as never))} />
           ) : (
             <View style={styles.empty}>
@@ -714,7 +718,7 @@ export default function SponsorSitesScreen() {
                 <Text style={styles.sheetEyebrow}>ORGANIZATION NETWORK</Text>
                 <Text style={styles.sheetTitle}>Add a new site</Text>
               </View>
-              <Pressable onPress={() => closeAdd()} style={styles.close}><X size={18} color={colors.foreground} /></Pressable>
+              <Pressable testID="add-site-close" accessibilityRole="button" accessibilityLabel="Close" hitSlop={8} onPress={() => closeAdd()} style={styles.close}><X size={18} color={colors.foreground} /></Pressable>
             </View>
 
             {!unsaved && <View style={styles.segmented}>
@@ -741,7 +745,7 @@ export default function SponsorSitesScreen() {
                 onUnsaved={setUnsaved}
                 onSaving={setSaving}
                 onSaved={() => void load()}
-                onDone={() => closeAdd(true)}
+                onDone={() => closeAdd(true, true)}
               />
             ) : (
               <>

@@ -2,7 +2,7 @@
 // No runtime imports, so it runs under node --test.
 
 export type FilterTrial = {
-  protocol_id?: string; title?: string; condition?: string; drug?: string; site_names?: string[]; site_name?: string; pi_name?: string; department?: string;
+  protocol_id?: string; title?: string; condition?: string; drug?: string; site_names?: string[]; site_name?: string; /** The reader's own hospitals in it, one by one (site_name joins them). */ own_sites?: string[]; pi_name?: string; department?: string;
   phase?: string; status?: string; recruitment_status?: string; archived?: boolean; sponsor_name?: string; created_at?: string | null;
 };
 export type FilterGroup = "status" | "phase" | "sponsor";
@@ -19,8 +19,8 @@ export const NOT_STATED = "Not stated";
 
 /** The hospitals of a trial, for the Sites page: where its patients are treated and, before the first patient, the one
  * the trial card names. */
-export function hospitalsOf(trial: Pick<FilterTrial, "site_names" | "site_name">): string[] {
-  return [...new Set([...(trial.site_names || []), trial.site_name || ""].map((name) => name.trim()).filter(Boolean))];
+export function hospitalsOf(trial: Pick<FilterTrial, "site_names" | "site_name" | "own_sites">): string[] {
+  return [...new Set([...(trial.site_names || []), ...(trial.own_sites || [trial.site_name || ""])].map((name) => name.trim()).filter(Boolean))];
 }
 
 const tidy = (text?: string | null) => (text || "").replace(/\s+/g, " ").trim();
@@ -89,7 +89,7 @@ export const activeCount = (filters: TrialFilters) => GROUPS.reduce((n, { id }) 
 
 export type TrialGroup<T> = { /** "" = the trials that name no sponsor (or hospital). */ name: string; trials: T[] };
 /** The Sponsors and Sites pages: the trials of each name, A to Z; those without a name last, never left out. */
-export function groupsBy<T extends FilterTrial>(trials: T[], kind: "sites" | "sponsors", query = ""): TrialGroup<T>[] {
+export function groupsBy<T extends FilterTrial>(trials: T[], kind: "sites" | "sponsors", query = "", /** Hospitals to list also without a trial. */ always: string[] = []): TrialGroup<T>[] {
   const needle = tidy(query).toLowerCase(), found = new Map<string, TrialGroup<T>>();
   for (const trial of filterTrials(trials, NO_FILTERS, "", "newest")) {
     const names = kind === "sites" ? hospitalsOf(trial) : [tidy(trial.sponsor_name)];
@@ -99,7 +99,8 @@ export function groupsBy<T extends FilterTrial>(trials: T[], kind: "sites" | "sp
       found.set(key, group);
     }
   }
-  return [...found.values()].filter((group) => group.trials.length).sort((a, b) => Number(!a.name) - Number(!b.name) || a.name.localeCompare(b.name));
+  for (const name of always.map(tidy)) if (!found.has(name.toLowerCase())) found.set(name.toLowerCase(), { name, trials: [] });
+  return [...found.values()].filter((group) => group.trials.length || group.name.toLowerCase().includes(needle)).sort((a, b) => Number(!a.name) - Number(!b.name) || a.name.localeCompare(b.name));
 }
 /** "3 trials · 1 archived" */
 export function trialCount(trials: FilterTrial[]): string {

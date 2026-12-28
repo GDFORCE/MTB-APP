@@ -18,7 +18,6 @@ import { api } from "@/src/api/client";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { MessageAnchor } from "@/src/components/MessageLayer";
-import { ReviewCard } from "@/src/features/org-admin/ReviewCard";
 import { hasTime, todayWords } from "@/src/features/clinical/visitTime";
 import { deviceToday, errorText } from "@/src/features/brief/recordApi";
 import { VisitSheet, type SheetTarget } from "@/src/features/brief/VisitSheet";
@@ -26,6 +25,7 @@ import { OlderVisitSheet } from "@/src/features/brief/OlderVisitSheet";
 import { olderVisit, type OlderVisit } from "@/src/features/brief/olderVisit";
 import { briefVisitOf } from "@/src/features/brief/visitUpdate";
 import { LeavingList } from "@/src/components/LeavingList";
+import { SectionScroller } from "@/src/components/SectionScroller";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { homeTasks, nextVisits, nothingListed, isOpen } from "@/src/features/clinical/crcHome";
 import { greetName } from "@/src/features/clinical/greeting";
@@ -310,7 +310,6 @@ export default function CrcDashboard() {
             <StatTile icon={Stethoscope} iconColor={C.violet} iconBg="rgba(94,77,178,0.12)" glow="rgba(94,77,178,0.20)" value={blank ? null : piCount} label="PIs" onPress={() => router.push("/(app)/crc/pis" as never)} />
           </DashboardReveal>
 
-          <ReviewCard />
           {/* Quick Actions */}
           <SectionLabel label="QUICK ACTIONS" />
           <View style={{ flexDirection: "row", gap: 10 }}>
@@ -488,40 +487,6 @@ export default function CrcDashboard() {
 // ── Sub-components ──────────────────────────────────────────────────────────
 function Text(props: any) {
   return <RNText {...props} style={[{ color: C.fg }, props.style]} />;
-}
-
-function SectionScroller({
-  children,
-  count,
-  threshold,
-  maxHeight,
-}: {
-  children: React.ReactNode;
-  count: number;
-  threshold: number;
-  maxHeight: number;
-}) {
-  // The same boxes for a short and a long list, so a row that leaves is still seen to go when the list gets short.
-  const long = count > threshold;
-  return (
-    <View style={long && [st.sectionScrollFrame, { maxHeight }]}>
-      <ScrollView
-        nestedScrollEnabled
-        scrollEnabled={long}
-        showsVerticalScrollIndicator={long}
-        persistentScrollbar={long}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={long && st.sectionScrollContent}
-      >
-        {children}
-      </ScrollView>
-      {long && <LinearGradient
-        pointerEvents="none"
-        colors={["rgba(251,242,232,0)", C.bg] as any}
-        style={st.sectionScrollFade}
-      />}
-    </View>
-  );
 }
 
 function LoadingCard() {
@@ -756,9 +721,6 @@ const st = StyleSheet.create({
   priorityPill: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
   priorityText: { fontSize: 9, fontWeight: "700", letterSpacing: 0.7 },
   taskActionText: { fontSize: 10, fontWeight: "700" },
-  sectionScrollFrame: { position: "relative", overflow: "hidden", borderRadius: 18 },
-  sectionScrollContent: { gap: 8, paddingRight: 5, paddingBottom: 18 },
-  sectionScrollFade: { position: "absolute", left: 0, right: 5, bottom: 0, height: 24 },
   caughtUpCard: { alignItems: "center", backgroundColor: C.card, borderRadius: 22, borderWidth: 1, borderColor: C.border, padding: 22 },
   caughtUpIcon: { width: 48, height: 48, borderRadius: 24, alignItems: "center", justifyContent: "center" },
   caughtUpTitle: { color: C.fg, fontSize: 16, fontWeight: "700", marginTop: 10 },

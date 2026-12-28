@@ -58,7 +58,7 @@ import { getCanonicalSchedules } from "@/src/features/uctsm/api";
 import type { CanonicalScheduleRow } from "@/src/features/uctsm/api";
 import { audienceLabel, uploadHint } from "@/src/features/clinical/trialDocuments";
 import { endedAs, takesNewPatients, trialStatus } from "@/src/features/clinical/trialFilters";
-import { RemovedSites, type RemovedSite } from "@/src/features/sponsor/RemovedSites";
+import { RemovedSites } from "@/src/features/sponsor/RemovedSites";
 import { getBlinding, type Blinding } from "@/src/features/blinding/api";
 import { getTrialBrief, type SavedBrief } from "@/src/features/brief/api";
 import type {
@@ -68,117 +68,17 @@ import type {
 import { downloadFile, uploadFile, type UploadedFile } from "@/src/lib/upload";
 import { downloadFile as saveFile } from "@/src/lib/downloadFile";
 import { howFar, whyNotOpened, whyNotSent } from "@/src/lib/uploadRules";
-import {
-  formatIsoCalendarDate,
-} from "@/src/lib/visit-timing";
 import { colors, fonts, shadows } from "@/src/theme/tokens";
 import { MessageAnchor, MessageLayer } from "@/src/components/MessageLayer";
 import { refused, say } from "@/src/lib/messages";
 import { FUNNEL, onlyHospital, studyState } from "@/src/features/patient/studyState";
+import { SponsorTrialPage } from "@/src/features/sponsor/trial/SponsorTrialPage";
+import { dateLabel, scheduledDateLabel, scheduleStatusLabel, type RecruitmentPayload, type Trial, type Version } from "@/src/features/clinical/trialPage";
 import { AddPeopleSheet } from "@/src/features/trial-team/AddPeopleSheet";
 import { TeamCards } from "@/src/features/trial-team/TeamCards";
 import { NOBODY, type TeamMember } from "@/src/features/trial-team/words";
 
-type Trial = {
-  id: string;
-  protocol_id: string;
-  title: string;
-  phase?: string;
-  condition?: string;
-  drug?: string;
-  status?: string;
-  description?: string;
-  sponsor_name?: string;
-  /** Set when a CRO added the trial; then sponsor_name is the sponsor it runs it for, if it gave one. */
-  cro_name?: string;
-  duration?: string;
-  target_enrollment?: number;
-  recruitment_status?: string;
-  ctri_number?: string;
-  trial_kind?: TrialKind;
-  cdsco_number?: string;
-  created_by?: string;
-  created_by_name?: string;
-  created_by_organization?: string;
-  /** "view": another organization, or a colleague, shared this trial with the reader. */
-  access?: "full" | "view";
-  shared_by?: string;
-  /** Read only for everyone until its administrator brings it back. */
-  archived?: boolean;
-  /** A sponsor or CRO runs it in the app. */
-  has_sponsor?: boolean;
-  own_org_type?: string;
-  /** The reader's organization is the sponsor that added it: it may take the whole trial out as one file. */
-  whole_trial?: boolean;
-  /** The reader may put colleagues on this trial; nobody of their organization can open it yet. */
-  can_add_people?: boolean;
-  /** A sponsor took the reader's hospital out of it: only its own patients go on. */
-  removed_here?: boolean;
-  nobody_yet?: boolean;
-  created_at?: string;
-  updated_at?: string;
-  updated_by_name?: string;
-  visits?: VisitTemplate[];
-};
-
-type VisitTemplate = {
-  id: string;
-  visit_number?: number;
-  name: string;
-  day_offset?: number | null;
-  day_end?: number | null;
-  hour_offset?: number | null;
-  hour_end?: number | null;
-  hour_offset_basis?: "absolute" | "within_day" | null;
-  relative_to?: string | null;
-  relative_offset_days?: number | null;
-  source_day_label?: string | null;
-  source_timing_label?: string | null;
-  anchor_study_day?: 0 | 1 | null;
-  includes_day_zero?: boolean | null;
-  window_days?: number;
-  window_before?: number | null;
-  window_after?: number | null;
-};
-
-type RecruitmentPayload = {
-  recruitment: RecruitmentFunnel;
-  sites: {
-    id: string;
-    name: string;
-    address?: string;
-    city?: string;
-    state?: string;
-    target_enrollment?: number;
-    enrolled: number;
-    enrollment_pct: number;
-    department?: string;
-    pi_name?: string;
-    pi_email?: string;
-    pi_phone?: string;
-    crc_name?: string;
-    /** A hospital of an SMO: everybody who works on the trial there. */
-    pi_names?: string[]; crc_names?: string[];
-    /** Patients without one clear hospital: listed, but no hospital. */
-    unclear?: boolean;
-    recruitment?: RecruitmentFunnel;
-  }[];
-  removed_sites?: RemovedSite[];
-};
-
 const peopleAt = (site: RecruitmentPayload["sites"][number]) => site.pi_names ? site.pi_names.length + (site.crc_names?.length ?? 0) : [site.pi_name, site.crc_name].filter(Boolean).length;
-
-type Version = {
-  id: string;
-  version?: number;
-  version_note?: string;
-  /** Only for the visit schedule read from the protocol. */
-  saved_at?: string;
-  in_use?: boolean;
-  created_at?: string;
-  created_by_name?: string;
-  document_name?: string;
-};
 
 const REMOVED_HERE = "Your hospital was removed from this trial. You keep your patients here. No new patients can be added.";
 
@@ -208,29 +108,6 @@ function useReducedMotion() {
     };
   }, []);
   return reduced;
-}
-
-function dateLabel(value?: string) {
-  if (!value) return "Not recorded";
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime())
-    ? value
-    : parsed.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-}
-
-const scheduledDateLabel = (value?: string) => formatIsoCalendarDate(value, value || "Not recorded");
-
-const SCHEDULE_STATUS_LABELS: Record<string, string> = {
-  DRAFT: "Draft",
-  VALIDATION_REQUIRED: "Needs review",
-  IN_REVIEW: "In review",
-  APPROVED: "Approved",
-  REJECTED: "Rejected",
-  EXTRACTED: "Extracted",
-};
-function scheduleStatusLabel(status: string) {
-  return SCHEDULE_STATUS_LABELS[status]
-    || status.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
 }
 
 export default function TrialSummary() {
@@ -336,6 +213,9 @@ export default function TrialSummary() {
 
   const target = Number(trial?.target_enrollment || 0);
   const sponsorLike = user?.role === "sponsor" || user?.role === "cro";
+  // The sponsor's lists say Active; its own page says that word too, beside how recruitment stands.
+  const word = trial ? trialStatus(trial) : "";
+  const pageStatus = sponsorLike && trial && !trial.archived && !endedAs(trial) && (trial.status || "active") === "active" && word !== "Active" ? `Active · ${word}` : word;
   const viewOnly = trial?.access === "view";
   const reader = { sponsorLike, smo: trial?.own_org_type === "smo", hasSponsor: !!trial?.has_sponsor };
   const staff = user?.role === "pi" || user?.role === "crc";
@@ -514,6 +394,10 @@ export default function TrialSummary() {
     }
   };
 
+  // The people of a sponsor have their own page of a trial (2026-12-28, owner); everybody else keeps the one below.
+  const sponsors = user?.role === "sponsor";
+  if (sponsors && !trial) return <SponsorTrialPage.Waiting error={loading ? "" : error || "Trial not found."} onRetry={() => { setLoading(true); void load(); }} onBack={goBack} />;
+
   if (loading) {
     return (
       <View style={s.center}>
@@ -523,7 +407,7 @@ export default function TrialSummary() {
     );
   }
 
-  if (!trial || error) {
+  if (!trial || (error && !sponsors)) {
     return (
       <View style={s.center}>
         <AlertTriangle size={30} color={colors.destructive} />
@@ -544,7 +428,7 @@ export default function TrialSummary() {
 
   const mayMarkBlinded = !!blind && !blind.blinded && blind.canMark && blind.possible;
   const inMenu = canEdit || !!trial.whole_trial || !!briefSaved || mayMarkBlinded;      // an empty menu has no button
-  const addSite = sponsorLike && works && user?.org_admin ? (
+  const addSite = sponsorLike && works && takesNewPatients(trial) ? (
     <Pressable
       testID="add-site"
       onPress={() => router.push({ pathname: "/(app)/sponsor/sites", params: { add: "1", trialId: trial.id } })}
@@ -555,6 +439,17 @@ export default function TrialSummary() {
   ) : undefined;
   return (
     <View style={s.page}>
+      {sponsors ? <SponsorTrialPage
+        trial={trial} status={pageStatus} recruitment={recruitment} team={team} subjects={subjects} documents={documents} versions={versions} schedules={canonicalSchedules}
+        brief={briefSaved} blind={blind} reader={reader} orgAdmin={!!user?.org_admin} organization={user?.organization || ""}
+        canEdit={canEdit} canUpload={canUpload} canRemove={works} canAddSite={!!addSite}
+        refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} onChanged={load} onBack={goBack}
+        onMenu={inMenu ? () => setShowActions(true) : undefined} menuOpen={showActions} onEdit={openEdit} onBlinding={openBlinding}
+        onAddPerson={trial.can_add_people ? () => setAddingPeople(true) : undefined} onSubject={openSubject}
+        onSchedule={() => void downloadSchedule()} savingSchedule={paper}
+        onDocument={(document) => void download(document)} opening={downloading} onRemove={(document) => { setRemoveError(""); setRemoving(document); }}
+        onUpload={() => void uploadDocument()} uploading={uploading} uploaded={uploaded} onStopUpload={() => uploadStop.current?.abort()}
+      /> : <>
       <SafeAreaView edges={["top"]} style={s.header}>
         <Pressable testID="trial-back" accessibilityRole="button" accessibilityLabel="Back" onPress={goBack} hitSlop={10}>
           <ArrowLeft size={20} color={colors.white} />
@@ -625,7 +520,7 @@ export default function TrialSummary() {
               <View style={s.protocolPill}><Text style={s.protocol}>{trial.protocol_id}</Text></View>
               <View testID="trial-status" style={[s.statusPill, endedAs(trial) === "terminated" && s.statusPillEnded]}>
                 <View style={[s.statusDot, endedAs(trial) === "terminated" && { backgroundColor: "#F2A3A3" }]} />
-                <Text style={[s.statusText, endedAs(trial) === "terminated" && { color: "#FAD4D4" }]}>{trialStatus(trial)}</Text>
+                <Text style={[s.statusText, endedAs(trial) === "terminated" && { color: "#FAD4D4" }]}>{pageStatus}</Text>
               </View>
             </View>
             <Text style={s.heroTitle}>{trial.title}</Text>
@@ -936,6 +831,7 @@ export default function TrialSummary() {
           </View>
         </Entrance>}
       </ScrollView>
+      </>}
 
       {whole && !!trial.whole_trial && <WholeTrial trialId={trial.id} onClose={() => setWhole(false)} />}
       {removing && <BlurCard testID="remove-document-card" icon={Trash2} tone={colors.destructive} title={`Remove ${removing.name}?`}

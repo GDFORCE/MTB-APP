@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, View } from "react-native";
 import { useRouter } from "expo-router";
 import { errorText } from "@/src/api/errorText";
+import { useAuth } from "@/src/auth/AuthContext";
 import { PrimaryButton, Sheet } from "@/src/components/org-admin-kit";
 import { Small } from "@/src/components/ui";
 import { say } from "@/src/lib/messages";
@@ -15,6 +16,7 @@ export function AddPeopleSheet({ trialId, trialName, onClose, onDone }: {
   trialId: string; trialName: string; onClose: () => void; onDone: () => Promise<void> | void;
 }) {
   const router = useRouter();
+  const sponsor = useAuth().user?.role === "sponsor";      // its members, not PIs and coordinators
   const [from, setFrom] = useState<Candidates | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -48,7 +50,8 @@ export function AddPeopleSheet({ trialId, trialName, onClose, onDone }: {
     <Sheet open onClose={busy ? () => undefined : onClose} title={`Add people to ${trialName}`}>
       {from ? <>
         <Small style={{ marginBottom: 14, lineHeight: 19 }}>
-          {from.nobody_works_here ? `${from.organization} has no PI or coordinator yet. Invite one first.`
+          {from.nobody_works_here ? `${from.organization} has no ${sponsor ? "members besides its administrators" : "PI or coordinator"} yet. Invite one first.`
+            : sponsor ? `Members of ${from.organization} who do not have this trial yet. They see it at once, with its hospitals and patient numbers.`
             : `People of ${from.organization} who are not on this trial yet. They can work on it at once.`}
         </Small>
         <PeopleList from={from} picked={picked} onPicked={setPicked} busy={busy} onInvite={from.invite === "none" ? undefined : invite} />

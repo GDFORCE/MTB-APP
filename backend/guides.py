@@ -1,8 +1,7 @@
 """Short guides a person sees once (2026-12-28, owner): a new patient's first steps (no. 283) and "Before your first patient"
 for a PI or CRC (no. 254). ``users.guides`` keeps which one was read or skipped, and when; it counts for the person, not the phone.
 
-``installed`` is the day this version first ran here: patients who used the app before it are never shown the first steps, and
-an organization's first "Who may still get in?" (no. 300) is counted from it."""
+``installed`` is the day this version first ran here: patients who used the app before it are never shown the first steps."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

@@ -23,7 +23,7 @@ test("most urgent first, one row per patient", () => {
     ["D", "Week 8", "Window open", true],
   ]);
   assert.equal(total, 7);
-  assert.equal(summary, "1 closing today  ·  3 overdue  ·  2 questions  ·  1 today");
+  assert.equal(summary, "1 closing today  ·  3 overdue  ·  2 questions  ·  1 window open");
 });
 
 test("a request to invite somebody comes after every patient, one row each", () => {
@@ -36,7 +36,7 @@ test("a request to invite somebody comes after every patient, one row each", () 
     ["team_request", "Dr. Meera Iyer wants to invite Priya Nair", "Answer needed", "", "7"],
   ]);
   assert.equal(total, 2);
-  assert.equal(summary, "1 today  ·  1 request");
+  assert.equal(summary, "1 window open  ·  1 request");
 });
 
 test("messages and schedule reviews are left out", () => {

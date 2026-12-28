@@ -172,7 +172,8 @@ def test_opened_in_an_emergency_it_is_seen_once_and_written_down():
         assert set(told) == {pi["id"], boss["id"]} and all(n["urgent"] and "operation" not in n["body"] and not tells(n["body"]) for n in told.values())
         rows = lambda data: [x for x in data["items"] if x["action"] == "patient.group_opened"]  # noqa: E731
         assert rows(await get(pi, f"/audit/patients/{him['id']}"))[0]["reason"] == "He fell and needs an operation"
-        assert rows(await get(boss, "/audit/entries"))[0]["reason"] == "A reason was given"
+        # A sponsor reads only what its own people did (owner, 2026-12-28): it hears of this from the urgent notice above.
+        assert rows(await get(boss, "/audit/entries")) == []
     run(flow())
 
 

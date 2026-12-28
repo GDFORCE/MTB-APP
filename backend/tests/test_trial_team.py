@@ -83,9 +83,14 @@ def test_no_hospital_sees_or_changes_the_team_of_another(w):
     assert w.apollo_crc["full_name"] not in names and w.apollo_pi["full_name"] not in names
     post(w.care_pi, f"/trials/{w.abc['id']}/team", {"people": [w.apollo_crc["id"]]}, 403)
     assert run(call("DELETE", f"/trials/{w.abc['id']}/team/{w.apollo_crc['id']}", w.care_pi)).status_code == 404
-    for who, code in ((w.looker_pi, 403), (w.sponsor, 403)):
-        get(who, f"/trials/{w.abc['id']}/team/candidates", code)
-        post(who, f"/trials/{w.abc['id']}/team", {"people": [who["id"]]}, code)
+    get(w.looker_pi, f"/trials/{w.abc['id']}/team/candidates", 403)
+    post(w.looker_pi, f"/trials/{w.abc['id']}/team", {"people": [w.looker_pi["id"]]}, 403)
+    # The sponsor's administrator chooses among the own company's members only (member_trials.py), never a hospital's people.
+    assert get(w.sponsor, f"/trials/{w.abc['id']}/team/candidates")["people"] == []
+    for somebody in (w.sponsor, w.apollo_crc):
+        post(w.sponsor, f"/trials/{w.abc['id']}/team", {"people": [somebody["id"]]}, 403)
+    run(call("DELETE", f"/trials/{w.abc['id']}/team/{w.apollo_crc['id']}", w.sponsor))
+    assert w.apollo_crc["full_name"] in set(team(w.apollo_pi, w.abc))
 
 
 def test_a_place_ends_with_the_trial_at_the_hospital(w):
