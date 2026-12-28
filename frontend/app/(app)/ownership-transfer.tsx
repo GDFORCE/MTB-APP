@@ -13,6 +13,7 @@ import {
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { consoleRouteForType } from "@/src/components/org-admin-kit";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { colors as C, fonts, shadows } from "@/src/theme/tokens";
 
 type Transfer = {
@@ -135,6 +136,7 @@ export default function OwnershipTransferScreen() {
           <View style={{ width: 40 }} />
         </View>
       </SafeAreaView>
+      <MessageAnchor />
 
       <ScrollView contentContainerStyle={s.content}>
         {loading ? (

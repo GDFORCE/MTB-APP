@@ -440,6 +440,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
             const viewing = data.conversation_id === activeIdRef.current && foreground;
             if (viewing) {
               setMessages(prev => mergeMessages(prev, [data]));
+              if (data.sender_id !== userId) setTyping(false);       // it has come: nobody is typing it any more
               markRead(data);
             }
             setConvs(prev => prev.map(c => c.id !== data.conversation_id || c.last_message_id === data.id ? c : {
@@ -1297,7 +1298,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
                   </Small>
                   {mine && !item.pending && !item.failed && (
                     isRead
-                      ? <CheckCheck size={13} color={colors.accent} />
+                      ? <CheckCheck size={13} color={colors.primaryFg} />
                       : <Check size={13} color={colors.primaryFg + "B3"} />
                   )}
                 </View>

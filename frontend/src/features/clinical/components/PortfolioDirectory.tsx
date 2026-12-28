@@ -1,141 +1,137 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { RefreshControl } from "@/src/components/RefreshControl";
+// "Sponsors" and "Sites", opened from the numbers on Home: one card for each sponsor (or hospital) with its trials.
+// The same top and bottom as My Trials (owner, 2026-12-28).
+import React, { useCallback, useMemo, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { ArrowLeft, Building2, ChevronRight, MapPin } from "lucide-react-native";
+import { Building2, ChevronRight, CircleHelp, Hospital, Search } from "lucide-react-native";
+import { bypassApiCache } from "@/src/api/cache";
 import { api } from "@/src/api/client";
-import { OfflineSign } from "@/src/components/OfflineSign";
-import { hospitalsOf, onlyLooking, trialStatus } from "@/src/features/clinical/trialFilters";
+import { errorText } from "@/src/api/errorText";
+import { useAuth } from "@/src/auth/AuthContext";
+import { RefreshControl } from "@/src/components/RefreshControl";
+import { Rise } from "@/src/components/Rise";
+import { ScreenContainer } from "@/src/components/ScreenHeader";
+import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
+import { TabHeader } from "@/src/features/clinical/components/TabHeader";
+import { aboutTrial, groupsBy, onlyLooking, trialCount, trialStatus, type FilterTrial, type TrialGroup } from "@/src/features/clinical/trialFilters";
+import { trialTone } from "@/src/features/clinical/trialTone";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
-import { colors, fonts } from "@/src/theme/tokens";
+import { colors, fonts, radii, shadows, spacing } from "@/src/theme/tokens";
 
-type Trial = {
-  id: string;
-  protocol_id?: string;
-  title?: string;
-  phase?: string;
-  condition?: string;
-  status?: string;
-  recruitment_status?: string;
-  /** By the reader's own organization. */
-  archived?: boolean;
-  site_names?: string[];
-  site_name?: string;
-  sponsor_name?: string;
-  access?: string;
-  shared_by?: string | null;
+type Trial = FilterTrial & { id: string; cro_name?: string; access?: string; shared_by?: string | null };
+type Kind = "sites" | "sponsors";
+const WORDS = {
+  sponsors: { title: "Sponsors", one: "sponsor", many: "sponsors", none: "Sponsor not given" },
+  sites: { title: "Sites", one: "site", many: "sites", none: "Site not given" },
 };
 
-type DirectoryKind = "sites" | "sponsors";
-
-export function PortfolioDirectory({ kind }: { kind: DirectoryKind }) {
+export function PortfolioDirectory({ kind }: { kind: Kind }) {
   const router = useRouter();
-  const [trials, setTrials] = useState<Trial[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const { user } = useAuth();
+  const words = WORDS[kind];
+  const role = user?.role === "crc" || user?.role === "site" || user?.role === "smo" ? user.role : "pi";
+  const [trials, setTrials] = useState<Trial[] | null>(null);
   const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
 
-  const load = useCallback(async (refresh = false) => {
-    if (refresh) setRefreshing(true);
-    else setLoading(true);
-    setError("");
+  const load = useCallback(async () => {
     try {
-      const response = await api.get("/trials");
-      setTrials((Array.isArray(response.data) ? response.data : []).filter((trial: Trial) => !onlyLooking(trial)));
-    } catch (e: any) {
-      setError(e?.response?.data?.detail || `Couldn't load ${kind}.`);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [kind]);
-
-  useEffect(() => { load(); }, [load]);
+      const { data } = await api.get("/trials");
+      setTrials((Array.isArray(data) ? data : []).filter((trial: Trial) => !onlyLooking(trial)));
+      setError("");
+    } catch (e) { setError(errorText(e, `Couldn't load the ${words.many}.`)); }
+  }, [words.many]);
+  useLive(load, 0);
   useReconnect(load);
+  const refresh = async () => { setRefreshing(true); bypassApiCache(); await load(); setRefreshing(false); };
 
-  const groups = useMemo(() => {
-    const grouped = new Map<string, Trial[]>();
-    trials.forEach((trial) => {
-      const names = kind === "sites"
-        ? hospitalsOf(trial)
-        : [trial.sponsor_name].filter(Boolean) as string[];
-      names.forEach((name) => grouped.set(name, [...(grouped.get(name) || []), trial]));
-    });
-    return Array.from(grouped.entries())
-      .map(([name, assigned]) => ({ name, trials: assigned }))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [kind, trials]);
+  const groups = useMemo(() => groupsBy(trials || [], kind, query), [trials, kind, query]);
+  const named = groups.filter((group) => group.name).length;
+  const shown = new Set(groups.flatMap((group) => group.trials.map((trial) => trial.id))).size;
 
-  const title = kind === "sites" ? "Sites" : "Sponsors";
   return (
-    <View style={s.page}>
-      <SafeAreaView edges={["top"]} style={s.header}>
-        <Pressable onPress={() => router.back()} hitSlop={10}><ArrowLeft size={21} color={colors.primaryFg} /></Pressable>
-        <View style={{ flex: 1 }}><Text style={s.eyebrow}>PORTFOLIO</Text><Text style={s.title}>{title}</Text></View>
-        <OfflineSign />
-      </SafeAreaView>
-      <ScrollView
-        contentContainerStyle={s.content}
-        showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => load(true)} tintColor={colors.primary} />}
-      >
-        {loading ? <View style={s.state}><ActivityIndicator color={colors.primary} /><Text style={s.stateText}>Loading {title.toLowerCase()}…</Text></View> : null}
-        {!loading && error ? <View style={s.state}><Text style={[s.stateText, { color: colors.destructive }]}>{error}</Text><Pressable onPress={() => load()} style={s.retry}><Text style={s.retryText}>Retry</Text></Pressable></View> : null}
-        {!loading && !error && groups.length === 0 ? <View style={s.state}><Text style={s.stateText}>No {title.toLowerCase()} are assigned to your trials yet.</Text></View> : null}
-        {!loading && !error && groups.map((group) => (
-          <View key={group.name} style={s.siteCard}>
-            <View style={s.siteHeading}>
-              <View style={s.siteIcon}>{kind === "sites" ? <MapPin size={18} color={colors.success} /> : <Building2 size={18} color={colors.info} />}</View>
-              <View style={{ flex: 1, minWidth: 0 }}><Text style={s.label}>{kind === "sites" ? "SITE NAME" : "SPONSOR"}</Text><Text numberOfLines={1} style={s.name}>{group.name}</Text></View>
-              <View style={s.count}><Text style={s.countText}>{group.trials.length} trial{group.trials.length === 1 ? "" : "s"}</Text></View>
-            </View>
-            <View style={{ gap: 8 }}>
-              {group.trials.map((trial) => (
-                <Pressable key={trial.id} testID={`${kind}-trial-${trial.id}`} onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } })} style={({ pressed }) => [s.trialCard, pressed && { opacity: 0.82 }]}>
-                  <View style={s.trialTop}><Text style={s.protocol}>{trial.protocol_id || "Protocol"}</Text><ChevronRight size={16} color={colors.mutedFg} /></View>
-                  <Text numberOfLines={2} style={s.trialTitle}>{trial.title || "Untitled trial"}</Text>
-                  <View style={s.trialGrid}>
-                    <Meta label="PHASE" value={trial.phase || "—"} />
-                    <Meta label="DISEASE" value={trial.condition || "—"} />
-                    <Meta label="STATUS OF TRIAL" value={trialStatus(trial)} />
-                  </View>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-        ))}
+    <ScreenContainer>
+      <TabHeader title={words.title} />
+      <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} tintColor={colors.primary} />}>
+        {!trials ? error
+          ? <View style={s.state}><Text style={[s.stateText, { color: colors.destructive }]}>{error}</Text>
+            <Pressable accessibilityRole="button" onPress={() => { setError(""); void load(); }} style={s.retry}><Text style={s.retryText}>Try again</Text></Pressable></View>
+          : <View style={s.state}><ActivityIndicator color={colors.primary} /></View>
+          : !trials.length ? <View style={s.state}><Text style={s.stateText}>You have no trials yet. Their {words.many} are listed here.</Text></View> : <>
+            <Rise>
+              <View style={s.search}>
+                <Search size={18} color={colors.mutedFg} />
+                <TextInput testID={`${kind}-search`} value={query} onChangeText={setQuery} placeholder={`Search ${words.one} or trial`} placeholderTextColor={colors.mutedFg} style={s.searchInput} />
+              </View>
+              <Text style={s.result}>{named} {named === 1 ? words.one : words.many} · {shown} trial{shown === 1 ? "" : "s"}</Text>
+            </Rise>
+            {groups.map((group, index) => (
+              <Rise key={group.name || "none"} delay={Math.min(60 * (index + 1), 300)}>
+                <GroupCard group={group} kind={kind} none={words.none} onOpen={(id) => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id } })} />
+              </Rise>
+            ))}
+            {!groups.length && <View style={s.state}><Text style={s.stateText}>Nothing found for “{query.trim()}”.</Text></View>}
+          </>}
       </ScrollView>
+      <PiBottomNav active="trials" calendarRole={role} role={role} />
+    </ScreenContainer>
+  );
+}
+
+function GroupCard({ group, kind, none, onOpen }: { group: TrialGroup<Trial>; kind: Kind; none: string; onOpen: (id: string) => void }) {
+  const Icon = !group.name ? CircleHelp : kind === "sites" ? Hospital : Building2;
+  return (
+    <View style={s.card}>
+      <View style={s.head}>
+        <View style={[s.icon, !group.name && { backgroundColor: colors.surface }]}><Icon size={21} color={group.name ? colors.primary : colors.mutedFg} /></View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text numberOfLines={2} style={s.name}>{group.name || none}</Text>
+          <Text style={s.count}>{trialCount(group.trials)}</Text>
+        </View>
+      </View>
+      {group.trials.map((trial) => {
+        const tone = trialTone(trial), about = aboutTrial(trial);
+        return (
+          <Pressable key={trial.id} testID={`${kind}-trial-${trial.id}`} accessibilityRole="button" onPress={() => onOpen(trial.id)} style={({ pressed }) => [s.trial, pressed && { backgroundColor: colors.background }]}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <View style={s.trialTop}>
+                <Text numberOfLines={1} style={s.protocol}>{trial.protocol_id || "No protocol ID"}</Text>
+                <View style={[s.status, { backgroundColor: `${tone}1F` }]}><Text style={[s.statusText, { color: tone }]}>{trialStatus(trial)}</Text></View>
+              </View>
+              <Text numberOfLines={2} style={s.trialTitle}>{trial.title || "Untitled trial"}</Text>
+              {about ? <Text numberOfLines={2} style={s.about}>{about}</Text> : null}
+              {!group.name && trial.cro_name ? <Text numberOfLines={1} style={s.about}>CRO: {trial.cro_name}</Text> : null}
+            </View>
+            <ChevronRight size={18} color={colors.mutedFg} />
+          </Pressable>
+        );
+      })}
     </View>
   );
 }
 
-function Meta({ label, value }: { label: string; value: string }) {
-  return <View style={{ flex: 1, minWidth: 0 }}><Text style={s.metaLabel}>{label}</Text><Text numberOfLines={1} style={s.metaValue}>{value}</Text></View>;
-}
-
 const s = StyleSheet.create({
-  page: { flex: 1, backgroundColor: colors.background },
-  header: { minHeight: 74, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 16, backgroundColor: colors.primaryDeep },
-  eyebrow: { color: colors.primaryFg + "A8", fontFamily: fonts.bold, fontSize: 8, letterSpacing: 1.3 },
-  title: { color: colors.primaryFg, fontFamily: fonts.heading, fontSize: 20, marginTop: 2 },
-  content: { padding: 14, paddingBottom: 32, gap: 12 },
-  state: { minHeight: 180, alignItems: "center", justifyContent: "center", gap: 12, paddingHorizontal: 24 },
-  stateText: { color: colors.mutedFg, fontFamily: fonts.medium, fontSize: 13, textAlign: "center" },
-  retry: { paddingHorizontal: 18, height: 36, borderRadius: 18, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
-  retryText: { color: colors.primaryFg, fontFamily: fonts.bold, fontSize: 12 },
-  siteCard: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, borderRadius: 20, padding: 12, shadowColor: colors.foreground, shadowOpacity: 0.05, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 2 },
-  siteHeading: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 11 },
-  siteIcon: { width: 36, height: 36, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.success + "16" },
-  label: { color: colors.mutedFg, fontFamily: fonts.bold, fontSize: 8, letterSpacing: 1 },
-  name: { color: colors.foreground, fontFamily: fonts.semibold, fontSize: 13, marginTop: 3 },
-  count: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 999, backgroundColor: colors.secondary },
-  countText: { color: colors.primary, fontFamily: fonts.bold, fontSize: 8 },
-  trialCard: { backgroundColor: colors.surface, borderRadius: 13, borderWidth: 1, borderColor: colors.border, padding: 10 },
-  trialTop: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  protocol: { color: colors.primary, fontFamily: fonts.mono, fontSize: 10, fontWeight: "700" },
-  trialTitle: { color: colors.foreground, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16, marginTop: 4 },
-  trialGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 9 },
-  metaLabel: { color: colors.mutedFg, fontFamily: fonts.bold, fontSize: 7, letterSpacing: 0.8 },
-  metaValue: { color: colors.foreground, fontFamily: fonts.medium, fontSize: 9, marginTop: 3, textTransform: "capitalize" },
+  content: { padding: spacing.md, paddingBottom: 32 },
+  search: { height: 46, paddingHorizontal: 13, flexDirection: "row", alignItems: "center", gap: 9, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
+  searchInput: { flex: 1, height: 44, color: colors.foreground, fontFamily: fonts.regular, fontSize: 15 },
+  result: { marginTop: 14, marginBottom: 10, paddingHorizontal: 2, color: colors.mutedFg, fontFamily: fonts.medium, fontSize: 13 },
+  card: { marginBottom: 14, overflow: "hidden", borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, ...shadows.sm },
+  head: { padding: 14, flexDirection: "row", alignItems: "center", gap: 12 },
+  icon: { width: 44, height: 44, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: colors.secondary },
+  name: { color: colors.foreground, fontFamily: fonts.bold, fontSize: 17, lineHeight: 22 },
+  count: { marginTop: 1, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 13 },
+  trial: { minHeight: 64, paddingHorizontal: 14, paddingVertical: 13, flexDirection: "row", alignItems: "center", gap: 10, borderTopWidth: 1, borderTopColor: colors.border },
+  trialTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  protocol: { flexShrink: 1, color: colors.primary, fontFamily: fonts.bold, fontSize: 13 },
+  status: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: radii.pill },
+  statusText: { fontFamily: fonts.bold, fontSize: 11.5 },
+  trialTitle: { marginTop: 4, color: colors.foreground, fontFamily: fonts.semibold, fontSize: 15, lineHeight: 20 },
+  about: { marginTop: 2, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 13, lineHeight: 18 },
+  state: { minHeight: 200, alignItems: "center", justifyContent: "center", gap: 14, paddingHorizontal: 24 },
+  stateText: { textAlign: "center", color: colors.mutedFg, fontFamily: fonts.medium, fontSize: 14, lineHeight: 20 },
+  retry: { minHeight: 44, paddingHorizontal: 22, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary },
+  retryText: { color: colors.primaryFg, fontFamily: fonts.bold, fontSize: 14 },
 });

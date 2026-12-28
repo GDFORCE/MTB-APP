@@ -129,6 +129,19 @@ def test_answer_needed_and_date_to_enter():
     assert counts["questions"] == 2
 
 
+def test_work_that_is_done_leaves_the_bell():
+    late = result(v("V3", "planned", "2026-12-15", latest="2026-12-17"), v("V4", "planned", TODAY.isoformat(), latest=TODAY.isoformat()),
+                  pending=[{"input": "response", "neededFor": ["V5"]}])
+    rows = [{"id": f"{n['kind']}-{n['to']}", "code": n["kind"], "dedupe_key": n["key"]} for n in plan(late)[0] if n["to"] in ("pi", "crc")]
+    assert {"S2-pi", "S2-crc", "S3-crc", "S6-pi", "S6-crc"} <= {r["id"] for r in rows}
+    left = lambda res, day=TODAY: sorted(set(bn.settled(BRIEF, res, PATIENT, rows, today=day)))  # noqa: E731
+    assert left(late) == []                                                     # nothing done yet
+    assert left(late, date(2027, 2, 15)) == ["S3-crc"]                          # overdue for weeks: still to be recorded
+    done = result(v("V3", "done", "2026-12-16"), v("V4", "missed", TODAY.isoformat()))
+    assert left(done) == ["S2-crc", "S2-pi", "S3-crc", "S6-crc", "S6-pi"]
+    assert left({"error": "x"}) == []
+
+
 def test_two_missed_in_a_row_goes_to_pi_only():
     out, _, _ = plan(result(v("V2", "missed", "2026-12-01"), v("V3", "planned", "2026-12-15", latest="2026-12-17")))
     s12 = [n for n in out if n["kind"] == "S12"]
@@ -151,6 +164,7 @@ def test_record_saved_event_and_schedule_change():
     assert s10["to"] == "pi" and s10["urgent"] and "Dose hold" in s10["body"] and "Dose hold" not in s10["push_body"]
     s11 = [n for n in out if n["kind"] == "S11"]
     assert {n["to"] for n in s11} == {"pi", "crc"}
+    assert ". Cancelled: " in s11[0]["body"] and "; Moved: " in s11[0]["body"]
     assert "1 visit cancelled" in s11[0]["body"] and "1 visit moved" in s11[0]["body"] and "after Dose hold" in s11[0]["body"]
     again = bn.record_saved_notices(BRIEF, PATIENT, old, new, before, after, today=TODAY, actor={"id": "x"})
     assert [n["key"] for n in again] == [n["key"] for n in out]    # stable keys: a retry is not told twice
@@ -262,6 +276,20 @@ def test_quiet_hours_hold_the_push_until_morning(monkeypatch):
     assert len(sent) == 1
     urgent = _run(ns.deliver(db, "u1", code="S10", title="t", body="b", key="u", urgent=True, at=night))
     assert urgent and len(sent) == 2                                    # a safety event is never held
+
+
+def test_a_push_that_waits_for_the_morning_is_not_sent_once_it_is_switched_off(monkeypatch):
+    sent = []
+    monkeypatch.setattr(ps, "_post", lambda msgs, timeout: sent.extend(msgs) or [{"status": "ok"} for _ in msgs])
+    monkeypatch.setenv("PUSH_SEND", "1")
+    db = _db_with_phone()
+    night, morning = datetime(2026, 12, 21, 17, 30, tzinfo=timezone.utc), datetime(2026, 12, 22, 2, 0, tzinfo=timezone.utc)
+    _run(ns.deliver(db, "u1", code="S2", title="t", body="b", key="visit", at=night))
+    _run(ns.deliver(db, "u1", code="S8", title="t", body="b", key="trial", at=night))
+    db.preferences.docs.append({"user_id": "u1", "visit_push": False})
+    _run(ns.flush_pending(db, morning))
+    assert [m["data"]["code"] for m in sent] == ["S8"]
+    assert not any(d["push_pending"] for d in db.notifications.docs) and len(db.notifications.docs) == 2
 
 
 def test_push_turned_off_keeps_the_in_app_row(monkeypatch):

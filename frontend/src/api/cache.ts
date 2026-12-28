@@ -138,6 +138,8 @@ export function setProbe(fn: () => Promise<boolean>) { probe = fn; }
 /** No answer at all, or the host saying the server is down: not a refusal of this request. */
 export function unreachable(error: any): boolean {
   if (axios.isCancel(error)) return false;
+  // Our own server said in words why a save failed (502 "The email could not be delivered"): it was reached.
+  if (typeof error?.response?.data?.detail === "string" && !/^get$/i.test(error.config?.method || "get")) return false;
   return !error?.response?.status ? !!(error?.isAxiosError || error?.request || error?.code) : [502, 503, 504].includes(error.response.status);
 }
 function reached() {

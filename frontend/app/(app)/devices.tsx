@@ -4,7 +4,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "reac
 import { router } from "expo-router";
 import { LogOut } from "lucide-react-native";
 import { BlurCard } from "@/src/components/BlurCard";
-import { ScreenHeader } from "@/src/components/ScreenHeader";
+import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Button, Small } from "@/src/components/ui";
 import { bypassApiCache } from "@/src/api/cache";
 import { api } from "@/src/api/client";
@@ -43,7 +43,7 @@ export default function Devices() {
     finally { setBusy(false); }
   };
 
-  return <View style={{ flex: 1, backgroundColor: colors.background }}>
+  return <ScreenContainer>
     <ScreenHeader eyebrow={user?.full_name || "Account"} title="Signed-in devices" onBack={() => router.canGoBack() ? router.back() : router.replace("/")} />
     {!rows ? <View style={s.middle}>{error ? <><Small style={{ textAlign: "center" }}>{error}</Small><Button onPress={() => void load()}>Try again</Button></> : <ActivityIndicator color={colors.primary} />}</View>
       : <ScrollView contentContainerStyle={s.body}>
@@ -63,7 +63,7 @@ export default function Devices() {
       title={asked === "others" ? "Sign out everywhere else?" : `Sign out ${asked.name}?`}
       message={asked === "others" ? "You stay signed in here. The other phones and computers are signed out and get no more notices." : "It is signed out at once and gets no more notices."}
       actions={[{ label: "Sign out", go: () => void signOut(), tone: colors.destructive }, { label: "Cancel", go: () => setAsked(null) }]} onBack={() => { if (!busy) setAsked(null); }} />}
-  </View>;
+  </ScreenContainer>;
 }
 
 const s = StyleSheet.create({

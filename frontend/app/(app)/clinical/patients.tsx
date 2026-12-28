@@ -11,6 +11,7 @@ import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { useAuth } from "@/src/auth/AuthContext";
 import { studyState } from "@/src/features/patient/studyState";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { lateAndNext, type ListVisit } from "@/src/features/clinical/lateAndNext";
 import { InvitedButton, useWaitingPatients } from "@/src/features/clinical/components/WaitingPatients";
@@ -193,6 +194,7 @@ export default function PatientList() {
           </Pressable>
         </View>
       </SafeAreaView>
+      <MessageAnchor />
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 110 }} showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} tintColor={C.primary} />}>

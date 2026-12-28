@@ -3,7 +3,7 @@ import React, { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import Constants from "expo-constants";
 import { router } from "expo-router";
-import { ScreenHeader } from "@/src/components/ScreenHeader";
+import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Eyebrow, Small } from "@/src/components/ui";
 import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
@@ -27,7 +27,7 @@ export default function AboutAndSecurity() {
   useReconnect(load);
   const back = () => kept ? setKept(false) : news ? setNews(false) : router.canGoBack() ? router.back() : router.replace("/");
 
-  return <View style={{ flex: 1, backgroundColor: colors.background }}>
+  return <ScreenContainer>
     <ScreenHeader eyebrow="MyTrialBoard" title={kept ? "How your data is kept" : news ? "What is new" : "About and security"} onBack={back} />
     <ScrollView key={kept ? "kept" : news ? "news" : "about"} contentContainerStyle={s.body}>
       {kept ? KEPT.map((k) => <View key={k.title} style={s.card}><Body weight="700">{k.title}</Body><Small style={s.text}>{k.text}</Small></View>)
@@ -47,7 +47,7 @@ export default function AboutAndSecurity() {
           </View>
         </>}
     </ScrollView>
-  </View>;
+  </ScreenContainer>;
 }
 
 const s = StyleSheet.create({

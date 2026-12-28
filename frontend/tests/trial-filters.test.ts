@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activeCount, filterTrials, hospitalsOf, NO_FILTERS, optionsFor, takesNewPatients, toggle, trialStatus } from "../src/features/clinical/trialFilters.ts";
+import { activeCount, filterTrials, hospitalsOf, NO_FILTERS, optionsFor, takesNewPatients, toggle, trialStatus, aboutTrial, groupsBy, trialCount } from "../src/features/clinical/trialFilters.ts";
 
 const trials = [
   { title: "B study", phase: "Phase 3", sponsor_name: "Innovent", recruitment_status: "recruiting", created_at: "2026-01-01T00:00:00Z" },
@@ -63,4 +63,17 @@ test("an ended trial says so on every page and takes no new patients until it re
   assert.deepEqual(seen({ status: "active", recruitment_status: "Recruiting", archived: true }), ["Archived", false]);
   assert.deepEqual(seen({ status: "active", recruitment_status: "Not yet recruiting" }), ["Not yet recruiting", true]);
   assert.deepEqual(seen({}), ["Active", true]);
+});
+
+test("sponsors page: every trial is there, also one that names no sponsor", () => {
+  const trials = [{ protocol_id: "B", title: "Bowel", sponsor_name: "Zeta Ltd", archived: true }, { protocol_id: "X", title: "Managed", sponsor_name: "" },
+    { protocol_id: "A", title: "Knee", sponsor_name: "Alpha", condition: "Knee pain", phase: "Phase II" }, { protocol_id: "C", title: "Liver", sponsor_name: "zeta  ltd", phase: "Not stated" }];
+  const names = (query = "") => groupsBy(trials, "sponsors", query).map((g) => [g.name, g.trials.map((t) => t.protocol_id).join("")]);
+  assert.deepEqual(names(), [["Alpha", "A"], ["Zeta Ltd", "BC"], ["", "X"]]);
+  assert.deepEqual(names("liver"), [["Zeta Ltd", "C"]]);
+  assert.deepEqual(names("zeta"), [["Zeta Ltd", "BC"]]);
+  assert.equal(trialCount(groupsBy(trials, "sponsors")[1].trials), "2 trials · 1 archived");
+  assert.equal(aboutTrial(trials[2]), "Phase II · Knee pain");
+  assert.equal(aboutTrial(trials[3]), "");
+  assert.deepEqual(groupsBy([{ protocol_id: "S", site_names: ["City", "Apollo"] }, { protocol_id: "N" }], "sites").map((g) => g.name), ["Apollo", "City", ""]);
 });

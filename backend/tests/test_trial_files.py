@@ -55,7 +55,10 @@ def test_hospitals_do_not_see_each_others_files(w):
     async def go():
         ids = {n: await up(p, w.abc, n) for n, p in (("sponsor.pdf", w.sponsor), ("apollo.pdf", w.apollo_pi), ("care.pdf", w.care_crc))}
         ids["protocol.pdf"] = await old(w.sponsor["id"], w.abc, "protocol.pdf", kind="protocol")
-        shared = {"sponsor.pdf": "everyone", "protocol.pdf": "everyone"}
+        # The protocol the schedule was read from is listed for nobody and opened by nobody (owner, 2026-12-28).
+        for who in (w.sponsor, w.apollo_pi, w.apollo_crc, w.care_admin):
+            assert (await call("GET", f"/files/{ids['protocol.pdf']}", who)).status_code == 404
+        shared = {"sponsor.pdf": "everyone"}
         for who in (w.apollo_pi, w.apollo_crc, w.apollo_admin):
             assert await names(who, w.abc) == {**shared, "apollo.pdf": "own"}
         for who in (w.care_pi, w.care_admin):
@@ -72,7 +75,7 @@ def test_hospitals_do_not_see_each_others_files(w):
         assert (await call("GET", f"/files/{ids['care.pdf']}", w.care_pi)).status_code == 200
         assert (await call("GET", f"/files/{ids['care.pdf']}", w.sponsor)).status_code == 200
         # The number of documents in Organization Admin > Trials follows the same rule.
-        for key, n in (("apollo", 3), ("care", 3), ("looker", 2)):
+        for key, n in (("apollo", 2), ("care", 2), ("looker", 1)):
             rows = (await call("GET", f"/org/{w.orgs[key]['id']}/trials", w.people[f"{key}_admin"])).json()
             assert next(r for r in rows if r["id"] == w.abc["id"])["documentCount"] == n
     run(go())

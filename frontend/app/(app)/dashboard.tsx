@@ -8,8 +8,10 @@ import { Bell, MessageCircle, Calendar, FlaskConical, Users, LogOut, ChevronRigh
 import { colors, spacing, radii, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Card, SectionHeader } from "@/src/components/ui";
 import { useAuth } from "@/src/auth/AuthContext";
+import { unreadOnly } from "@/src/notifications/notice";
 import { api } from "@/src/api/client";
 import { useReconnect } from "@/src/hooks/use-reconnect";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 
 const ROLE_LABEL: Record<string, string> = {
@@ -31,11 +33,11 @@ export default function Dashboard() {
   const load = useCallback(async () => {
     setLoadError("");
     try {
-      const reqs: any[] = [api.get("/trials"), api.get("/notifications")];
+      const reqs: any[] = [api.get("/trials"), api.get("/notifications", { params: { unread: true } })];
       if (user?.role === "patient") reqs.push(api.get("/visits/mine"));
       else reqs.push(api.get("/patients").catch(() => ({ data: [] })));
       const [t, n, x] = await Promise.all(reqs);
-      setTrials(t.data); setNotifs(n.data);
+      setTrials(t.data); setNotifs(unreadOnly<any>(n.data));
       if (user?.role === "patient") setVisits(x.data); else setPatients(x.data);
     } catch {
       setLoadError("Couldn't refresh the dashboard. Pull down to try again.");
@@ -65,10 +67,11 @@ export default function Dashboard() {
             </View>
             <View style={{ flexDirection: "row", gap: spacing.sm }}>
               <Pressable testID="header-chat" onPress={() => router.push("/(app)/chat")} style={s.iconBtn}><MessageCircle size={20} color={colors.primaryFg} /></Pressable>
-              <Pressable testID="header-logout" onPress={async () => { await signOut(); router.replace("/(auth)/welcome"); }} style={s.iconBtn}><LogOut size={20} color={colors.primaryFg} /></Pressable>
+              <Pressable testID="header-logout" onPress={async () => { await signOut(); router.replace("/(auth)/sign-in"); }} style={s.iconBtn}><LogOut size={20} color={colors.primaryFg} /></Pressable>
             </View>
           </View>
 
+          <MessageAnchor />
           {/* Progress panel - patient only */}
           {isPatient && (
             <View style={s.progressPanel}>

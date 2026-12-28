@@ -23,6 +23,7 @@ import {
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { passwordAsked } from "@/src/auth/quiet";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { MessageAnchor } from "@/src/components/MessageLayer";
@@ -115,7 +116,7 @@ export default function AdminLayout() {
       </View>
     );
   }
-  if (!user) return <Redirect href="/(auth)/welcome" />;
+  if (!user) return <Redirect href={passwordAsked() ? "/(auth)/sign-in" : "/(auth)/welcome"} />;
   if (role !== "admin") return <Redirect href="/" />;
 
   return <AdminShell signOut={signOut} />;
@@ -238,7 +239,7 @@ function AdminShell({ signOut }: { signOut: () => Promise<void> }) {
   const doSignOut = async () => {
     if (!persistent) close();
     await signOut();
-    router.replace("/(auth)/welcome");
+    router.replace("/(auth)/sign-in");
   };
   const openResult = (result: SearchResult) => {
     setSearchOpen(false);

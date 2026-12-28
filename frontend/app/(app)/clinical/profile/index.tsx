@@ -86,7 +86,7 @@ export default function ClinicalProfile() {
     { title: "TRIAL MANAGEMENT", rows: [
       // CRCs have Patients in the bottom bar instead of My Trials, so they keep this row.
       ...(isCrc ? [{ icon: FlaskConical, label: "My Trials", route: "/(app)/clinical/my-trials" }] : []),
-      { icon: Users, label: "Organization Members", route: "/(app)/clinical/team" },
+      ...(user.org_admin ? [{ icon: Users, label: "Organization Members", route: "/(app)/clinical/team" }] : []),
       // Whoever registered the organization runs it, whatever their own role is.
       ...(user.org_admin && organization.type ? [{ icon: ShieldCheck, label: "Organization Admin", route: consoleRouteForType(organization.type) }] : []),
     ] },

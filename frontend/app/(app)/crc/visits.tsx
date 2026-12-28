@@ -9,6 +9,8 @@ import { RefreshControl } from "@/src/components/RefreshControl";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { deviceToday, errorText } from "@/src/features/brief/recordApi";
 import { VisitSheet, type SheetTarget } from "@/src/features/brief/VisitSheet";
+import { OlderVisitSheet } from "@/src/features/brief/OlderVisitSheet";
+import { olderVisit, type OlderVisit } from "@/src/features/brief/olderVisit";
 import { briefVisitOf } from "@/src/features/brief/visitUpdate";
 import { isLate, visitLists } from "@/src/features/clinical/crcHome";
 import type { ClinicalDashboardVisit } from "@/src/features/clinical/dashboard";
@@ -36,6 +38,7 @@ export default function CrcVisits() {
   const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<"open" | "done">("open");
   const [sheet, setSheet] = useState<SheetTarget | null>(null);
+  const [older, setOlder] = useState<OlderVisit | null>(null);
   const today = deviceToday();
 
   const load = useCallback(async () => {
@@ -56,8 +59,9 @@ export default function CrcVisits() {
   const openPatient = (visit: ClinicalDashboardVisit) =>
     router.push({ pathname: visit.source === "brief" ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail", params: { id: visit.patient_id } });
   const open = (visit: ClinicalDashboardVisit) => {
-    const at = tab === "open" ? briefVisitOf(visit.id) : null;
-    if (!at) { openPatient(visit); return; }
+    if (tab === "done") { openPatient(visit); return; }
+    const at = briefVisitOf(visit.id);
+    if (!at) { setOlder(olderVisit(visit, visit.subject_label || "Subject")); return; }
     setSheet({ patientId: at.patientId, title: visit.subject_label || "Subject", subtitle: "", visit: at.visit, n: at.n });
   };
 
@@ -96,12 +100,12 @@ export default function CrcVisits() {
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={s.who}>{visit.subject_label || "Subject"}</Text>
                 <Text style={s.what}>{visit.name || "Visit"}</Text>
+                {!!visit.pi_name && <Text style={s.small}>{`PI: ${visit.pi_name}`}</Text>}
                 <Text style={[s.when, { color: late ? colors.destructive : now ? colors.primary : colors.mutedFg }]}>{when}{visit.protocol_id ? <Text style={s.small}> · {visit.protocol_id}</Text> : null}</Text>
               </View>
               {tab === "done"
                 ? <Text style={[s.result, { color: result?.[1] || colors.mutedFg }]}>{result?.[0] || ""}</Text>
-                : <View style={[s.button, (late || now) && { backgroundColor: late ? colors.destructive : colors.primary, borderColor: "transparent" }]}>
-                  <Text style={[s.buttonText, (late || now) && { color: "#FFFFFF" }]}>{late || now ? "Update" : "Open"}</Text></View>}
+                : <View style={[s.button, late && { backgroundColor: colors.destructive }]}><Text style={s.buttonText}>Update</Text></View>}
             </Pressable>
           );
         })}
@@ -110,6 +114,9 @@ export default function CrcVisits() {
       {!!sheet && <VisitSheet target={sheet} onClose={() => setSheet(null)}
         onSaved={(result, close) => { say(result.title, { detail: result.detail }); if (close) setSheet(null); void load(); }}
         onFullSchedule={() => { const id = sheet.patientId; setSheet(null); router.push({ pathname: "/(app)/clinical/brief-patient", params: { id } }); }} />}
+      {!!older && <OlderVisitSheet key={older.id} target={older} onClose={() => setOlder(null)}
+        onSaved={(result) => { say(result.title, { detail: result.detail }); setOlder(null); void load(); }}
+        onFullSchedule={() => { const id = older.patientId; setOlder(null); router.push({ pathname: "/(app)/clinical/visit-detail", params: { id } }); }} />}
     </ScreenContainer>
   );
 }
@@ -126,8 +133,8 @@ const s = StyleSheet.create({
   when: { marginTop: 3, fontFamily: fonts.bold, fontSize: 12.5 },
   small: { color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 12.5 },
   result: { fontFamily: fonts.bold, fontSize: 13 },
-  button: { minHeight: 40, paddingHorizontal: 16, borderRadius: 20, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
-  buttonText: { color: colors.primary, fontFamily: fonts.bold, fontSize: 13 },
+  button: { minHeight: 40, paddingHorizontal: 16, borderRadius: 20, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
+  buttonText: { color: "#FFFFFF", fontFamily: fonts.bold, fontSize: 13 },
   error: { color: colors.destructive, fontFamily: fonts.regular, fontSize: 13.5 },
   again: { minHeight: 44, justifyContent: "center" },
   link: { color: colors.primary, fontFamily: fonts.bold, fontSize: 14 },

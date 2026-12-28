@@ -8,8 +8,9 @@ import { useRouter } from "expo-router";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { NoticePopup } from "@/src/components/NoticePopup";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
-import { targetOf } from "@/src/notifications/notice";
+import { readUntil, targetOf, unreadOnly } from "@/src/notifications/notice";
 import { groupOf as categoryOf, groupsShown } from "@/src/features/sponsor/notices";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import { useReconnect } from "@/src/hooks/use-reconnect";
@@ -48,9 +49,9 @@ export default function SponsorNotifications() {
 
   const load = useCallback(async () => {
     try {
-      const response = await api.get("/notifications");
+      const response = await api.get("/notifications", { params: { unread: true } });
       setError("");
-      setItems(Array.isArray(response.data) ? response.data : []);
+      setItems(unreadOnly<Notification>(response.data));
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Couldn't load notifications.");
     } finally { setLoading(false); setRefreshing(false); }
@@ -58,7 +59,7 @@ export default function SponsorNotifications() {
 
   useEffect(() => { load(); }, [load]);
   useReconnect(load);
-  const unread = items.filter((item) => !item.read).length;
+  const unread = items.length;
   const roleLabel = user?.role === "cro" ? "CRO" : "Sponsor";
   const organization = user?.organization || "";
   const fullName = user?.full_name || "";
@@ -66,14 +67,16 @@ export default function SponsorNotifications() {
   const visible = useMemo(() => filter === "All" ? items : items.filter((item) => categoryOf(item) === filter), [filter, items]);
 
   const markRead = async (id: string) => {
-    setItems((previous) => previous.map((item) => item.id === id ? { ...item, read: true } : item));
+    setItems((previous) => previous.filter((item) => item.id !== id));
     try { await api.post(`/notifications/${id}/read`); } catch { load(); }
   };
   const close = useCallback(() => setOpen(null), []);
   const target = open ? targetOf(open, user?.role) : null;
   const markAll = async () => {
-    setItems((previous) => previous.map((item) => ({ ...item, read: true })));
-    try { await api.post("/notifications/read-all"); } catch { load(); }
+    const seen = readUntil(items);
+    setItems([]);
+    try { await api.post("/notifications/read-all", seen); } catch { /* not saved: they come back */ }
+    load();
   };
 
   return (
@@ -93,6 +96,7 @@ export default function SponsorNotifications() {
           <Text style={s.avatarText}>{initials}</Text>
         </Pressable>
       </SafeAreaView>
+      <MessageAnchor />
 
       {!loading && !error && <View style={s.summary}>
         <LinearGradient colors={dawnGradient as any} style={s.summaryRail} />
@@ -138,7 +142,7 @@ export default function SponsorNotifications() {
             const category = categoryOf(item);
             const { Icon, fg, bg } = iconOf(category);
             return (
-              <Pressable key={item.id} testID={`notif-${item.id}`} accessibilityRole="button" onPress={() => { if (!item.read) markRead(item.id); setOpen(item); }} style={[s.card, !item.read && s.cardUnread]}>
+              <Pressable key={item.id} testID={`notif-${item.id}`} accessibilityRole="button" onPress={() => { markRead(item.id); setOpen(item); }} style={[s.card, !item.read && s.cardUnread]}>
                 {!item.read && <LinearGradient colors={dawnGradient as any} style={s.unreadRail} />}
                 <View style={[s.icon, { backgroundColor: bg }]}><Icon size={18} color={fg} /></View>
                 <View style={{ flex: 1 }}>
@@ -160,7 +164,7 @@ export default function SponsorNotifications() {
             <View style={s.empty}>
               <View style={s.emptyIcon}><Bell size={25} color={colors.primary} /></View>
               <Text style={s.emptyTitle}>Nothing here</Text>
-              <Text style={s.emptyText}>No notifications in this category.</Text>
+              <Text style={s.emptyText}>No new notifications.</Text>
             </View>
           )}
         </ScrollView>

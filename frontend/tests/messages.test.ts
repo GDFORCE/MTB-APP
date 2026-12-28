@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { closeMessage, currentMessage, DONE_MS, notLoaded, pageChanged, refused, say, solved, tryAgain } from "../src/lib/messages.ts";
+import { closeMessage, currentMessage, DONE_MS, notLoaded, pageChanged, placeOf, refused, say, solved, tryAgain } from "../src/lib/messages.ts";
+
+test("it lies under the header, and at the very top once the header is scrolled away", () => {
+  assert.equal(placeOf(100, 30), 110);
+  assert.equal(placeOf(35, 30), 45);        // half scrolled away
+  assert.equal(placeOf(-400, 30), 38);      // never in the middle of the page
+  assert.equal(placeOf(null, 30), 38);      // a page without a header
+});
 
 test("a success leaves by itself, a failure stays", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] });

@@ -2,7 +2,7 @@
 import React, { useState } from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
 import { Redirect, router } from "expo-router";
-import { ScreenHeader } from "@/src/components/ScreenHeader";
+import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Button, Small } from "@/src/components/ui";
 import { readAgain } from "@/src/api/cache";
 import { errorText } from "@/src/api/errorText";
@@ -23,7 +23,7 @@ export default function TestDay() {
     catch (e) { refused(errorText(e, "The day was not changed. Please try again.")); }
     finally { setBusy(false); }
   };
-  return <View style={{ flex: 1, backgroundColor: colors.background }}>
+  return <ScreenContainer>
     <ScreenHeader eyebrow="Test system" title="Today" onBack={() => router.canGoBack() ? router.back() : router.replace("/")} />
     <ScrollView contentContainerStyle={s.body}>
       <View style={s.card}>
@@ -36,7 +36,7 @@ export default function TestDay() {
         </View>
       </View>
     </ScrollView>
-  </View>;
+  </ScreenContainer>;
 }
 
 const s = StyleSheet.create({

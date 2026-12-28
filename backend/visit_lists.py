@@ -2,8 +2,9 @@
 "Visit list" and "Next 30 days" (screen 272) and the list of visits that did not go as the protocol asks (screen 262).
 
 A visit gets into the deviations by itself: it was done outside its days, or missed. Its text is the reason that was typed
-when it was saved (``visit_reasons``); only the patient's PI and CRC read it, everybody else sees that one was given. Only
-the patient's PI says whether it is minor, major or none; who and when stays with it, and earlier decisions are kept."""
+when it was saved, or written later on the list (``visit_reasons``); only the patient's PI and CRC read and write it,
+everybody else sees that one was given. Nobody decides how serious one is (owner, 2026-12-28; what PIs decided before
+that stays in ``visit_deviations``, which nothing reads any more)."""
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -13,7 +14,6 @@ import local_day
 import visit_reasons
 
 GIVEN = "Reason given"
-DECISIONS = {"minor": "Minor", "major": "Major", "none": "None"}
 AHEAD_DAYS = 30
 
 
@@ -132,24 +132,15 @@ def what_happened(r: dict) -> str:
     return f"Done on {visit_reasons.words(r['real'])}, {late_words(r['late'])}{f' ({days})' if days else ''}"
 
 
-def _same(r: dict) -> str:
-    return f"{r['state']}:{r['real']}:{r['late']}"
+def told_apart(r: dict) -> dict:
+    """The same as ``what_happened``, each piece for itself: the app shows them side by side."""
+    missed = r["state"] == "Missed"
+    return {"state": "missed" if missed else "late" if r["late"] > 0 else "early", "allowed": window(r) or (visit_reasons.words(r["planned"]) if r["planned"] else ""),
+            "done_on": "" if missed else visit_reasons.words(r["real"]), "off": "" if missed else late_words(r["late"])}
 
 
-async def with_decisions(db: Any, rows: List[dict]) -> None:
-    """``decision`` {what, by, at}. One about the visit as it was before it was changed no longer counts: the PI looks again."""
-    kept = {(d["patient_id"], d["key"]): d for d in await db.visit_deviations.find(
-        {"patient_id": {"$in": list({r["patient_id"] for r in rows})}}).to_list(None)}
-    for r in rows:
-        d = kept.get((r["patient_id"], r["key"]))
-        r["decision"] = {"what": d["decision"], "by": d["by_name"], "at": d["at"].isoformat() + ("" if d["at"].tzinfo else "+00:00")} if d and d["about"] == _same(r) else None
-
-
-async def decide(db: Any, user: dict, r: dict, decision: str) -> None:
-    now = datetime.now(timezone.utc)
-    key = f"{r['patient_id']}:{r['key']}"
-    old = await db.visit_deviations.find_one({"_id": key})
-    row = {"patient_id": r["patient_id"], "trial_id": r["trial_id"], "key": r["key"], "about": _same(r), "decision": decision,
-           "by": user["id"], "by_name": user.get("full_name") or "", "at": now}
-    await db.visit_deviations.update_one({"_id": key}, {
-        "$set": row, **({"$push": {"before": {k: old.get(k) for k in ("about", "decision", "by", "by_name", "at")}}} if old else {})}, upsert=True)
+def asks(r: dict) -> dict:
+    """What a reason written on the list is about, as ``visit_reasons.ask_for`` gives it when a visit is saved."""
+    missed = r["state"] == "Missed"
+    return {"kind": "missed" if missed else "outside", "about": [{**r["ref"], "name": r["name"]}], "changes": [],
+            "text": "" if missed else visit_reasons.outside(r["name"], r["first"], r["last"], r["planned"], r["real"])}

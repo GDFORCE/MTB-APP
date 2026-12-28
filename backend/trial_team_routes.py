@@ -13,8 +13,8 @@ import trial_access
 import trial_team
 from org_routes import OrgInviteIn, already_here, chosen_trials, send_member_invitation
 from server import (
-    ORG_TEAM_ROLES, _can_access_trial, _contact_can_be_invited, _invitation_status, _real_email, current_user, db, find_organization_by_name,
-    normalize_phone, now, write_audit,
+    ORG_TEAM_ROLES, _can_access_trial, _contact_can_be_invited, _invitation_status, _real_email, _working_trials, current_user, db,
+    find_organization_by_name, list_patients, normalize_phone, now, require_roles, write_audit,
 )
 
 router = APIRouter(prefix='/api')
@@ -79,6 +79,35 @@ async def _candidates(user: dict, organization: dict, trial: Optional[dict]) -> 
             'hospitals': sorted({h for p in people for h in p['hospitals']}) if smo else [],
             'invite': 'send' if user.get('org_admin') else 'ask' if admin else 'none',
             'administrator': (admin or {}).get('full_name') or ''}
+
+
+@router.get('/crc/pis')
+async def my_pis(user=Depends(require_roles('crc'))):
+    """The PIs this coordinator works with (``trial_team.pis_of``): how to reach them, the trials they share, and the
+    coordinator's own patients of each, with the next and the late visit."""
+    trials = {t['id']: t for t in (await _working_trials(user))[0]}
+    works = await trial_team.pis_of(db, user, list(trials.values()))
+    people = await db.users.find({'id': {'$in': list(works)}}, trial_team.SHOWN).sort('full_name', 1).to_list(None)
+    smo = bool(await trial_access.smo_names(db, [user]))
+    patients: dict = {}
+    for p in await list_patients(user) if works else []:
+        trial = trials.get(p.get('trial_id')) or {}
+        patients.setdefault(p.get('pi_id'), []).append({
+            **{key: p.get(key) for key in ('id', 'subject_id', 'full_name', 'trial_id', 'next_visit', 'overdue_visit')},
+            'overdue_count': p.get('overdue_count') or 0, 'status': p.get('left') or p.get('status') or '',
+            'protocol_id': trial.get('protocol_id') or '', 'archived': bool(trial.get('archived')), 'brief': bool(p.get('brief_schedule') or p.get('brief') is not None)})
+    out = []
+    for person in people:
+        here = trial_access.org_name(person) == trial_access.org_name(user) and person.get('status') not in trial_access.INACTIVE
+        out.append({
+            'id': person['id'], 'name': trial_team.name_of(person), 'works_here': here,
+            'designation': (person.get('profile') or {}).get('designation') or '',
+            'hospital': ', '.join(trial_access.workplaces(person)) if smo else '',
+            **({'email': person.get('email') or '', 'phone': person.get('phone') or ''} if here else {'email': '', 'phone': ''}),
+            'trials': [{key: trials[i].get(key) for key in ('id', 'protocol_id', 'title', 'status', 'recruitment_status', 'archived')}
+                       for i in trials if i in works[person['id']]],
+            'patients': sorted(patients.get(person['id'], []), key=lambda p: (not p['overdue_count'], str(p['subject_id'] or '')))})
+    return sorted(out, key=lambda p: (not p['works_here'], -len(p['patients']), p['name'].casefold()))
 
 
 @router.get('/trial-team/candidates')

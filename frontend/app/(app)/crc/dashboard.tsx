@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, ActivityIndicator } from "react-native";
-import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -9,7 +8,7 @@ import {
   Bell, Sun, FileText, Building2, Stethoscope, ArrowUpRight,
   FilePlus2, UserPlus, ListTodo, AlertTriangle, ChevronRight,
   Clock, MessageCircle,
-  Check, ClipboardCheck, RefreshCcw, X,
+  Check, ClipboardCheck, HelpCircle, RefreshCcw,
 } from "lucide-react-native";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { RefreshControl } from "@/src/components/RefreshControl";
@@ -22,12 +21,13 @@ import { MessageAnchor } from "@/src/components/MessageLayer";
 import { ReviewCard } from "@/src/features/org-admin/ReviewCard";
 import { hasTime, todayWords } from "@/src/features/clinical/visitTime";
 import { deviceToday, errorText } from "@/src/features/brief/recordApi";
-import { NotSaid, useReason } from "@/src/features/brief/ReasonPopup";
 import { VisitSheet, type SheetTarget } from "@/src/features/brief/VisitSheet";
+import { OlderVisitSheet } from "@/src/features/brief/OlderVisitSheet";
+import { olderVisit, type OlderVisit } from "@/src/features/brief/olderVisit";
 import { briefVisitOf } from "@/src/features/brief/visitUpdate";
 import { LeavingList } from "@/src/components/LeavingList";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
-import { endsStudy, nextVisits, isOpen } from "@/src/features/clinical/crcHome";
+import { homeTasks, nextVisits, nothingListed, isOpen } from "@/src/features/clinical/crcHome";
 import { greetName } from "@/src/features/clinical/greeting";
 import { trialStatus } from "@/src/features/clinical/trialFilters";
 import { shortDay } from "@/src/features/clinical/weekStrip";
@@ -55,27 +55,11 @@ const C = {
   w10: "rgba(255,255,255,0.10)", w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w25: "rgba(255,255,255,0.25)", w55: "rgba(255,255,255,0.55)", w65: "rgba(255,255,255,0.65)", w70: "rgba(255,255,255,0.70)", w80: "rgba(255,255,255,0.80)",
 };
 const DAWN = [C.dawnFrom, C.dawnMid, C.dawnTo] as const;
-const VISIT_OUTCOMES = [
-  { value: "completed", label: "Completed" },
-  { value: "missed", label: "Missed" },
-  { value: "screen_fail", label: "Screen failure" },
-  { value: "dropout", label: "Dropout" },
-  { value: "withdrawn", label: "Withdrawn" },
-] as const;
-type VisitOutcome = typeof VISIT_OUTCOMES[number]["value"];
 
 // GET /api/tasks item — action queue computed server-side for site staff.
 type Task = ClinicalDashboardTask;
 type TodayVisit = ClinicalDashboardVisit;
-/** A visit of an older trial whose result is asked in the short pop-up. */
-type OutcomeOf = { id: string; who: string; name: string };
 const VISITS_SHOWN = 4;
-
-const fmtDate = (iso: string | null) =>
-  iso ? new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "";
-// The server's count of calendar days, the same as in the task list (counting hours here showed one day more).
-const daysLate = (task: Task) => Math.max(1, task.days_overdue ?? 1);
-
 
 // Last dashboard answer per signed-in user, kept while the app is open.
 let crcDashboardCache: { key: string; data: ClinicalDashboard } | null = null;
@@ -94,11 +78,7 @@ export default function CrcDashboard() {
   const [recorded, setRecorded] = useState<string[]>([]);   // recorded here just now: their rows say so while they leave
   const [sheet, setSheet] = useState<SheetTarget | null>(null);
   const [taskError, setTaskError] = useState("");
-  const [outcomeTask, setOutcomeTask] = useState<OutcomeOf | null>(null);
-  const [selectedOutcome, setSelectedOutcome] = useState<VisitOutcome | null>(null);
-  const [savingOutcome, setSavingOutcome] = useState(false);
-  const reason = useReason();
-  const [outcomeError, setOutcomeError] = useState("");
+  const [older, setOlder] = useState<OlderVisit | null>(null);   // a visit of an older trial
   const [dashboard, setDashboard] = useState<ClinicalDashboard | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -143,14 +123,8 @@ export default function CrcDashboard() {
   const trialById = useMemo(() => Object.fromEntries(trials.map((t: any) => [t.id, t])), [trials]);
   const patientById = useMemo(() => Object.fromEntries(patients.map((p: any) => [p.id, p])), [patients]);
   const overdueVisits = useMemo(() => tasks.filter(t => t.type === "overdue_visit"), [tasks]);
-  const rankedTasks = useMemo(() => {
-    const rank = { high: 0, medium: 1, low: 2 };
-    // A trial shared or asked for comes first: it is only there until it is opened or answered.
-    return [...accessTasks, ...[...tasks].sort((a, b) => rank[a.priority] - rank[b.priority])];
-  }, [accessTasks, tasks]);
+  const rankedTasks = useMemo(() => homeTasks(accessTasks, tasks), [accessTasks, tasks]);
   const doneTasks = dashboard?.tasks_done_today ?? 0;
-  const allTasks = doneTasks + rankedTasks.length;
-  const taskBars = Math.min(12, Math.max(1, allTasks));
   const openToday = useMemo(() => todayVisits.filter(isOpen), [todayVisits]);
   // Only what is still to do: a recorded visit leaves the list and the next ones move up.
   const listed = useMemo(() => nextVisits(todayVisits, upcomingVisits, VISITS_SHOWN), [todayVisits, upcomingVisits]);
@@ -173,18 +147,16 @@ export default function CrcDashboard() {
 
   // The same short pop-up for every visit and question, wherever it was tapped; what is saved in it is the patient's own
   // record, so the schedule, the calendar and every list show it too.
-  const openVisit = (v: { id: string; patient_id?: string; who: string; name: string; brief?: { visit?: string; n?: number; input?: string } | null }) => {
-    if (v.brief) {
-      setSheet({ patientId: v.patient_id || "", title: v.who, subtitle: "", visit: v.brief.visit, n: v.brief.n,
-        input: v.brief.input, inputName: v.brief.input ? v.name : undefined });
-      return;
-    }
-    setOutcomeError("");
-    setSelectedOutcome(null);
-    setOutcomeTask({ id: v.id, who: v.who, name: v.name });
+  const openVisit = (v: { patient_id?: string; who: string; name: string; brief: { visit?: string; n?: number; input?: string } }) =>
+    setSheet({ patientId: v.patient_id || "", title: v.who, subtitle: "", visit: v.brief.visit, n: v.brief.n,
+      input: v.brief.input, inputName: v.brief.input ? v.name : undefined });
+  const openOlder = (v: TodayVisit | Task, who: string) =>
+    setOlder(olderVisit(v, (v.patient_id && patientById[v.patient_id]?.full_name) || who, who));
+  const openListed = (v: TodayVisit) => {
+    const brief = briefVisitOf(v.id), who = v.subject_label || "Subject";
+    if (brief) openVisit({ patient_id: v.patient_id, who, name: v.name || "Visit", brief });
+    else openOlder(v, who);
   };
-  const openListed = (v: TodayVisit) =>
-    openVisit({ id: v.id, patient_id: v.patient_id, who: v.subject_label || "Subject", name: v.name || "Visit", brief: briefVisitOf(v.id) });
   const recordedNow = (id: string) => setRecorded(current => [...current, id]);
 
   const openTask = (task: Task) => {
@@ -194,7 +166,7 @@ export default function CrcDashboard() {
     }
     if (task.source === "brief" && (task.visit_key || task.input)) {
       const [visit, n] = (task.visit_key || "").split("#");
-      openVisit({ id: task.id, patient_id: task.patient_id, who: task.subtitle || "Subject",
+      openVisit({ patient_id: task.patient_id, who: task.subtitle || "Subject",
         name: task.input ? task.title.replace(/^Answer:\s*/, "") : task.visit_name || "Visit",
         brief: { visit: visit || undefined, n: Number(n) || 1, input: task.input } });
       return;
@@ -232,7 +204,7 @@ export default function CrcDashboard() {
       || task.type === "window_closes_today"
       || task.type === "overdue_visit";
     if (isVisitAlert) {
-      openVisit({ id: task.visit_instance_id || "", patient_id: task.patient_id, who: task.subtitle, name: task.visit_name || "Visit" });
+      openOlder(task, task.subtitle || "Subject");
       return;
     }
     if (task.type !== "admin_task") {
@@ -252,32 +224,6 @@ export default function CrcDashboard() {
       setTaskError(errorText(error, "Couldn't complete this task. Please try again."));
     } finally {
       setCompletingTask(null);
-    }
-  };
-
-  const closeOutcomeSheet = () => {
-    if (savingOutcome) return;
-    setOutcomeTask(null);
-    setSelectedOutcome(null);
-    setOutcomeError("");
-  };
-
-  const saveVisitOutcome = async () => {
-    if (!outcomeTask?.id || !selectedOutcome || savingOutcome) return;
-    setSavingOutcome(true);
-    setOutcomeError("");
-    try {
-      await reason.withReason((why) => api.patch(`/visit-instances/${outcomeTask.id}`, { status: selectedOutcome, reason: why }));
-      recordedNow(outcomeTask.id);
-      const label = VISIT_OUTCOMES.find(option => option.value === selectedOutcome)?.label;
-      say(`${label} saved`, { detail: `${outcomeTask.who} · ${outcomeTask.name}` });
-      void loadDashboard();   // everything it changes: the lists, the numbers, the visits after it
-      setOutcomeTask(null);
-      setSelectedOutcome(null);
-    } catch (error: any) {
-      if (!(error instanceof NotSaid)) setOutcomeError(errorText(error, "Couldn't update this visit. Please try again."));
-    } finally {
-      setSavingOutcome(false);
     }
   };
 
@@ -361,7 +307,7 @@ export default function CrcDashboard() {
           <DashboardReveal delay={40} style={{ flexDirection: "row", gap: 10 }}>
             <StatTile icon={FileText} iconColor={C.info} iconBg="rgba(45,108,181,0.12)" glow="rgba(45,108,181,0.20)" value={blank ? null : trials.length} label="Total Trials" onPress={() => router.push("/(app)/clinical/my-trials")} />
             <StatTile icon={Building2} iconColor={C.accent} iconBg="rgba(11,128,116,0.15)" glow="rgba(11,128,116,0.20)" value={blank ? null : sponsorCount} label="Sponsors" onPress={() => router.push("/(app)/clinical/sponsors")} />
-            <StatTile icon={Stethoscope} iconColor={C.violet} iconBg="rgba(94,77,178,0.12)" glow="rgba(94,77,178,0.20)" value={blank ? null : piCount} label="PIs" onPress={() => router.push("/(app)/clinical/team")} />
+            <StatTile icon={Stethoscope} iconColor={C.violet} iconBg="rgba(94,77,178,0.12)" glow="rgba(94,77,178,0.20)" value={blank ? null : piCount} label="PIs" onPress={() => router.push("/(app)/crc/pis" as never)} />
           </DashboardReveal>
 
           <ReviewCard />
@@ -397,28 +343,10 @@ export default function CrcDashboard() {
 
           {/* My Tasks Today */}
           <SectionLabel label="MY TASKS TODAY" action={
-            <Text style={{ fontSize: 11, fontWeight: "700", color: C.muted, fontVariant: ["tabular-nums"] }}>
-              {loading ? "–" : `${rankedTasks.length} LEFT`}
+            <Text testID="tasks-done" style={{ fontSize: 11, fontWeight: "700", color: C.muted, fontVariant: ["tabular-nums"] }}>
+              {loading ? "–" : `${rankedTasks.length} LEFT${doneTasks ? ` · ${doneTasks} DONE` : ""}`}
             </Text>
           } />
-          {!loading && (
-            <View style={st.taskProgressRow}>
-              <View style={st.taskProgressTrack}>
-                {Array.from({ length: taskBars }, (_, index) => (
-                  <View
-                    key={index}
-                    style={[
-                      st.taskProgressSegment,
-                      { backgroundColor: !allTasks || index < Math.floor((doneTasks / allTasks) * taskBars) ? C.success : "#DDE3EA" },
-                    ]}
-                  />
-                ))}
-              </View>
-              <Text testID="tasks-done" style={st.taskProgressCount}>
-                {allTasks === 0 ? "DONE" : `${doneTasks}/${allTasks} done`}
-              </Text>
-            </View>
-          )}
           {loading && <LoadingCard />}
           {!loading && rankedTasks.length === 0 && (
             <View style={st.caughtUpCard}>
@@ -426,14 +354,15 @@ export default function CrcDashboard() {
                 <Check size={24} color={C.primaryFg} strokeWidth={3} />
               </LinearGradient>
               <Text style={st.caughtUpTitle}>All caught up</Text>
-              <Text style={st.caughtUpText}>You’ve cleared today’s tasks — nice work.</Text>
+              <Text style={st.caughtUpText}>{openToday.length ? "No other tasks. Today’s visits are below." : "You’ve cleared today’s tasks — nice work."}</Text>
             </View>
           )}
           {!loading && rankedTasks.length > 0 && (
-            <SectionScroller count={rankedTasks.length} threshold={3} maxHeight={274}>
+            <SectionScroller count={rankedTasks.length} threshold={3} maxHeight={330}>
               <LeavingList rows={rankedTasks} render={(task, _index, leaving) => (
                 <TaskCard
                   task={task}
+                  trial={task.trial_id ? trialById[task.trial_id]?.protocol_id : ""}
                   busy={completingTask === task.id}
                   leaving={leaving}
                   onComplete={() => actOnTask(task)}
@@ -460,8 +389,9 @@ export default function CrcDashboard() {
             </Pressable>
           } />
           {loading && <LoadingCard />}
-          {!loading && listed.length === 0 && <EmptyCard text="No visits today or in the next 7 days" />}
+          {!loading && listed.length === 0 && <EmptyCard text={nothingListed([...todayVisits, ...upcomingVisits], today)} />}
           {!loading && (
+            <SectionScroller count={listed.length} threshold={3} maxHeight={330}>
             <LeavingList rows={listed} gap={0} render={(v, i, leaving, count) => {
               const isNext = !leaving && v.id === listed[0]?.id;
               const last = i === count - 1;
@@ -506,10 +436,6 @@ export default function CrcDashboard() {
                       </View>
                       {word ? (
                         <View style={st.doneChip}><Text style={{ color: C.success, fontSize: 12, fontWeight: "700" }}>✓ {word}</Text></View>
-                      ) : day > today ? (
-                        <Pressable testID={`update-${v.id}`} accessibilityRole="button" disabled={leaving} onPress={() => openListed(v)} style={[st.updateBtn, { borderWidth: 1, borderColor: C.border }]}>
-                          <Text style={{ color: C.primary, fontSize: 12, fontWeight: "700" }}>Open</Text>
-                        </Pressable>
                       ) : (
                         <Pressable testID={`update-${v.id}`} accessibilityRole="button" disabled={leaving} onPress={() => openListed(v)}>
                           <LinearGradient colors={DAWN as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.updateBtn}>
@@ -522,43 +448,9 @@ export default function CrcDashboard() {
                 </View>
               );
             }} />
-          )}
-          {!loading && openToday.length > VISITS_SHOWN && (
-            <Pressable testID="more-today" accessibilityRole="button" onPress={() => router.push("/(app)/crc/visits")} style={{ minHeight: 44, alignItems: "center", justifyContent: "center" }}>
-              <Text style={{ color: C.info, fontSize: 13, fontWeight: "700" }}>{openToday.length - VISITS_SHOWN} more today</Text>
-            </Pressable>
+            </SectionScroller>
           )}
 
-          {/* Overdue */}
-          {!loading && overdueVisits.length > 0 && (
-            <>
-              <SectionLabel label="OVERDUE" tone={C.destructive} action={
-                <View style={{ minWidth: 20, height: 20, borderRadius: 10, backgroundColor: C.destructive, alignItems: "center", justifyContent: "center", paddingHorizontal: 6 }}>
-                  <Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 10 }}>{overdueVisits.length}</Text>
-                </View>
-              } />
-              <SectionScroller count={overdueVisits.length} threshold={2} maxHeight={292}>
-                <LeavingList rows={overdueVisits} gap={0} render={(v, _index, leaving) => (
-                  <View style={st.overdueCard}>
-                    <View style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 6, backgroundColor: C.destructive }} />
-                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, padding: 16, paddingLeft: 20 }}>
-                      <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: "rgba(194,48,48,0.12)", alignItems: "center", justifyContent: "center" }}>
-                        <AlertTriangle size={20} color={C.destructive} />
-                      </View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={{ fontSize: 14, fontWeight: "700", color: C.fg }}>{v.subtitle}</Text>
-                        <Text style={{ fontSize: 12, color: C.muted, marginTop: 2 }}>{v.title.replace(/^Overdue: /, "")}{v.trial_id && trialById[v.trial_id] ? ` · ${trialById[v.trial_id].protocol_id}` : ""}</Text>
-                        <Text style={{ fontSize: 12, color: C.destructive, marginTop: 4, fontWeight: "600" }}>{daysLate(v)} {daysLate(v) === 1 ? "day" : "days"} overdue · Was due {fmtDate(v.due)}</Text>
-                      </View>
-                      <Pressable testID={`review-${v.id}`} accessibilityRole="button" disabled={leaving} onPress={() => actOnTask(v)} style={{ backgroundColor: C.destructive, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 }}>
-                        <Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 12 }}>Review</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                )} />
-              </SectionScroller>
-            </>
-          )}
           </>}
         </View>
       </ScrollView>
@@ -577,106 +469,18 @@ export default function CrcDashboard() {
           onFullSchedule={() => { const id = sheet.patientId; setSheet(null); router.push({ pathname: "/(app)/clinical/brief-patient", params: { id } }); }}
         />
       )}
-      <Modal
-        visible={!!outcomeTask}
-        transparent
-        animationType="slide"
-        onRequestClose={closeOutcomeSheet}
-      >
-        <View style={st.outcomeBackdrop}>
-          <Pressable
-            accessibilityLabel="Close visit outcome"
-            style={StyleSheet.absoluteFill}
-            onPress={closeOutcomeSheet}
-          />
-          <View style={st.outcomeSheet}>
-            <View style={st.outcomeHandle} />
-            <View style={st.outcomeHeader}>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={st.outcomeEyebrow}>UPDATE VISIT</Text>
-                <Text style={st.outcomeTitle}>Select an outcome</Text>
-                <Text style={st.outcomeSubtitle} numberOfLines={2}>
-                  {outcomeTask ? `${outcomeTask.who} · ${outcomeTask.name}` : ""}
-                </Text>
-              </View>
-              <Pressable
-                testID="outcome-close"
-                accessibilityLabel="Close"
-                onPress={closeOutcomeSheet}
-                disabled={savingOutcome}
-                style={st.outcomeClose}
-              >
-                <X size={19} color={C.muted} />
-              </Pressable>
-            </View>
-
-            <View style={st.outcomeGrid}>
-              {VISIT_OUTCOMES.map(option => {
-                const selected = selectedOutcome === option.value;
-                return (
-                  <Pressable
-                    key={option.value}
-                    testID={`outcome-${option.value}`}
-                    accessibilityRole="radio"
-                    accessibilityState={{ selected }}
-                    onPress={() => setSelectedOutcome(option.value)}
-                    disabled={savingOutcome}
-                    style={[st.outcomeOption, selected && st.outcomeOptionSelected]}
-                  >
-                    <View style={[st.outcomeRadio, selected && st.outcomeRadioSelected]}>
-                      {selected ? <Check size={13} color={C.primaryFg} strokeWidth={3} /> : null}
-                    </View>
-                    <Text style={[st.outcomeOptionText, selected && st.outcomeOptionTextSelected]}>
-                      {option.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
-            {!!endsStudy(selectedOutcome) && (
-              <View style={st.endsBox}><Text testID="outcome-ends-study" style={st.endsText}>{endsStudy(selectedOutcome)}</Text></View>
-            )}
-
-            {!!outcomeError && (
-              <View style={st.outcomeError}>
-                <AlertTriangle size={15} color={C.destructive} />
-                <Text style={st.outcomeErrorText}>{outcomeError}</Text>
-              </View>
-            )}
-
-            <View style={st.outcomeActions}>
-              <Pressable
-                testID="outcome-cancel"
-                onPress={closeOutcomeSheet}
-                disabled={savingOutcome}
-                style={st.outcomeCancel}
-              >
-                <Text style={st.outcomeCancelText}>Cancel</Text>
-              </Pressable>
-              <Pressable
-                testID="outcome-save"
-                accessibilityState={{ disabled: !selectedOutcome || savingOutcome }}
-                onPress={saveVisitOutcome}
-                disabled={!selectedOutcome || savingOutcome}
-                style={{ flex: 1 }}
-              >
-                <LinearGradient
-                  colors={selectedOutcome ? DAWN as any : [C.border, C.border] as any}
-                  start={{ x: 0, y: 0 }}
-                  end={{ x: 1, y: 1 }}
-                  style={st.outcomeSave}
-                >
-                  {savingOutcome
-                    ? <ActivityIndicator size="small" color={C.primaryFg} />
-                    : <Text style={st.outcomeSaveText}>Save outcome</Text>}
-                </LinearGradient>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-        {reason.card()}
-      </Modal>
+      {!!older && <OlderVisitSheet
+        key={older.id}
+        target={older}
+        onClose={() => setOlder(null)}
+        onSaved={(result) => {
+          say(result.title, { detail: result.detail });
+          recordedNow(older.id);
+          setOlder(null);
+          void loadDashboard();   // everything it changes: the lists, the numbers, the visits after it
+        }}
+        onFullSchedule={() => { const id = older.patientId; setOlder(null); router.push({ pathname: "/(app)/clinical/visit-detail", params: { id } }); }}
+      />}
     </View>
   );
 }
@@ -804,12 +608,14 @@ function QuickAction({ icon: Icon, bgGradient, bgColor, iconColor, label, onPres
 
 function TaskCard({
   task,
+  trial,
   busy,
   leaving,
   onComplete,
   onOpen,
 }: {
   task: Task;
+  trial?: string;
   busy: boolean;
   leaving: boolean;
   onComplete: () => void;
@@ -828,36 +634,43 @@ function TaskCard({
     ? MessageCircle
     : task.type === "schedule_review"
       ? ClipboardCheck
-      : task.type === "team_request" ? UserPlus : Clock;
+      : task.type === "team_request" ? UserPlus
+        : task.type === "brief_decision" ? HelpCircle
+          : task.type === "overdue_visit" || task.type === "window_closes_today" ? AlertTriangle : Clock;
   const asked = task.type === "team_request";
+  // A visit opens its pop-up wherever the card is tapped: what to do, which PI, and what happened.
+  const open = isVisitAlert ? onComplete : onOpen;
   const action = asked ? "Answer" : task.due_label || (task.type === "unread_messages" ? "Reply" : "Open");
 
   return (
-    <View style={st.taskCard}>
+    <Pressable testID={`task-open-${task.id}`} accessibilityRole="button" onPress={open} disabled={busy || leaving}
+      style={({ pressed }) => [st.taskCard, pressed && { backgroundColor: C.surface }]}>
       <View style={[st.taskRail, { backgroundColor: meta.fg }]} />
       <Pressable
         testID={`task-action-${task.id}`}
-        onPress={isAdminTask || isVisitAlert ? onComplete : onOpen}
+        accessibilityLabel={isAdminTask ? `Mark as done: ${task.title}` : task.title}
+        onPress={isAdminTask ? onComplete : open}
         disabled={busy || leaving}
         style={[st.taskOrb, { backgroundColor: meta.bg }]}
       >
         {busy
           ? <ActivityIndicator size="small" color={meta.fg} />
-          : isAdminTask || isVisitAlert
+          : isAdminTask
             ? <Check size={19} color={meta.fg} strokeWidth={3} />
             : <Icon size={18} color={meta.fg} />}
       </Pressable>
-      <Pressable onPress={onOpen} disabled={busy || leaving} style={{ flex: 1, minWidth: 0 }}>
+      <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={st.taskTitle} numberOfLines={2}>{task.title}</Text>
-        <Text style={st.taskSubtitle} numberOfLines={1}>{task.subtitle || "Open task details"}</Text>
-      </Pressable>
+        <Text style={st.taskSubtitle} numberOfLines={1}>{task.patient_id ? [`Patient ${task.subtitle}`, trial].filter(Boolean).join(" · ") : task.subtitle || "Open task details"}</Text>
+        {!!task.pi_name && <Text style={st.taskPi} numberOfLines={1}>PI: {task.pi_name}</Text>}
+      </View>
       <View style={{ alignItems: "flex-end", gap: 5 }}>
         {!asked && <View style={[st.priorityPill, { backgroundColor: meta.bg }]}>
           <Text style={[st.priorityText, { color: meta.fg }]}>{task.priority.toUpperCase()}</Text>
         </View>}
         <Text style={[st.taskActionText, { color: meta.fg }]}>{leaving ? "" : busy ? "Saving…" : action}</Text>
       </View>
-    </View>
+    </Pressable>
   );
 }
 
@@ -934,15 +747,12 @@ const st = StyleSheet.create({
   statTile: { flex: 1, backgroundColor: C.card, borderRadius: 22, borderWidth: 1, borderColor: C.border, padding: 14, overflow: "hidden", shadowColor: "#0F1B2D", shadowOpacity: 0.08, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 3 },
   quickAction: { flex: 1, alignItems: "center", paddingVertical: 14, paddingHorizontal: 8, backgroundColor: C.card, borderRadius: 22, borderWidth: 1, borderColor: C.border, shadowColor: "#0F1B2D", shadowOpacity: 0.05, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
   trialPanel: { backgroundColor: C.card, borderRadius: 22, borderWidth: 1, borderColor: C.border, padding: 16, paddingLeft: 18, overflow: "hidden", position: "relative", shadowColor: "#0F1B2D", shadowOpacity: 0.05, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 1 },
-  taskProgressRow: { flexDirection: "row", alignItems: "center", gap: 10, marginBottom: 10 },
-  taskProgressTrack: { flex: 1, flexDirection: "row", gap: 4 },
-  taskProgressSegment: { height: 6, flex: 1, borderRadius: 999 },
-  taskProgressCount: { color: C.muted, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] },
   taskCard: { position: "relative", overflow: "hidden", flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border, paddingVertical: 12, paddingHorizontal: 14, paddingLeft: 17, shadowColor: "#0F1B2D", shadowOpacity: 0.04, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
   taskRail: { position: "absolute", left: 0, top: 8, bottom: 8, width: 4, borderRadius: 2 },
   taskOrb: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
   taskTitle: { color: C.fg, fontSize: 14, fontWeight: "600", lineHeight: 18 },
   taskSubtitle: { color: C.muted, fontSize: 12, marginTop: 2 },
+  taskPi: { color: C.info, fontSize: 12, fontWeight: "600", marginTop: 2 },
   priorityPill: { borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
   priorityText: { fontSize: 9, fontWeight: "700", letterSpacing: 0.7 },
   taskActionText: { fontSize: 10, fontWeight: "700" },
@@ -962,30 +772,5 @@ const st = StyleSheet.create({
   dashboardRetryText: { color: C.primaryFg, fontSize: 11, fontWeight: "700" },
   visitCard: { flex: 1, backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border, padding: 14, marginBottom: 12, shadowColor: "#0F1B2D", shadowOpacity: 0.04, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
   doneChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: "rgba(30,122,70,0.12)" },
-  endsBox: { marginTop: 14, padding: 11, borderRadius: 12, backgroundColor: "#FFF4DC" },
-  endsText: { color: "#7A4B00", fontSize: 12.5, lineHeight: 18, fontWeight: "600" },
   updateBtn: { paddingHorizontal: 16, paddingVertical: 8, borderRadius: 999 },
-  overdueCard: { backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: "rgba(194,48,48,0.30)", overflow: "hidden", position: "relative", marginBottom: 12 },
-  outcomeBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(15,27,45,0.42)" },
-  outcomeSheet: { backgroundColor: C.card, borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 30, borderWidth: 1, borderBottomWidth: 0, borderColor: C.border },
-  outcomeHandle: { width: 42, height: 4, borderRadius: 2, backgroundColor: C.border, alignSelf: "center", marginBottom: 16 },
-  outcomeHeader: { flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  outcomeEyebrow: { fontSize: 9, fontWeight: "800", letterSpacing: 1.4, color: C.primary },
-  outcomeTitle: { fontSize: 20, lineHeight: 26, fontWeight: "700", color: C.fg, marginTop: 3 },
-  outcomeSubtitle: { fontSize: 12, color: C.muted, marginTop: 3 },
-  outcomeClose: { width: 36, height: 36, borderRadius: 18, backgroundColor: C.surface, alignItems: "center", justifyContent: "center" },
-  outcomeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 20 },
-  outcomeOption: { width: "48%", minHeight: 52, flexDirection: "row", alignItems: "center", gap: 9, borderRadius: 16, borderWidth: 1, borderColor: C.border, backgroundColor: C.card, paddingHorizontal: 12 },
-  outcomeOptionSelected: { borderColor: C.primary, backgroundColor: C.secondary },
-  outcomeRadio: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: C.border, alignItems: "center", justifyContent: "center" },
-  outcomeRadioSelected: { borderColor: C.primary, backgroundColor: C.primary },
-  outcomeOptionText: { flex: 1, fontSize: 12, fontWeight: "700", color: C.muted },
-  outcomeOptionTextSelected: { color: C.primaryDeep },
-  outcomeError: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 14, borderWidth: 1, borderColor: "rgba(194,48,48,0.30)", backgroundColor: "rgba(194,48,48,0.08)", padding: 11, marginTop: 14 },
-  outcomeErrorText: { flex: 1, fontSize: 12, fontWeight: "600", color: C.destructive },
-  outcomeActions: { flexDirection: "row", gap: 10, marginTop: 20 },
-  outcomeCancel: { flex: 1, height: 50, borderRadius: 16, borderWidth: 1, borderColor: C.border, alignItems: "center", justifyContent: "center" },
-  outcomeCancelText: { fontSize: 13, fontWeight: "700", color: C.muted },
-  outcomeSave: { height: 50, borderRadius: 16, alignItems: "center", justifyContent: "center" },
-  outcomeSaveText: { fontSize: 13, fontWeight: "700", color: C.primaryFg },
 });

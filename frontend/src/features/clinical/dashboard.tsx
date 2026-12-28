@@ -12,7 +12,7 @@ import {
 export type ClinicalDashboardTask = {
   id: string;
   type: "admin_task" | "overdue_visit" | "window_closes_today" | "visit_today" | "schedule_review" | "unread_messages"
-    | "brief_decision" | "team_request" | "schedule_confirm";
+    | "brief_decision" | "team_request" | "schedule_confirm" | "ownership_transfer";
   title: string;
   subtitle: string;
   due: string | null;
@@ -28,9 +28,14 @@ export type ClinicalDashboardTask = {
   trial_id?: string;
   visit_instance_id?: string;
   visit_name?: string;
-  /** Only on a hospital's or SMO's own list (/site/attention): the PI to ask. The trial's name also on a shared trial. */
+  /** The PI who sees the patient: on a coordinator's list, and on a hospital's or SMO's (/site/attention). The trial's name also on a shared trial. */
   pi_name?: string;
   trial_name?: string;
+  /** What is to be done at the visit (older trials; a brief visit's pop-up reads them itself). */
+  activities?: string[];
+  scheduled_date?: string | null;
+  window_start?: string | null;
+  window_end?: string | null;
   workflow_task_id?: string;
   workflow_task_kind?: "admin_tasks";
   schedule_review_id?: string;
@@ -52,12 +57,14 @@ export type ClinicalDashboardVisit = {
   trial_id?: string;
   name?: string;
   scheduled_date?: string;
+  window_start?: string | null;
   window_end?: string | null;
   status?: string;
   patient_initials?: string;
   subject_label?: string;
   protocol_id?: string;
   condition?: string;
+  activities?: string[];
   pi_name?: string;
   site?: string;
 };

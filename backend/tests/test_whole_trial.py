@@ -66,7 +66,12 @@ def test_the_whole_trial_as_one_download():
 
         file = await _made(sponsor, study)
         assert file["status"] == "ready"
-        assert (await db.notifications.find_one({"user_id": sponsor["id"], "code": "S27"}))["title"] == "Your file is ready"
+        for _ in range(100):                # the notice is written a moment after the file is ready
+            told = await db.notifications.find_one({"user_id": sponsor["id"], "code": "S27"})
+            if told:
+                break
+            await asyncio.sleep(0.05)
+        assert told["title"] == "Your file is ready"
         got = await call(sponsor, "GET", f"/whole-trial/{file['id']}/file")
         assert got.status_code == 200 and (await call(colleague, "GET", f"/whole-trial/{file['id']}/file")).status_code == 404
         with zipfile.ZipFile(io.BytesIO(got.content)) as z:

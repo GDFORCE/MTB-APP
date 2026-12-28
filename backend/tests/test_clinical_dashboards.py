@@ -208,6 +208,10 @@ def test_dashboard_is_scoped_and_normalized(world, role):
                 if task["type"] == "schedule_review"
             ]
             assert review_tasks[0]["schedule_review_id"] == world["review"]["id"]
+        else:
+            visits = [task for task in payload["tasks"] if task.get("patient_id")]
+            assert visits and all(task["pi_name"] == world["pi"]["full_name"] and isinstance(task["activities"], list) for task in visits)
+            assert all(task["scheduled_date"] and "window_end" in task for task in visits)     # the pop-up shows the allowed dates
 
     run(flow())
 

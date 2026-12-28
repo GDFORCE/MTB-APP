@@ -121,7 +121,10 @@ function closedReason(error: any): string {
 }
 let closed = '';
 
-async function endSession(reason: string) {
+/** `of`: the sign-in the server ended. When the phone holds another one or none (the person has just signed out, or signed in
+    again), a late answer to the old one says nothing: no "Session expired" over the sign-in page. */
+async function endSession(reason: string, of?: string | null) {
+  if (of && await tokenStore.get('refresh_token') !== of) return;
   await Promise.all([forgetOffline(), forgetFiles()]);
   await Promise.all([tokenStore.del('access_token'), tokenStore.del('refresh_token')]);
   if (onLinkScreen()) { onSessionExpired?.(); return; }      // a password or invitation link: it stays on the screen
@@ -143,6 +146,7 @@ function refreshAccessToken(providedRefreshToken?: string | null): Promise<strin
         const r = await axios.post(`${API_BASE}/auth/refresh`, { refresh_token: rt }, { headers: { ...(await requestHeaders()), Authorization: undefined } });
         const t: string | undefined = r.data?.access_token;
         if (!t) return null;
+        if (await tokenStore.get('refresh_token') !== rt) return null;      // signed out meanwhile: it must not come back
         await tokenStore.set('access_token', t);
         if (r.data?.refresh_token) await tokenStore.set('refresh_token', r.data.refresh_token);
         return t;
@@ -184,7 +188,7 @@ api.interceptors.response.use(
       return api(original);
     }
     // Refresh failed → hard sign-out; only route to session-timeout if a session existed.
-    if (hadSession) await endSession(closed);
+    if (hadSession) await endSession(closed, refreshToken);
     else {
       await Promise.all([forgetOffline(), forgetFiles()]);
       await tokenStore.del('access_token');

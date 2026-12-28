@@ -10,6 +10,7 @@ import { BlurCard } from "@/src/components/BlurCard";
 import { Body, Small } from "@/src/components/ui";
 import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
 import { NAME_MOST, roleLine, roleName, tooLong } from "./roleNames";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { notReached, patientCount, PATIENTS_TOGETHER, patientsWillSeeEachOther } from "./groups";
 
 type Person = { id: string; full_name: string; role: string; org_admin?: boolean; organization?: string; avatar_initials?: string; is_online?: boolean };
@@ -94,6 +95,7 @@ export function NewChat({ role, onClose, onPerson, onGroup }: {
           </Pressable>
         )}
       </Header>
+      <MessageAnchor />
       <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
         <View style={{ paddingHorizontal: spacing.md, paddingTop: spacing.sm }}>
           <View style={s.search}>

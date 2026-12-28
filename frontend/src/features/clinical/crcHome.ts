@@ -9,11 +9,23 @@ const dayOf = (visit: ClinicalDashboardVisit) => (visit.scheduled_date || "").sl
 export const isLate = (visit: ClinicalDashboardVisit, today: string) =>
   isOpen(visit) && (visit.status === "overdue" || (visit.window_end || visit.scheduled_date || today).slice(0, 10) < today);
 
-/** The open visits, today's first and then the next ones; a recorded visit is not here any more. */
+/** Every open visit of today, then the next ones up to `shown` rows; a recorded visit is not here any more. */
 export function nextVisits(today: ClinicalDashboardVisit[], upcoming: ClinicalDashboardVisit[], shown = 4): ClinicalDashboardVisit[] {
   const seen = new Set<string>();
+  const now = today.filter(isOpen).length;
   return [...today, ...[...upcoming].sort((a, b) => dayOf(a).localeCompare(dayOf(b)))]
-    .filter((visit) => isOpen(visit) && !seen.has(visit.id) && !!seen.add(visit.id)).slice(0, shown);
+    .filter((visit) => isOpen(visit) && !seen.has(visit.id) && !!seen.add(visit.id)).slice(0, Math.max(shown, now));
+}
+
+const RANK = { high: 0, medium: 1, low: 2 };
+/** My Tasks Today: requests first, then the most urgent. A visit of today with days left is only under Today's visits. */
+export const homeTasks = (requests: ClinicalDashboardTask[], tasks: ClinicalDashboardTask[]): ClinicalDashboardTask[] =>
+  [...requests, ...tasks.filter((task) => task.type !== "visit_today").sort((a, b) => RANK[a.priority] - RANK[b.priority])];
+
+/** Home's words when nothing is listed: today's visits are all recorded, or there were none (owner, 2026-12-28: no more than that). */
+export function nothingListed(visits: ClinicalDashboardVisit[], today: string): string {
+  const recorded = visits.some((visit) => dayOf(visit) === today && !isOpen(visit) && visit.status !== "cancelled");
+  return recorded ? "All of today's visits are recorded" : "No visits today";
 }
 
 /** "See all": what is still to do (late first, then by day) and what was recorded (the newest first). */

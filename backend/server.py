@@ -4390,7 +4390,7 @@ async def sponsor_dashboard(user=Depends(current_user)):
         card['site_count'] = site_count_for_trial.get(card['id'], 0)
 
     notifications = await db.notifications.find(
-        {'user_id': user['id']}, {'_id': 0}).sort('created_at', -1).to_list(5)
+        {'user_id': user['id'], **NEW_NOTICES}, {'_id': 0}).sort('created_at', -1).to_list(5)
     # Late visits only, as the page says: unread notices have their own number on the bell.
     alerts = sum(site.get('overdue_visits', 0) for site in site_cards)
     active_trials = sum(1 for trial in trials
@@ -4892,8 +4892,9 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
 
 
 async def _trial_files(user: dict, trial: dict) -> List[dict]:
-    """The trial's files this person may see, newest first (``trial_files.visible``)."""
-    rows = await db.files.find({'scope.type': 'trial', 'scope.id': trial['id']}, {'_id': 0}).sort('created_at', -1).to_list(None)
+    """The trial's files this person may see, newest first (``trial_files.visible``). The protocol the schedule was read
+    from is not among them, and ``download_file`` gives it to nobody (owner, 2026-12-28)."""
+    rows = await db.files.find({'scope.type': 'trial', 'scope.id': trial['id'], 'kind': {'$ne': 'protocol'}}, {'_id': 0}).sort('created_at', -1).to_list(None)
     works = await _can_work_on_trial(user, trial)
     seen = await trial_files.visible(db, user, trial, rows, works=works)
     may = await trial_files.removable(db, user, trial, rows) if works and seen else set()
@@ -7683,7 +7684,7 @@ async def _hospital_staff(role: str, near: dict) -> List[str]:
 
 async def _default_trial_staff(role: str, trial_id: str, near: dict) -> Optional[str]:
     """The PI or CRC a new patient gets when nobody was chosen, of ``near``'s hospital: the one of its latest patient in
-    this trial, else the first who joined; None when it has none."""
+    this trial, else the first who works on the trial, else the first who joined; None when it has none."""
     ids = await _hospital_staff(role, near)
     if ids and await db.org_sites.find_one({'ended_trials.trial_id': trial_id}, {'_id': 1}):       # not of a removed hospital
         people = await db.users.find({'id': {'$in': ids}}, PUBLIC_USER).to_list(None)
@@ -7692,7 +7693,17 @@ async def _default_trial_staff(role: str, trial_id: str, near: dict) -> Optional
     field = f'{role}_id'
     latest = await db.patients.find_one({'trial_id': trial_id, field: {'$in': ids}}, {'_id': 0, field: 1},
                                         sort=[('created_at', -1)])
-    return latest[field] if latest else next(iter(ids), None)
+    if latest:
+        return latest[field]
+    on_it = await _staff_on_trial(trial_id, ids) if len(ids) > 1 else set()
+    return next((i for i in ids if i in on_it), next(iter(ids), None))
+
+
+async def _staff_on_trial(trial_id: str, ids: List[str]) -> set:
+    """Those of ``ids`` who work on the trial (``trial_team.at_work``)."""
+    trial = await db.trials.find_one({'id': trial_id}, {'_id': 0, 'id': 1, 'created_by': 1})
+    people = await db.users.find({'id': {'$in': ids}}, trial_team.SHOWN).to_list(None) if trial else []
+    return set(await trial_team.at_work(db, trial, people)) if people else set()
 
 
 async def _patient_site_org(patient: dict) -> str:
@@ -8212,11 +8223,25 @@ def _aware(value):
     return None
 
 
+async def _clear_done_work(patient: dict, brief: dict, result: dict, today: date) -> None:
+    """What the PI and CRC were asked to do and is done now leaves their bell (2026-12-28); the notice itself is kept."""
+    rows = await db.notifications.find(
+        {'patient_id': patient['id'], 'code': {'$in': list(brief_notices.WORK)}, 'read': {'$ne': True}},
+        {'_id': 0, 'id': 1, 'code': 1, 'dedupe_key': 1}).to_list(None)
+    done = brief_notices.settled(brief, result, patient, rows, today=today) if rows else []
+    if done:
+        await db.notifications.update_many({'id': {'$in': done}}, {'$set': {'read': True, 'push_pending': False}})
+
+
 async def _withdraw_coming_visits(paused: List[str], at: datetime) -> None:
     """A hospital archived a trial: its patients' notices of visits still to come are taken back, also ones held for the morning.
     Without their key, so they come again when the trial is brought back."""
     if not paused:
         return
+    # What the PI and CRC were asked to do there leaves their bell too; the notice itself is kept.
+    await db.notifications.update_many(
+        {'patient_id': {'$in': paused}, 'code': {'$in': list(brief_notices.WORK)}, 'read': {'$ne': True}},
+        {'$set': {'read': True, 'push_pending': False}})
     rows = await db.notifications.find(
         {'patient_id': {'$in': paused}, 'code': {'$in': list(brief_notices.DATED)}, 'withdrawn': {'$ne': True}},
         {'_id': 0, 'id': 1, 'dedupe_key': 1}).to_list(None)
@@ -8293,6 +8318,7 @@ async def brief_notification_pass(at: Optional[datetime] = None) -> dict:
                         # Without its key, so the notice comes again if the visit moves back to that day.
                         await db.notifications.update_many({'id': {'$in': old}}, {
                             '$set': {'withdrawn': True, 'read': True, 'push_pending': False}, '$unset': {'dedupe_key': ''}})
+                    await _clear_done_work(patient_doc, doc['brief'], result, today)
                     for n in notices:
                         if n['to'] == 'patient':
                             n = patient_details.for_guardian(n, patient_doc)
@@ -8987,8 +9013,11 @@ async def list_patients(user=Depends(require_roles('sponsor', 'cro', 'pi', 'crc'
             by_patient.setdefault(i['patient_id'], []).append(i)
         await hospital_days.load(db, patients)
         for p in patients:
+            stored = p.get('status')
             p['status'], p['next_visit'], late = _derive_patient_status(by_patient.get(p['id'], []), local_day.start_for(p['id']))
             p['overdue_visit'], p['overdue_count'] = late[0] if late else None, len(late)
+            if stored in LEAVING_RESULTS and p.get('brief') is None:      # left an older trial (_leave_study): not "Active"
+                p['status'], p['next_visit'], p['overdue_visit'], p['overdue_count'] = stored, None, None, 0
         # Protocol-brief patients have no visit rows: their trial's checked template works
         # their status and next visit out (brief_routes.py).
         from brief_routes import summarize_patients as summarize_brief_patients
@@ -9169,7 +9198,7 @@ async def patient_invitation_staff(trial_id: str, pi_id: Optional[str] = None,
                                    user=Depends(require_roles('pi', 'crc', 'smo', 'site'))):
     """The PI and CRC a new patient of this trial gets, shown before the invitation is sent, and the PIs a CRC (of their
     hospital) or an administrator can choose from, for an administrator each with their hospital and the coordinator the
-    patient would get. ``pi_id``: the PI an administrator chose; the CRC is one beside that PI."""
+    patient would get. For a CRC ``on_trial`` marks the PIs who work on this trial: with one of them the app asks nothing. ``pi_id``: the PI an administrator chose; the CRC is one beside that PI."""
     trial = await db.trials.find_one({'id': trial_id}, {'_id': 0})
     if not trial:
         raise HTTPException(404, 'Trial not found')
@@ -9190,6 +9219,11 @@ async def patient_invitation_staff(trial_id: str, pi_id: Optional[str] = None,
     crc_id = user['id'] if user['role'] == 'crc' else await _default_trial_staff('crc', trial_id, chosen or user)
     names = {row['id']: {'id': row['id'], 'full_name': row.get('full_name') or ''} async for row in db.users.find(
         {'id': {'$in': [i for i in (*choices, pi_id if chosen else None, crc_id) if i]}}, {'_id': 0, 'id': 1, 'full_name': 1})}
+    if user['role'] == 'crc':
+        on_it = await _staff_on_trial(trial_id, choices)
+        for i in choices:
+            if i in names:
+                names[i]['on_trial'] = i in on_it
     if user['role'] in ('smo', 'site'):
         people = {row['id']: row async for row in db.users.find({'id': {'$in': choices}}, PUBLIC_USER)}
         smos = await trial_access.smo_names(db, list(people.values()))
@@ -9977,8 +10011,15 @@ async def organization_platform_contact(org_id: str):
     }
 
 # ── Notifications ───────────────────────────────────────────────────────────
+# What the bell lists and counts: a notice that was opened, or read with "Read all", leaves both (owner, 2026-12-28).
+# It stays stored.
+NEW_NOTICES = {'read': {'$ne': True}, 'withdrawn': {'$ne': True}, 'in_app': {'$ne': False}}
+
+
 @api.get('/notifications')
-async def my_notifications(user=Depends(current_user)):
+async def my_notifications(unread: bool = False, user=Depends(current_user)):
+    if unread:
+        return await db.notifications.find({'user_id': user['id'], **NEW_NOTICES}, {'_id': 0}).sort('created_at', -1).to_list(300)
     # 'withdrawn' only exists on schedule-reminder documents (doc s15): a
     # moved or cancelled visit withdraws its old reminder rather than leaving
     # it visible as if still due. Absent for every other notification type,
@@ -9992,20 +10033,32 @@ async def my_notifications(user=Depends(current_user)):
 @api.get('/notifications/unread-count')
 async def unread_notification_count(user=Depends(current_user)):
     count = await db.notifications.count_documents(
-        {'user_id': user['id'], 'read': {'$ne': True}, 'withdrawn': {'$ne': True}, 'in_app': {'$ne': False}})
+        {'user_id': user['id'], **NEW_NOTICES})
     return {'count': count}
 
+async def _not_answered(user: dict) -> dict:
+    """Leaves out a request to become the administrator while it waits: it stays in the bell, opened or not, until the
+    person has accepted or declined it (2026-12-28, owner)."""
+    waiting = await db.ownership_transfers.distinct('id', {'to_user': user['id'], 'status': 'pending'})
+    return {'$nor': [{'transfer_id': {'$in': waiting}}]} if waiting else {}
+
+
+class ReadAllIn(BaseModel):
+    until: Optional[datetime] = None      # the newest notice on the screen: one that came after it was never seen
+
+
 @api.post('/notifications/read-all')
-async def mark_all_notifications_read(user=Depends(current_user)):
+async def mark_all_notifications_read(body: Optional[ReadAllIn] = None, user=Depends(current_user)):
+    seen = {'created_at': {'$lte': body.until}} if body and body.until else {}
     r = await db.notifications.update_many(
-        {'user_id': user['id'], 'read': {'$ne': True}}, {'$set': {'read': True}})
+        {'user_id': user['id'], 'read': {'$ne': True}, **seen, **await _not_answered(user)}, {'$set': {'read': True}})
     await write_audit(user, 'notifications.read_all',
                       f'Marked {r.modified_count} notification(s) as read')
     return {'ok': True, 'count': r.modified_count}
 
 @api.post('/notifications/{nid}/read')
 async def mark_read(nid: str, user=Depends(current_user)):
-    await db.notifications.update_one({'id': nid, 'user_id': user['id']}, {'$set': {'read': True}})
+    await db.notifications.update_one({'id': nid, 'user_id': user['id'], **await _not_answered(user)}, {'$set': {'read': True}})
     return {'ok': True}
 
 # ── Conversations & Messages ────────────────────────────────────────────────
@@ -12179,6 +12232,11 @@ async def _build_tasks(user: dict, memo: Optional[dict] = None) -> list:
     patients = await db.patients.find({**q, 'trial_id': {'$nin': archived}}, {'_id': 0}).to_list(None)
     tasks = await _older_visit_tasks(patients, admin_tasks=user['role'] == 'crc')
     tasks.extend(await _brief_tasks(patients, memo))
+    if user['role'] == 'crc':        # a coordinator works with several PIs: each task says who sees the patient
+        names = {u['id']: u.get('full_name') or '' for u in await db.users.find(
+            {'id': {'$in': [p['pi_id'] for p in patients if p.get('pi_id')]}}, {'_id': 0, 'id': 1, 'full_name': 1}).to_list(None)}
+        pis = {p['id']: names.get(p.get('pi_id')) or '' for p in patients}
+        tasks = [{**task, 'pi_name': pis.get(task['patient_id'], '')} for task in tasks]
 
     if user['role'] == 'pi':
         pending_reviews = await db.schedule_reviews.find(
@@ -12251,13 +12309,15 @@ async def _build_tasks(user: dict, memo: Optional[dict] = None) -> list:
 async def _tasks_done_today(patients: list) -> int:
     """How many tasks of these patients were done today, by whoever recorded them: for "2/5" on the CRC's Home."""
     today, start = local_day.today().isoformat(), local_day.start_of_today()
+    end = start + timedelta(days=1)       # a visit with days left was no task: it is under Today's visits only
     done = sum(len((p.get('done_today') or {}).get('items') or []) for p in patients
                if (p.get('done_today') or {}).get('day') == today)
     older = [p['id'] for p in patients if p.get('brief') is None]
     if older:
         done += await db.visit_instances.count_documents({
             'patient_id': {'$in': older}, 'status': {'$in': VISIT_QUEUE_TERMINAL_STATUSES}, 'left_visit_id': None,
-            'updated_at': {'$gte': start}})
+            'updated_at': {'$gte': start},
+            '$or': [{'window_end': {'$lt': end}}, {'window_end': None, 'scheduled_date': {'$lt': end}}]})
         for row in await db.visit_instances.find({'patient_id': {'$in': older}, 'admin_tasks.completed_at': {'$ne': None}},
                                                  {'_id': 0, 'admin_tasks': 1}).to_list(None):
             for task in row.get('admin_tasks') or []:
@@ -12326,6 +12386,8 @@ async def _older_visit_tasks(patients: list, admin_tasks: bool = False) -> list:
                 'trial_id': instance.get('trial_id'),
                 'visit_instance_id': instance['id'],
                 'visit_name': instance.get('name', 'Visit'),
+                'activities': instance.get('activities') or [],
+                **{key: iso(instance.get(key)) for key in ('scheduled_date', 'window_start', 'window_end')},
                 'priority': priority,
             }
 
@@ -12667,8 +12729,8 @@ async def _clinical_dashboard_payload(user: dict) -> dict:
             'sites': len(site_names),
             'sponsors': len(sponsor_names),
             'team': len(team_rows),
-            'pis': sum(1 for member in team_rows
-                       if member.get('role') == 'pi'),
+            'pis': len(await trial_team.pis_of(db, user, [t for t in trials if t.get('access') != 'view'])) if role == 'crc'
+            else sum(1 for member in team_rows if member.get('role') == 'pi'),
             'crcs': sum(1 for member in team_rows
                         if member.get('role') == 'crc'),
         },
@@ -14405,7 +14467,6 @@ async def _visit_report_rows(user, rtype: str, trials: list, patients: list, at:
         found = [r for r in found if _report_date_in_range(r['real'] or r['planned'] or r['first'], date_from, date_to)]
     if rtype == 'deviations':
         found = visit_lists.deviating(found)
-        await visit_lists.with_decisions(db, found)
     here = [p for p in patients if p['id'] in {r['patient_id'] for r in found}]
     numbers = about['numbers'] = await _file_numbers(here, about)
     place = lambda r: [at[r['patient_id']]] if at is not None else []
@@ -14418,8 +14479,7 @@ async def _visit_report_rows(user, rtype: str, trials: list, patients: list, at:
     order = {pid: i for i, pid in enumerate(sorted(numbers, key=lambda pid: (trial_name.get(next(p['trial_id'] for p in here if p['id'] == pid), ''), numbers[pid])))}
     found.sort(key=lambda r: order[r['patient_id']])          # the visits of one patient keep the order of the schedule
     if rtype == 'deviations':
-        decided = lambda r: f"{visit_lists.DECISIONS[r['decision']['what']]} ({r['decision']['by']}, {day(r['decision']['at'])})" if r['decision'] else 'PI to decide'
-        return [*head, 'What happened', 'Reason', 'Decision of the PI'], [[*start(r), visit_lists.what_happened(r), said(r), decided(r)] for r in found]
+        return [*head, 'What happened', 'Reason'], [[*start(r), visit_lists.what_happened(r), said(r)] for r in found]
     return [*head, 'Planned day', 'Allowed days', 'Real day', 'Days late', 'Status', 'Reason'], [
         [*start(r), day(r['planned']), visit_lists.window(r), day(r['real']), since(r), r['state'], said(r)] for r in found]
 
@@ -14439,7 +14499,7 @@ async def role_generate_report(body: RoleReportIn,
     widths = {'enrolment-summary': [2, 5, 1.5, 1.2, 1.2, 3],
               'visit-compliance': [2, 5, 1.2, 1.3, 1.3, 1.2, 1.2], 'patient-status': [4, 3, 2, 2],
               'visit-list': [1.6, 1.8, 2.8, 1.6, 2, 1.6, 1.5, 1.4, 3.4], 'next-30-days': [2, 2, 4, 2, 2.4],
-              'deviations': [1.6, 1.8, 2.6, 3.4, 3.4, 2.6]}[body.type]
+              'deviations': [1.6, 1.8, 2.8, 3.8, 4.6]}[body.type]
     if 'Hospital' in headers:
         widths.insert(headers.index('Hospital'), 2.5)
     data, content_type, extension = await asyncio.to_thread(
@@ -14776,7 +14836,7 @@ async def download_file(file_id: str, user=Depends(current_user)):
     from fastapi.responses import FileResponse, RedirectResponse
     doc = await db.files.find_one({'id': file_id}, {'_id': 0})
     allowed = bool(doc) and await _file_access_allowed(user, doc)
-    if not doc or (not allowed and (doc.get('scope') or {}).get('type') == 'trial'):
+    if not doc or doc.get('kind') == 'protocol' or (not allowed and (doc.get('scope') or {}).get('type') == 'trial'):
         raise HTTPException(404, 'File not found')          # nobody learns that another hospital uploaded something
     if not allowed:
         raise HTTPException(403, 'You do not have access to this file')
@@ -15267,6 +15327,7 @@ async def _brief_notify(event: str, **kw) -> None:
     elif event == 'record_saved':
         patient, actor = kw['patient'], kw['user']
         today = date.fromisoformat(str(kw['today'])[:10])
+        await _clear_done_work(patient, kw['brief'], kw['after'], today)
         for n in brief_notices.record_saved_notices(kw['brief'], patient, kw['old'], kw['new'], kw['before'],
                                                     kw['after'], today=today, actor=actor):
             n = patient_details.for_guardian(n, patient)
@@ -15332,7 +15393,6 @@ async def _ensure_indexes():
         await old_access.close_waiting(db)
         await system_alerts.ensure_indexes(db)
         await db.visit_reasons.create_index('patient_id')
-        await db.visit_deviations.create_index('patient_id')
         await hospital_numbers.ensure_indexes(db)
         await db.visit_words.create_index("trial_id")
         await db.unblinded_people.create_index("trial_id")

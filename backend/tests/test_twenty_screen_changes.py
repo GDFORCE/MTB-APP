@@ -193,7 +193,14 @@ def test_who_looks_after_a_new_patient_is_shown_and_a_crc_picks_a_pi_of_their_ho
         await patient(study, far)
         body = await get(crc, "/patients/invite/staff", trial_id=study["id"])
         assert (body["pi"]["id"], body["crc"]["id"]) == (one["id"], crc["id"])
-        assert {p["id"] for p in body["pis"]} == {one["id"], two["id"]}
+        # Only One works on this trial, so the app takes them and asks nothing (owner, 2026-12-28).
+        assert {p["id"]: p["on_trial"] for p in body["pis"]} == {one["id"]: True, two["id"]: False}
+        # A trial without patients goes to the PI who works on it, not to the first who joined the hospital.
+        fresh = await trial(two)
+        await db.trial_team.insert_one({"id": str(uuid.uuid4()), "trial_id": fresh["id"], "user_id": crc["id"], "organization": care["name"]})
+        body = await get(crc, "/patients/invite/staff", trial_id=fresh["id"])
+        assert body["pi"]["id"] == two["id"]
+        assert {p["id"]: p["on_trial"] for p in body["pis"]} == {one["id"]: False, two["id"]: True}
         mine = await get(one, "/patients/invite/staff", trial_id=study["id"])
         assert (mine["pi"]["id"], mine["crc"]["id"], mine["pis"]) == (one["id"], crc["id"], [])
 

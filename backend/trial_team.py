@@ -13,6 +13,7 @@ A hospital never sees the team of another hospital in the same trial. Inside an 
 the hospitals they work at. Routes: ``trial_team_routes.py``."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from datetime import datetime, timezone
@@ -86,6 +87,30 @@ async def at_work(db: Any, trial: dict, people: List[dict]) -> dict:
     if trial.get("created_by") in ids:
         how[trial["created_by"]] = "added"
     return how
+
+
+async def pis_of(db: Any, crc: dict, trials: List[dict]) -> dict:
+    """The PIs a coordinator works with, {PI id: trial ids}: the PIs of the coordinator's patients, and the PIs of the own
+    hospital who work on the same running trials. ``trials``: those the coordinator may open. Home's number and the page
+    behind it both come from here (owner, 2026-12-28)."""
+    out: dict = {}
+    async for p in db.patients.find({"crc_id": crc["id"], "pi_id": {"$nin": [None, ""]}}, {"_id": 0, "pi_id": 1, "trial_id": 1}):
+        out.setdefault(p["pi_id"], set()).add(p.get("trial_id"))
+    away = await hidden(db, crc)
+    pis = [p for p in await staff(db, trial_access.org_name(crc)) if p["role"] == "pi" and p["id"] not in away]
+    if crc.get("supervising_pi_id") in {p["id"] for p in pis}:
+        out.setdefault(crc["supervising_pi_id"], set())
+    gate = asyncio.Semaphore(8)
+
+    async def on(trial: dict) -> dict:
+        async with gate:
+            return await at_work(db, trial, [*pis, crc])
+    running = [t for t in trials if not t.get("archived") and not trial_access.closed(t)] if pis else []
+    for trial, how in zip(running, await asyncio.gather(*map(on, running))):
+        if crc["id"] in how:
+            for who in how.keys() - {crc["id"]}:
+                out.setdefault(who, set()).add(trial["id"])
+    return out
 
 
 async def held(db: Any, trial_id: str, person: dict) -> tuple:

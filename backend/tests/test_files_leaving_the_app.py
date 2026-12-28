@@ -180,24 +180,33 @@ def test_the_visit_lists_and_the_deviations():
 
         path = f"/trials/{study['id']}/deviations"
         [x] = (await get(pi, path))["items"]
-        assert (x["patient"], x["visit"], x["reason"], x["decision"], x["mine"]) == ("1001", "Visit 2", "Patient was ill", None, True)
+        assert (x["patient"], x["visit"], x["reason"], x["can_add"]) == ("1001", "Visit 2", "Patient was ill", True)
         assert x["what"].startswith(f"Done on {vr.words(day(-10))}, 2 days late")
-        put = lambda who, d: call(who, "PUT", path, json={"patient_id": one["id"], "key": x["key"], "decision": d})  # noqa: E731
-        assert [(await put(w, "minor")).status_code for w in (crc, other, sponsor)] == [403, 403, 403]
-        assert (await put(pi, "minor")).status_code == 200 and (await put(pi, "major")).status_code == 200
+        assert (x["state"], x["done_on"], x["off"]) == ("late", vr.words(day(-10)), "2 days late")
+        assert x["what"] == f"Done on {x['done_on']}, {x['off']} ({x['allowed']})"
+        # Nobody decides anything; the patient's own PI and CRC write the reason, and write it again (owner, 2026-12-28).
+        say = lambda who, words, key=x["key"]: call(who, "POST", f"{path}/reason", json={"patient_id": one["id"], "key": key, "reason": words})  # noqa: E731
+        assert (await call(pi, "PUT", path, json={"patient_id": one["id"], "key": x["key"], "decision": "minor"})).status_code == 405
+        assert [(await say(w, "Because")).status_code for w in (other, sponsor)] == [403, 403]
+        assert (await say(crc, " . ")).status_code == 422
+        assert (await say(crc, "Patient was ill, flu")).status_code == 200 and (await say(crc, "Patient was ill, flu")).status_code == 200
+        [x] = (await get(pi, path))["items"]
+        assert (x["reason"], x["reason_by"]) == ("Patient was ill, flu", crc["full_name"])
+        assert [r["text"] for r in await vr.of_patient(db, one["id"])] == ["Patient was ill", "Patient was ill, flu"]
+        logged = await db.audit_logs.find({"action": "visit.deviation_reason", "patient_id": one["id"]}).to_list(None)
+        assert len(logged) == 1 and "flu" not in str(logged[0].get("detail"))
         [s] = (await get(sponsor, path))["items"]
-        assert (s["decision"]["what"], s["decision"]["by"], s["reason"], s["reason_by"], s["mine"]) == ("major", pi["full_name"], "Reason given", "", False)
-        assert (await db.visit_deviations.find_one({"patient_id": one["id"]}))["before"][0]["decision"] == "minor"
+        assert (s["reason"], s["reason_by"], s["can_add"]) == ("Reason given", "", False)
         text = pages(await report(sponsor, "deviations", "pdf", trial_ids=[study["id"]]))[0]
-        assert "Major" in text and "ill" not in text.replace("still", "") and "Made Up" not in text
+        assert "Reason given" in text and "flu" not in text and "decide" not in text and "Made Up" not in text
 
-        # The visit is changed: the decision was about something else, so the PI looks again. Back in its days: it is gone.
-        await save(record(-28, -28, -11), "Typed wrongly")
-        assert (await get(pi, path))["items"][0]["decision"] is None
-        await save(record(-28, -28, -13), "Typed wrongly again")
-        assert (await get(pi, path))["items"] == []
+        # Back in its days it is gone; a missed one gets its reason the same way.
+        await save(record(-28, -28, -13), "Typed wrongly")
+        assert (await get(pi, path))["items"] == [] and (await say(crc, "Too late")).status_code == 409
         await save(missed(record(-28, -28), "V2", -14), "Could not come")
-        assert (await get(pi, path))["items"][0]["what"].startswith("Missed (")
+        assert (await say(pi, "The road was closed")).status_code == 200
+        [m] = (await get(crc, path))["items"]
+        assert m["what"].startswith("Missed (") and (m["state"], m["reason"], m["reason_by"]) == ("missed", "The road was closed", pi["full_name"])
         stranger = await someone("pi", await org("Far", "site"), "Far")
         assert (await call(stranger, "GET", path)).status_code == 403
     run(flow())

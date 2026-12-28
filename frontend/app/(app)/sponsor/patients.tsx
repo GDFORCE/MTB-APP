@@ -17,6 +17,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
 import { FUNNEL } from "@/src/features/patient/studyState";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
 import { archivedLast, isArchived, patientsLine } from "@/src/features/sponsor/siteWords";
@@ -158,6 +159,7 @@ export default function SponsorPatients() {
           <Text style={styles.avatarText}>{initials}</Text>
         </Pressable>
       </SafeAreaView>
+      <MessageAnchor />
 
       {loading ? (
         <View style={styles.center}>

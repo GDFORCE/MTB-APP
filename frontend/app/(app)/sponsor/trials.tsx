@@ -20,6 +20,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
 import { Rise } from "@/src/components/Rise";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { NothingYet } from "@/src/features/sponsor/components/NothingYet";
 import { stateTone } from "@/src/features/sponsor/stateTone";
@@ -137,6 +138,7 @@ export default function SponsorTrialsScreen() {
           <Text style={s.avatarText}>{initials}</Text>
         </Pressable>
       </SafeAreaView>
+      <MessageAnchor />
 
       <View style={s.toolbar}>
         <View style={s.searchBox}>

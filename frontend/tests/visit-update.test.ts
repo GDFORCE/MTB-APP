@@ -197,7 +197,7 @@ test("24: a leaving day before a completed visit is pointed out", () => {
 
 test("25: what was entered has real names, and Remove takes out only that entry", () => {
   const list = enteredList({ visits: [], events: [] }, PLAN, PLAN_RECORD);
-  assert.deepEqual(list.map((x) => [x.kind, x.name, x.text]), [["visit", "Visit 2", "Done on 17 Dec 2026"], ["date", "Day1 date", "17 Dec 2026"], ["answer", "Eligible", "yes (17 Dec 2026)"]]);
+  assert.deepEqual(list.map((x) => [x.kind, x.name, x.text]), [["visit", "Visit 2", "Done on 17 Dec 2026"], ["date", "Day 1 date", "17 Dec 2026"], ["answer", "Eligible", "yes (17 Dec 2026)"]]);
   assert.equal(enteredCount(list), "1 visit, 1 date and 1 answer");
   assert.equal(enteredCount([]), "Nothing entered yet");
   assert.deepEqual(list[1].remove(PLAN_RECORD), { ...PLAN_RECORD, inputs: { eligible: PLAN_RECORD.inputs.eligible } });

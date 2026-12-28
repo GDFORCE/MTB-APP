@@ -297,6 +297,10 @@ async def flush_pending(db, at: Optional[datetime] = None) -> int:
         local = local_now(users[uid], at)
         if not row.get("urgent") and in_quiet_hours(local):
             continue
+        if not await _push_allowed(db, uid, row.get("code") or "", bool(row.get("urgent"))):   # switched off while it waited
+            await notice_tries.not_wanted(db, row)
+            await db.notifications.update_one({"id": row["id"]}, {"$set": {"push_pending": False, "push_result": {"dropped": "switched off"}}})
+            continue
         if row.get("day") and local.date().isoformat() > row["day"]:        # a visit reminder never after its visit
             await notice_tries.lost(db, row, notice_tries.LATE, int(row.get("push_tries") or 0))
             await db.notifications.update_one({"id": row["id"]}, {"$set": {"push_pending": False, "push_result": {"dropped": "after the visit"}}})

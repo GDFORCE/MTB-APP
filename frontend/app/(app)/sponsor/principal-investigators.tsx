@@ -23,6 +23,7 @@ import { stateTone } from "@/src/features/sponsor/stateTone";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import type { SponsorSite, SponsorSitePi } from "@/src/features/sponsor/types";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { colors, fonts, shadows } from "@/src/theme/tokens";
 
@@ -130,6 +131,7 @@ export default function PrincipalInvestigatorsScreen() {
           <Text style={s.avatarText}>{initials}</Text>
         </Pressable>
       </SafeAreaView>
+      <MessageAnchor />
 
       <View style={s.searchBox}>
         <Search size={16} color={colors.mutedFg} />

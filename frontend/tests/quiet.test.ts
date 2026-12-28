@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ANSWER_MS, QUIET_MS, afterAway, hold, isBusy, leftQuietly, pageLeft, quiet, signedOutQuietly } from "../src/auth/quiet.ts";
+import { ANSWER_MS, QUIET_MS, afterAway, hold, isBusy, leftByChoice, leftQuietly, pageLeft, passwordAsked, quiet, signedOutQuietly } from "../src/auth/quiet.ts";
 
 test("the question comes after 15 quiet minutes and the sign-out 20 seconds later", () => {
   assert.deepEqual(quiet(0, QUIET_MS - 1), { state: "working" });
@@ -23,6 +23,15 @@ test("a file being sent keeps the person signed in until it is done", () => {
   assert.equal(isBusy(), true);
   second();
   assert.equal(isBusy(), false);
+});
+
+test("after Sign out the sign-in page comes, and then Home", () => {
+  assert.equal(passwordAsked(), false);
+  leftByChoice();
+  assert.equal(passwordAsked(), true);
+  assert.equal(signedOutQuietly(), false);                 // no "you were away" note
+  assert.equal(pageLeft("a"), "");
+  assert.equal(passwordAsked(), false);
 });
 
 test("only the same person comes back to the page", () => {

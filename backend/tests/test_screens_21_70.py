@@ -138,6 +138,25 @@ def test_a_patient_stays_on_their_version_and_reads_whether_the_new_one_is_ready
 
 
 # 61 --------------------------------------------------------------------------------------------------------------
+def test_an_older_late_visit_is_saved_with_the_day_it_took_place():
+    async def flow():
+        care = await org("Care", "site")
+        pi, crc = await someone("pi", care, "Pi"), await someone("crc", care, "Crc")
+        study = await trial(pi)
+        who = await patient(study, pi, crc=crc, brief=None)
+        at, vid = server.now() - timedelta(days=10), str(uuid.uuid4())
+        await db.visit_instances.insert_one({"id": vid, "patient_id": who["id"], "trial_id": study["id"], "seq": 0, "name": "Week 2",
+                                             "status": "scheduled", "scheduled_date": at, "window_start": at, "window_end": at + timedelta(days=2)})
+        task = next(t for t in await get(crc, "/tasks") if t.get("visit_instance_id") == vid)
+        assert (task["type"], task["window_start"][:10]) == ("overdue_visit", at.date().isoformat())
+        took = (at + timedelta(days=1)).date().isoformat()
+        r = await call(crc, "PATCH", f"/visit-instances/{vid}", json={"status": "completed", "actual_visit_at": took, "reason": ""})
+        assert r.status_code == 200, r.text
+        row = await db.visit_instances.find_one({"id": vid})
+        assert (row["status"], row["actual_visit_at"].date().isoformat()) == ("completed", took)
+    run(flow())
+
+
 def test_leaving_the_study_ends_an_older_patients_visits_and_can_be_undone():
     async def flow():
         care = await org("Care", "site")
@@ -150,7 +169,7 @@ def test_leaving_the_study_ends_an_older_patients_visits_and_can_be_undone():
             at = server.now() + timedelta(days=offset)
             await db.visit_instances.insert_one({
                 "id": ids[-1], "patient_id": who["id"], "trial_id": study["id"], "seq": n, "name": f"Visit {n + 1}",
-                "status": "completed" if n == 0 else "scheduled", "scheduled_date": at, "window_end": at + timedelta(hours=1 if n == 1 else 48)})
+                "status": "completed" if n == 0 else "scheduled", "scheduled_date": at, "window_end": at + timedelta(hours={1: 1, 2: 0}.get(n, 48))})      # today's visit is on its last day: a task
         states = lambda: db.visit_instances.find({"patient_id": who["id"]}, {"_id": 0}).sort("seq", 1).to_list(None)  # noqa: E731
 
         async def mark(status):
@@ -159,9 +178,12 @@ def test_leaving_the_study_ends_an_older_patients_visits_and_can_be_undone():
             return [v["status"] for v in await states()], (await db.patients.find_one({"id": who["id"]}))["status"]
         assert await mark("withdrawn") == (["completed", "missed", "withdrawn", "cancelled", "cancelled"], "withdrawn")
         assert (await mark("dropout"))[1] == "dropout"
+        row = lambda: get(crc, "/patients")  # noqa: E731
+        assert [(p["status"], p["next_visit"], p["overdue_count"]) for p in await row()] == [("dropout", None, 0)]     # not "Active"
         home = await get(crc, "/crc/dashboard")
         assert not [t for t in home["tasks"] if t.get("patient_id") == who["id"]] and home["tasks_done_today"] >= 1
         assert await mark("completed") == (["completed", "scheduled", "completed", "scheduled", "scheduled"], "active")
+        assert (await row())[0]["next_visit"]["name"] == "Visit 4"
         told = await db.notifications.find({"user_id": pi["id"], "code": "S10"}).sort("created_at", 1).to_list(None)
         assert [n["title"] for n in told] == ["Patient marked as withdrawn", "Patient marked as dropout", "Patient is back in the study"]
         shown = [i for i in (await get(crc, "/audit/entries"))["items"] if i["action"] == "patient.study_status"]
@@ -183,6 +205,11 @@ def test_home_counts_what_was_done_today():
         home = await get(crc, "/crc/dashboard")
         late = [t for t in home["tasks"] if t["type"] == "overdue_visit"]
         assert late and home["tasks_done_today"] == 0
+        # The coordinator sees which PI the patient is for: on the task, on Actions and in the visit's pop-up. A PI does not need it.
+        assert late[0]["pi_name"] == pi["full_name"]
+        assert [p["pi"] for p in (await get(crc, "/brief/attention"))["patients"]] == [pi["full_name"]]
+        assert (await get(crc, f"/patients/{row['id']}/brief"))["pi"] == pi["full_name"]
+        assert (await get(pi, f"/patients/{row['id']}/brief"))["pi"] == ""
         vid, n = late[0]["visit_key"].split("#")
         rec = {"inputs": LATE["inputs"], "visits": {**LATE["visits"], vid: [{"n": int(n), "date": day(0), "status": "done"}]}}
         r = await call(crc, "PUT", f"/patients/{row['id']}/brief", json={"record": rec, "revision": 1, "reason": "was ill"})

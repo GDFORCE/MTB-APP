@@ -23,6 +23,7 @@ import {
   MessageCircle, RefreshCw, WifiOff,
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
+import { unreadOnly } from "@/src/notifications/notice";
 import { api } from "@/src/api/client";
 import { NewPhone } from "@/src/features/patient/components/NewPhone";
 import { MyTrialsCard } from "@/src/features/patient/components/MyTrialsCard";
@@ -33,6 +34,7 @@ import { PlaceLine } from "@/src/features/patient/components/PlaceLine";
 import { greetName } from "@/src/features/clinical/greeting";
 import { FirstSteps } from "@/src/features/guides/FirstSteps";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 import { today as thisDay } from "@/src/lib/today";
@@ -108,7 +110,7 @@ export default function PatientDashboard() {
       // A patient on the trial's reviewed protocol schedule has no visit rows on
       // the server; their visits are computed from their record instead.
       fetchMyVisits(),
-      api.get("/notifications"),
+      api.get("/notifications", { params: { unread: true } }),
       api.get("/trials"),
       fetchMyTrials(),
     ]);
@@ -124,7 +126,7 @@ export default function PatientDashboard() {
 
     if (visitResult.status === "fulfilled") { setVisits(visitRows); setUndated(visitResult.value.undated || 0); }
     if (notificationResult.status === "fulfilled") {
-      setNotifs(Array.isArray(notificationResult.value.data) ? notificationResult.value.data : []);
+      setNotifs(unreadOnly<any>(notificationResult.value.data));
     }
     if (mineResult.status === "fulfilled") setMine(mineResult.value);
     if (trialResult.status === "fulfilled") {
@@ -252,6 +254,7 @@ export default function PatientDashboard() {
               </View>
             </View>
 
+            <MessageAnchor />
             {/* Progress glass panel */}
             <View style={{ flexDirection: "row", alignItems: "center", gap: 16, marginTop: 20, padding: 16, borderRadius: 24, backgroundColor: "rgba(255,255,255,0.10)", borderWidth: 1, borderColor: "rgba(255,255,255,0.15)" }}>
               {loading ? (
@@ -367,7 +370,7 @@ export default function PatientDashboard() {
           </Pressable>
           ) : (
             <View style={pst.card}>
-              <Text style={{ color: C.fg, fontSize: 14, fontWeight: "700" }}>No more visits planned</Text>
+              <Text style={{ color: C.fg, fontSize: 14, fontWeight: "700" }}>{undated ? "No date yet for your next visit" : visits.length ? "No more visits planned" : "No visits yet"}</Text>
               <Text style={{ color: C.muted, fontSize: 13, marginTop: 4 }}>
                 {visits.length
                   ? undated ? "More visits will follow. Your study team sets the dates." : late.length ? "No other visit is planned right now." : "Your remaining visits are completed or not yet scheduled."
@@ -442,7 +445,7 @@ export default function PatientDashboard() {
               <SectionError label="notifications" onRetry={() => void load(true)} />
             )}
             {!loading && sources.notifications === "ready" && notifs.length === 0 && (
-              <View style={pst.card}><Text style={{ color: C.muted, fontSize: 13 }}>No notifications yet</Text></View>
+              <View style={pst.card}><Text style={{ color: C.muted, fontSize: 13 }}>No new notifications</Text></View>
             )}
             {!loading && sources.notifications === "ready" && notifs.slice(0, 3).map(n => {
               const Icon = n.kind === "message" ? MessageCircle : Bell;

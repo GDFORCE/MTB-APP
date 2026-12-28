@@ -8,7 +8,7 @@ import { forgetOffline, keepOffline, savedUser } from '../api/offline';
 import { forgetFiles } from '../lib/fileCache';
 import { keepFingerprintOf, mayOpen } from './fingerprint';
 import { touched } from './lastTouch';
-import { askForPassword } from './quiet';
+import { askForPassword, leftByChoice } from './quiet';
 import { askSystem } from '../lib/system';
 import { setHospitalZone } from '../lib/today';
 import { commitAutofillContext } from '../../modules/mtb-autofill';
@@ -135,10 +135,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
   }, []);
   const signOut = async () => {
-    const refreshToken = await tokenStore.get('refresh_token');
+    const refreshToken = await tokenStore.get('refresh_token').catch(() => null);
     const pushToken = await takePushToken();
-    if (refreshToken) await ending.end({ refresh_token: refreshToken, push_token: pushToken });
+    // First this phone, then the server: a page that still asks something would else be told "Session expired" (2026-12-28).
+    leftByChoice();
     await forgetHere();
+    if (refreshToken) void ending.end({ refresh_token: refreshToken, push_token: pushToken });
   };
   const signOutQuietly = useCallback(async () => {
     const refreshToken = await tokenStore.get('refresh_token').catch(() => null);

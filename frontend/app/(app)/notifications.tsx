@@ -1,4 +1,4 @@
-// The bell's list: cards by day; a tap opens the whole message over the blurred list and marks it read.
+// The bell's list: cards by day; a tap opens the whole message over the blurred list and takes it off the list.
 import { errorText } from "@/src/api/errorText";
 import React, { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
@@ -9,7 +9,7 @@ import { Body, Small } from "@/src/components/ui";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { NoticeIcon, NoticePopup } from "@/src/components/NoticePopup";
-import { grouped, shortWhen, targetOf, type Notice } from "@/src/notifications/notice";
+import { grouped, readUntil, shortWhen, targetOf, unreadOnly, type Notice } from "@/src/notifications/notice";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
 import { showNoticeTrial } from "@/src/features/patient/myTrials";
@@ -23,30 +23,28 @@ export default function Notifications() {
   const [open, setOpen] = useState<Notice | null>(null);
 
   const load = useCallback(async () => {
-    try { const r = await api.get("/notifications"); setItems(r.data); setFailed(""); }
+    try { const r = await api.get("/notifications", { params: { unread: true } }); setItems(unreadOnly<Notice>(r.data)); setFailed(""); }
     catch (e) { setFailed(errorText(e, "Couldn’t load your notifications. Try again in a moment.")); }
   }, []);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   useReconnect(load);
 
-  const read = (which: (n: Notice) => boolean) => setItems((now) => (now ?? []).map((n) => which(n) ? { ...n, read: true } : n));
   const show = (n: Notice) => {
     setOpen(n);
     if (n.kind === "ownership_transfer") void refresh();      // who is administrator may have changed
-    if (n.read) return;
-    read((x) => x.id === n.id);
+    setItems((now) => (now ?? []).filter((x) => x.id !== n.id));
     api.post(`/notifications/${n.id}/read`).then(load).catch(() => undefined);      // not saved: it is unread again at the next load
   };
   const readAll = async () => {
     setClearing(true);
-    try { await api.post("/notifications/read-all"); read(() => true); void load(); } catch { refused("Couldn’t mark them as read. Check your internet and try again."); } finally { setClearing(false); }
+    try { await api.post("/notifications/read-all", readUntil(items ?? [])); setItems([]); void load(); } catch { refused("Couldn’t mark them as read. Check your internet and try again."); } finally { setClearing(false); }
   };
   const close = useCallback(() => setOpen(null), []);
   const target = open ? targetOf(open, user?.role) : null;
 
   return (
     <ScreenContainer>
-      <ScreenHeader eyebrow="Stay updated" title="Notifications" right={items?.some((n) => !n.read) ? (
+      <ScreenHeader eyebrow="Stay updated" title="Notifications" right={items?.length ? (
         <Pressable testID="notif-read-all" accessibilityRole="button" accessibilityLabel="Mark all as read" hitSlop={10} disabled={clearing} onPress={() => void readAll()} style={s.all}>
           {clearing ? <ActivityIndicator size="small" color={colors.white} /> : <Small weight="700" color={colors.white}>Read all</Small>}</Pressable>) : undefined} />
       <ScrollView testID="notif-list" style={s.page} contentContainerStyle={s.body}
@@ -55,14 +53,14 @@ export default function Notifications() {
           ? <View testID="notif-error" style={s.middle}><Small style={{ textAlign: "center" }}>{failed}</Small>
             <Pressable testID="notif-retry" accessibilityRole="button" onPress={() => { setFailed(""); void load(); }} style={s.retry}><Body weight="700" color={colors.white}>Try again</Body></Pressable></View>
           : <ActivityIndicator color={colors.primary} style={{ marginTop: 40 }} />
-          : !items.length ? <View style={s.middle}><Small>No notifications yet</Small></View>
+          : !items.length ? <View style={s.middle}><Small>No new notifications</Small></View>
             : grouped(items).map(({ group, items: rows }) => (
               <View key={group}><Small weight="700" style={s.day}>{group}</Small>
                 {rows.map((n) => (
-                  <Pressable key={n.id} testID={`notif-${n.id}`} accessibilityRole="button" accessibilityLabel={`${n.read ? "" : "Unread. "}${n.title}. ${n.body || ""}`} onPress={() => show(n)} style={({ pressed }) => [s.card, pressed && { opacity: 0.7 }]}>
+                  <Pressable key={n.id} testID={`notif-${n.id}`} accessibilityRole="button" accessibilityLabel={`${n.title}. ${n.body || ""}`} onPress={() => show(n)} style={({ pressed }) => [s.card, pressed && { opacity: 0.7 }]}>
                     <NoticeIcon notice={n} />
                     <View style={{ flex: 1, minWidth: 0 }}>
-                      <View style={s.top}><Body weight="700" numberOfLines={1} style={{ flex: 1, fontSize: 15 }}>{n.title}</Body><Small style={{ fontSize: 12 }}>{shortWhen(n.created_at)}</Small>{n.read ? null : <View style={s.dot} />}</View>
+                      <View style={s.top}><Body weight="700" numberOfLines={1} style={{ flex: 1, fontSize: 15 }}>{n.title}</Body><Small style={{ fontSize: 12 }}>{shortWhen(n.created_at)}</Small><View style={s.dot} /></View>
                       {n.body ? <Text numberOfLines={2} style={s.text}>{n.body}</Text> : null}
                     </View>
                   </Pressable>))}

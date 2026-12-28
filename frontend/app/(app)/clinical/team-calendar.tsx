@@ -14,7 +14,7 @@ import { useCalendarSettings } from "@/src/hooks/use-calendar-settings";
 import { colors, spacing, radii, fonts, shadows, dawnGradient } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
-import { missedLine, weekLine, weekTitle, whose } from "@/src/features/clinical/calendarWords";
+import { dayStatus, offWord, missedLine, weekLine, weekTitle, whose } from "@/src/features/clinical/calendarWords";
 import { loadedDays, NOT_LOADED, OLD_CALENDAR, withMonths, type Months } from "@/src/features/clinical/calendarMonths";
 import { MessageAnchor } from "@/src/components/MessageLayer";
 import { notLoaded, solved } from "@/src/lib/messages";
@@ -66,6 +66,7 @@ type ViewMode = "day" | "week" | "month";
 
 // ── Status tone (token colours only) ────────────────────────────────────────
 function statusMeta(status?: string): { color: string; label: string } {
+  if (offWord(status)) return { color: colors.mutedFg, label: offWord(status) };
   switch (status) {
     case "completed": return { color: colors.success, label: "Completed" };
     case "upcoming": return { color: colors.accent, label: "Upcoming" };
@@ -73,14 +74,6 @@ function statusMeta(status?: string): { color: string; label: string } {
     case "overdue": return { color: colors.destructive, label: "Overdue" };
     default: return { color: colors.info, label: "Scheduled" }; // scheduled
   }
-}
-// Dominant status for a day → drives the date-cell colour.
-function dayStatusOf(visits: Visit[]): string | null {
-  if (!visits.length) return null;
-  if (visits.some(v => v.status === "missed" || v.status === "overdue")) return "missed";
-  if (visits.some(v => v.status === "upcoming")) return "upcoming";
-  if (visits.some(v => v.status === "scheduled")) return "scheduled";
-  return "completed";
 }
 
 const WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
@@ -274,7 +267,7 @@ export default function TeamCalendar() {
                         if (!day) return <View key={di} style={s.cell} />;
                         const cellDate = new Date(month.getFullYear(), month.getMonth(), day);
                         const v = visitsOn(cellDate);
-                        const ds = dayStatusOf(v);
+                        const ds = dayStatus(v);
                         const isToday = ymdLocal(cellDate) === todayKey;
                         const isSelected = ymdLocal(cellDate) === ymdLocal(selected);
                         const meta = ds ? statusMeta(ds) : null;
@@ -317,7 +310,7 @@ export default function TeamCalendar() {
                   <View style={s.gridRow}>
                     {weekDays.map((d, i) => {
                       const v = visitsOn(d);
-                      const ds = dayStatusOf(v);
+                      const ds = dayStatus(v);
                       const isToday = ymdLocal(d) === todayKey;
                       const isSelected = ymdLocal(d) === ymdLocal(selected);
                       const meta = ds ? statusMeta(ds) : null;

@@ -247,6 +247,28 @@ class TestNotificationCounts:
             assert row, 'read-all not audited'
         run(flow())
 
+    def test_a_read_notice_leaves_the_bell(self):
+        async def flow():
+            user, headers = await _register('patient')
+            start = server.now()
+            ids = [str(uuid.uuid4()) for _ in range(4)]
+            for i, nid in enumerate(ids):
+                await server.db.notifications.insert_one({
+                    'id': nid, 'user_id': user['id'], 'title': f'N{i}', 'body': 'x', 'kind': 'reminder', 'read': False,
+                    'created_at': start + server.timedelta(seconds=i)})
+            async with make_client() as cli:
+                async def bell():
+                    return [n['id'] for n in (await cli.get('/api/notifications?unread=true', headers=headers)).json()]
+                assert await bell() == ids[::-1]
+                await cli.post(f'/api/notifications/{ids[0]}/read', headers=headers)            # opened
+                assert await bell() == ids[:0:-1]
+                shown = (await cli.get('/api/notifications?unread=true', headers=headers)).json()[1]['created_at']
+                r = await cli.post('/api/notifications/read-all', headers=headers, json={'until': shown})
+                assert r.status_code == 200 and r.json()['count'] == 2
+                assert await bell() == [ids[3]]                                                 # came after: still there
+                assert len((await cli.get('/api/notifications', headers=headers)).json()) == 4  # nothing is deleted
+        run(flow())
+
     def test_unread_count_requires_auth(self):
         async def flow():
             async with make_client() as cli:

@@ -237,9 +237,12 @@ class TestAuth:
         assert 'otp' not in r.json()
         otp = os.environ.get('DEV_OTP_CODE', '000000')
         # reset
+        # The demo password itself is refused: it is one of the last ten.
+        run(server.db.users.update_one({'email': 'crc@mtb.app'}, {'$set': {'hashed_password': server.pwd_ctx.hash('Older#4711')},
+                                                                  '$unset': {'old_passwords': ''}}))
         r2 = post('/auth/reset',
                    json={'email': 'crc@mtb.app', 'otp': otp, 'new_password': 'Password1!'})
-        assert r2.status_code == 200
+        assert r2.status_code == 200, r2.text
         # login still works
         r3 = post('/auth/login', json={'email': 'crc@mtb.app', 'password': 'Password1!'})
         assert r3.status_code == 200
@@ -367,9 +370,9 @@ class TestNotifications:
 # ── Users + Conversations ────────────────────────────────────────────────────
 class TestUsersAndConversations:
     def test_users_directory(self):
-        # The whole directory (patients included) is for platform admins only.
+        # Removed on 2026-12-26: it gave every patient's name, email and phone. Admins use /admin/users.
         access, _, _ = _login('patient')
-        assert get('/users', headers=_h(access)).status_code == 403
+        assert get('/users', headers=_h(access)).status_code == 404
 
     def test_create_conversation_dedupe(self):
         access_p, _, patient = _login('patient')

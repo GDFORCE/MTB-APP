@@ -86,3 +86,26 @@ export const toggle = (filters: TrialFilters, group: FilterGroup, value: string)
   ...filters, [group]: filters[group].includes(value) ? filters[group].filter((v) => v !== value) : [...filters[group], value],
 });
 export const activeCount = (filters: TrialFilters) => GROUPS.reduce((n, { id }) => n + filters[id].length, 0);
+
+export type TrialGroup<T> = { /** "" = the trials that name no sponsor (or hospital). */ name: string; trials: T[] };
+/** The Sponsors and Sites pages: the trials of each name, A to Z; those without a name last, never left out. */
+export function groupsBy<T extends FilterTrial>(trials: T[], kind: "sites" | "sponsors", query = ""): TrialGroup<T>[] {
+  const needle = tidy(query).toLowerCase(), found = new Map<string, TrialGroup<T>>();
+  for (const trial of filterTrials(trials, NO_FILTERS, "", "newest")) {
+    const names = kind === "sites" ? hospitalsOf(trial) : [tidy(trial.sponsor_name)];
+    for (const name of names.length ? names : [""]) {
+      const key = tidy(name).toLowerCase(), group = found.get(key) || { name: tidy(name), trials: [] };
+      if ([name, trial.protocol_id, trial.title, trial.condition].some((text) => tidy(text).toLowerCase().includes(needle))) group.trials.push(trial);
+      found.set(key, group);
+    }
+  }
+  return [...found.values()].filter((group) => group.trials.length).sort((a, b) => Number(!a.name) - Number(!b.name) || a.name.localeCompare(b.name));
+}
+/** "3 trials · 1 archived" */
+export function trialCount(trials: FilterTrial[]): string {
+  const archived = trials.filter((trial) => trial.archived).length;
+  return `${trials.length} trial${trials.length === 1 ? "" : "s"}${archived ? ` · ${archived} archived` : ""}`;
+}
+/** "Phase II · Knee pain": only what is known. */
+export const aboutTrial = (trial: FilterTrial) =>
+  [trial.phase, trial.condition].map(tidy).filter((text) => text && text.toLowerCase() !== NOT_STATED.toLowerCase()).join(" · ");

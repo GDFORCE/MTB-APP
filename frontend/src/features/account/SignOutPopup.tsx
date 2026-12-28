@@ -15,7 +15,7 @@ export function SignOutPopup({ visible, onClose }: { visible: boolean; onClose: 
   const go = async () => {
     if (busy) return;
     setBusy(true);
-    try { await signOut(); onClose(); router.replace("/(auth)/welcome" as never); }
+    try { await signOut(); onClose(); router.replace("/(auth)/sign-in" as never); }
     finally { setBusy(false); }
   };
   return (

@@ -20,6 +20,20 @@ export function weekLine(from: Date, to: Date, today: Date, list: { status?: str
     missed ? `${missed} missed` : "", overdue ? `${overdue} overdue` : ""].filter(Boolean).join(" · ");
 }
 
+/** Visits that will not take place any more; the calendar shows them in grey with these words, never as "Scheduled". */
+const OFF: Record<string, string> = { withdrawn: "Withdrawn", dropout: "Dropout", screen_fail: "Screen failure", cancelled: "Cancelled" };
+export const offWord = (status?: string) => OFF[status || ""] || "";
+
+/** The status that colours a day: what needs attention first, then what is planned, then what was done. */
+export function dayStatus(list: { status?: string }[]): string | null {
+  const has = (...any: string[]) => list.some((visit) => any.includes(visit.status || ""));
+  if (!list.length) return null;
+  if (has("missed", "overdue")) return "missed";
+  if (has("upcoming")) return "upcoming";
+  if (list.some((visit) => visit.status !== "completed" && !offWord(visit.status))) return "scheduled";
+  return has("completed") ? "completed" : list[0].status || null;
+}
+
 /** What a missed or late visit says; "" for every other one. `day` = its date, "YYYY-MM-DD…". */
 export function missedLine(status: string | undefined, day?: string): string {
   if (status === "overdue") return "Overdue · Follow up with the patient";

@@ -476,6 +476,12 @@ async def _tell_about_transfer(user_id: Optional[str], transfer: dict, title: st
 TRANSFER_WAITS = 'An ownership transfer is already pending for this organization'
 
 
+async def _transfer_answered(transfer: dict) -> None:
+    """The request's own notice leaves the bell once it was answered, also when it was answered from Needs attention."""
+    await db.notifications.update_many({'transfer_id': transfer['id'], 'user_id': transfer['to_user']},
+                                       {'$set': {'read': True, 'push_pending': False}})
+
+
 async def _tell_transfer_cancelled(transfer: dict, successor_words: str, admin_words: str, by: Optional[str]) -> None:
     """The request is off: its own notice goes, so nobody opens an empty page, and both people are told."""
     await db.notifications.update_many(
@@ -664,6 +670,7 @@ async def org_accept_ownership_transfer(transfer_id: str, ctx=Depends(org_member
         {'org_id': org['id'], 'status': 'pending'},
         {'$set': {'status': 'cancelled', 'cancelled_at': n, 'cancel_reason': 'Another transfer was accepted'}})
     await db.users.update_one({'id': user['id']}, {'$set': {'org_admin': True}})
+    await _transfer_answered(transfer)
     handover = transfer.get('handover', 'deactivate')
     became = await _end_outgoing_admin(transfer, org, user)
     await _tell_transfer_answer(transfer, 'Ownership transfer accepted',
@@ -700,6 +707,7 @@ async def org_decline_ownership_transfer(
         }})
     if not changed.modified_count:
         raise HTTPException(409, 'This transfer was already actioned')
+    await _transfer_answered(transfer)
     await _tell_transfer_answer(
         transfer, 'Ownership transfer declined',
         f"{user.get('full_name', 'The successor')} declined organization ownership."
@@ -1197,8 +1205,19 @@ async def share_trial(trial_id: str, user=Depends(current_user)):
 @trial_share_router.get('/trial-access/attention')
 async def trial_access_attention(user=Depends(current_user)):
     """The requests for new people that wait for this administrator, and the new schedules a PI has to look at (the address
-    is older than both)."""
-    return [*await trial_team.attention(db, user), *await pi_work.tasks(db, user)]
+    is older than both), and an ownership transfer that waits for this person's answer (2026-12-28, owner)."""
+    return [*await trial_team.attention(db, user), *await pi_work.tasks(db, user), *await _transfers_to_answer(user)]
+
+
+async def _transfers_to_answer(user: dict) -> list:
+    """The bell drops a notice once it was opened; the request stays under Needs attention until it is answered."""
+    waiting = await db.ownership_transfers.find(
+        {'to_user': user['id'], 'status': 'pending'}, {'_id': 0}).sort('created_at', -1).to_list(20)
+    asked_by = {u['id']: u.get('full_name') for u in await db.users.find(
+        {'id': {'$in': [t.get('started_by') for t in waiting]}}, {'_id': 0, 'id': 1, 'full_name': 1}).to_list(None)}
+    return [{'id': f"transfer:{t['id']}", 'type': 'ownership_transfer', 'title': 'Ownership transfer',
+             'subtitle': ('My Trial Board' if t.get('by_mtb') else asked_by.get(t.get('started_by')) or t.get('from_name') or 'The administrator')
+             + f" asks you to become the administrator of {t.get('org_name') or 'your organization'}.", 'due': None} for t in waiting]
 
 
 @router.get('/{org_id}/delegation-status')

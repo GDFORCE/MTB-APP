@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import * as Clipboard from "expo-clipboard";
-import { Check, Copy, Pencil, RefreshCw, UserX, Users } from "lucide-react-native";
+import { Check, Copy, Pencil, UserX, Users } from "lucide-react-native";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -14,8 +14,9 @@ import { FOCUS as G } from "@/src/features/common/focus";
 import { indianMobileDigits, sanitizeName } from "@/src/lib/validators";
 import { BlurCard } from "@/src/components/BlurCard";
 import { BeforePatient } from "@/src/features/guides/BeforePatient";
-import { firstDates, refusal, type AddStep } from "@/src/features/clinical/addPatient";
-import { takesNewPatients } from "@/src/features/clinical/trialFilters";
+import { firstDates, piOfTrial, refusal, type AddStep } from "@/src/features/clinical/addPatient";
+import { filterTrials, NO_FILTERS, takesNewPatients, type FilterTrial } from "@/src/features/clinical/trialFilters";
+import { TrialOptions, TrialSearch, WhoGets } from "@/src/features/clinical/components/TrialPicker";
 import { NotSaid, useReason } from "@/src/features/brief/ReasonPopup";
 import { ProgramEnrol } from "@/src/features/brief/RecordEnrol";
 import { deviceToday, errorText as programErrorText } from "@/src/features/brief/recordApi";
@@ -26,8 +27,8 @@ import { ConsentFields, GuardianFields, Tick } from "@/src/features/clinical/com
 import { ageOn, clockNow, consentNeeds, guardianNeeds, isMinor, NO_CONSENT, NOBODY, type Consent, type Guardian } from "@/src/features/clinical/patientPapers";
 import { answerText, EMPTY_RECORD as PROGRAM_EMPTY, short as programShort, type ProgramRecord, type ProgramResult } from "@/src/features/brief/record";
 
-type Trial = { id: string; title?: string; protocol_id?: string; condition?: string; phase?: string; access?: string; archived?: boolean; status?: string; recruitment_status?: string };
-type PiOption = { id: string; full_name?: string; hospital?: string; crc?: string; designation?: string };
+type Trial = FilterTrial & { id: string; access?: string };
+type PiOption = { id: string; full_name?: string; hospital?: string; crc?: string; designation?: string; on_trial?: boolean };
 type Step = "trial" | "patient" | "contact" | "schedule" | "review" | "sent";
 
 const GENDERS = ["Male", "Female", "Other", "Prefer not to say"];
@@ -101,9 +102,10 @@ export default function AddPatient() {
   const [trialsFailed, setTrialsFailed] = useState(false), [trialsTry, setTrialsTry] = useState(0);
   const [trialsLoading, setTrialsLoading] = useState(true);
   const [trialId, setTrialId] = useState<string | null>(null);
+  const [find, setFind] = useState(""), [typing, setTyping] = useState(false);   // while typing, the list gets the whole page
   const [pis, setPis] = useState<PiOption[]>([]);
   const [piId, setPiId] = useState<string | null>(null);
-  const [piLoading, setPiLoading] = useState(needsPiSelection);
+  const [piLoading, setPiLoading] = useState(user?.role !== "pi");
   const [piLoadError, setPiLoadError] = useState<string | null>(null);
   const [noPi, setNoPi] = useState(false);          // nobody works as a PI at this hospital
   const reason = useReason();
@@ -138,9 +140,10 @@ export default function AddPatient() {
         const r = await api.get("/trials");
         if (!alive) return;
         // Only trials this person works on: a shared one is to read, an archived or ended one takes no patients.
-        const open = (r.data as Trial[]).filter((trial) => trial.access !== "view" && takesNewPatients(trial));
+        const open = (r.data as Trial[]).filter((trial) => trial.access !== "view" && takesNewPatients(trial))
+          .sort((a, b) => Number(b.id === requestedTrialId) - Number(a.id === requestedTrialId));   // the one it was opened from first
         setTrials(open);
-        if (open.length) setTrialId((open.find((trial) => trial.id === requestedTrialId) || open[0]).id);
+        if (open.length) setTrialId(open[0].id);
       } catch (e) { if (alive) { setError(errorText(e, "Couldn't load trials. Go back and try again.")); setTrialsFailed(true); } }
       finally { if (alive) setTrialsLoading(false); }
     })();
@@ -150,28 +153,32 @@ export default function AddPatient() {
 
   // Who the patient goes to, as the server would choose it, so it can be checked before the invitation is sent: the
   // coordinator, and the PIs a coordinator or an administrator can choose from.
+  const asked = useRef(0);
   const loadStaff = useCallback(async () => {
     if (!trialId) return;
-    if (needsPiSelection) setPiLoading(true);
+    const mine = ++asked.current;      // an answer for a trial chosen before is left aside
+    if (user?.role !== "pi") setPiLoading(true);
     setPiLoadError(null);
     try {
       const { data } = await api.get("/patients/invite/staff", { params: { trial_id: trialId } });
+      if (mine !== asked.current) return;
       const found: PiOption[] = data.pis || [];
-      setPis(found);
+      const auto = isCrc ? piOfTrial(found, data.pi?.id) : null;
+      setPis(auto ? auto.choices : found);
       if (needsPiSelection) setPiId((was) => found.some((p) => p.id === was) ? was : found.length === 1 ? found[0].id : null);
       else if (user?.role === "pi") {
         const helpers: PiOption[] = data.crcs || (data.crc ? [data.crc] : []);
         setCrcs(helpers);
         setCrc((was) => helpers.find((c) => c.id === was?.id) || (helpers.length === 1 ? helpers[0] : null));
-      } else { setCrc(data.crc || null); setPiId(data.pi?.id || null); }
+      } else { setCrc(data.crc || null); setPiId(auto?.id || null); }
       setNoPi(user?.role !== "pi" && !data.pi && !found.length);
     } catch (e) {
-      // For a coordinator the server chooses again when the invitation is sent.
-      if (needsPiSelection) { setPis([]); setPiId(null); setPiLoadError(errorMessage(e, "Couldn't load the PIs. Check your internet and try again.")); }
-      else if (user?.role === "pi") setPiLoadError(errorMessage(e, "Couldn't load the coordinators. Check your internet and try again."));
-    } finally { setPiLoading(false); }
-  }, [trialId, needsPiSelection, user?.role]);
-  useEffect(() => { setCrc(null); setCrcs(null); void loadStaff(); }, [loadStaff]);
+      if (mine !== asked.current) return;
+      if (user?.role !== "pi") { setPis([]); setPiId(null); setPiLoadError(errorMessage(e, "Couldn't load the PI. Check your internet and try again.")); }
+      else setPiLoadError(errorMessage(e, "Couldn't load the coordinators. Check your internet and try again."));
+    } finally { if (mine === asked.current) setPiLoading(false); }
+  }, [trialId, needsPiSelection, isCrc, user?.role]);
+  useEffect(() => { setCrc(null); setCrcs(null); setNoPi(false); if (isCrc) { setPis([]); setPiId(null); } void loadStaff(); }, [loadStaff, isCrc]);
   const selectedPi = pis.find((pi) => pi.id === piId);
 
   useEffect(() => {
@@ -203,13 +210,22 @@ export default function AddPatient() {
 
   // What each step still needs (null = ready to continue).
   const trialNeeds = !trialId ? "Choose a trial"
-    : needsPiSelection && !piId && (piLoading || !noPi) ? "Choose the responsible PI"
+    : user?.role !== "pi" && piLoading ? "Loading the PI…"
+    : user?.role !== "pi" && piLoadError ? "The PI is not loaded"
+    : user?.role !== "pi" && !piId && !noPi ? "Choose the PI"
     : user?.role === "pi" && !crcs ? piLoadError ? "The coordinators are not loaded" : "Loading the coordinators…"
     : user?.role === "pi" && crcs?.length && !crc ? "Choose the coordinator"
     : pgState === "loading" || pgState === "idle" ? "Loading the visit schedule…"
     : pgState === "ready" ? pg?.problem || null
     : pgState === "error" ? "Couldn't load this trial's visit schedule"
     : "This trial has no visit schedule yet";
+  // What stands in the way of this trial, said once, above the button.
+  const trialNotice = !trialId ? "" : pgState === "none" ? "This trial has no visit schedule yet. Add its protocol in Add Trial first."
+    : pg?.problem ? `Patients can't be enrolled on this trial yet. ${pg.problem}`
+    : pgState === "error" ? "Couldn't load this trial's visit schedule." : "";
+  // The box above the button already says it: choose, loading, or not loaded.
+  const asksWho = user?.role === "pi" ? !crcs || (crcs.length > 0 && !crc) : piLoading || !!piLoadError || (!piId && !noPi);
+  const found = filterTrials(trials, NO_FILTERS, find, "newest").sort((a, b) => trials.indexOf(a) - trials.indexOf(b));
   const bornISO = dob.length === 10 && parseDate(dob) ? toISO(parseDate(dob)!) : "";
   const minorAge = isMinor(bornISO, deviceToday()) ? ageOn(bornISO, deviceToday()) : null;
   const forThem = minorAge !== null ? guardian ?? NOBODY : guardian;
@@ -329,90 +345,37 @@ export default function AddPatient() {
     return () => listener.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [step, stepNumber]));
-  const footer = (needs: string | null, label: string, next: () => void, testID?: string) => <>
-    {!!needs && <Text style={[f.hint, { textAlign: "center" }]}>{needs}</Text>}
+  const footer = (needs: string | null, label: string, next: () => void, testID?: string, said?: boolean) => <>
+    {!!needs && !said && <Text style={[f.hint, { textAlign: "center" }]}>{needs}</Text>}
     <FlowButton testID={testID} label={label} arrow disabled={!!needs} onPress={next} />
   </>;
   const common = { title: "Add patient", step: stepNumber, steps: STEPS.length, onBack: back, scrollRef };
   return <>
-    {step === "trial" && <FlowScreen {...common} eyebrow="Trial" heading="Which trial is the patient joining?"
-      sub="Their visit dates come from this trial's visit schedule."
-      footer={footer(trialNeeds, "Continue", () => go("patient"), "trial-continue")}>
-      <View style={s.list}>
-        {trialsLoading && <ActivityIndicator color={G.accent} style={{ marginTop: 12 }} />}
-        {!trialsLoading && !trialsFailed && !trials.length && <Text style={f.hint}>No trial takes new patients now. A completed, terminated or archived trial is not shown here.</Text>}
-        {trials.map((t) => {
-          const on = t.id === trialId;
-          return <Pressable key={t.id} testID={`trial-opt-${t.id}`} accessibilityRole="radio" accessibilityState={{ selected: on }}
-            onPress={() => setTrialId(t.id)} style={[s.option, on && s.optionOn]}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={s.optionTitle} numberOfLines={1}>{t.protocol_id || t.title || "Trial"}</Text>
-              {!!(t.title && t.protocol_id) && <Text style={s.optionSub} numberOfLines={2}>{t.title}</Text>}
-              {!!(t.condition || t.phase) && <Text style={s.optionSub} numberOfLines={1}>{[t.phase, t.condition].filter(Boolean).join(" · ")}</Text>}
-            </View>
-            <View style={[s.radio, on && s.radioOn]}>{on && <Check size={14} color="#FFFFFF" strokeWidth={3} />}</View>
-          </Pressable>;
-        })}
-      </View>
-      {!!trialId && pgState === "loading" && <Text style={[f.hint, { marginTop: 14 }]}>Loading the visit schedule…</Text>}
-      {!!trialId && pgState === "none" && <View style={s.notice}>
-        <Text style={s.noticeText}>This trial has no visit schedule yet. Add its protocol in Add Trial first.</Text>
-      </View>}
-      {!!trialId && !!pg?.problem && <View testID="brief-blocked" style={s.notice}>
-        <Text style={s.noticeText}>{`Patients can't be enrolled on this trial yet. ${pg.problem}`}</Text>
-      </View>}
-      {!!trialId && pgState === "error" && <Text style={[f.error, { marginTop: 14 }]}>Couldn&apos;t load this trial&apos;s visit schedule.</Text>}
-
-      {(needsPiSelection || (isCrc && pis.length > 1)) && <View style={{ marginTop: 28, gap: 10 }}>
-        <Text style={f.sectionTitle}>Responsible PI</Text>
-        {piLoading && <View testID="pi-loading" style={s.inline}><ActivityIndicator color={G.accent} /><Text style={f.hint}>Loading Principal Investigators…</Text></View>}
-        {!piLoading && piLoadError && <View testID="pi-load-error" style={s.notice}>
-          <Text style={[s.noticeText, { color: G.redInk }]}>{piLoadError}</Text>
-          <Pressable testID="pi-retry" onPress={() => void loadStaff()} style={s.link}>
-            <RefreshCw size={14} color={G.accent} /><Text style={s.linkText}>Retry</Text>
-          </Pressable>
+    {step === "trial" && <FlowScreen {...common} heading="Choose the trial"
+      pinned={trials.length > 3 ? <TrialSearch value={find} onChange={setFind} onTyping={setTyping} /> : null}
+      footer={typing ? undefined : <>
+        {!!trialNotice && <View testID="trial-notice" style={[s.notice, { marginTop: 0 }]}><Text style={s.noticeText}>{trialNotice}</Text></View>}
+        {!!trialId && noPi && <View testID="pi-empty" style={[s.notice, { marginTop: 0 }]}>
+          <Text style={s.noticeText}>No PI works here yet. You can go on: the patient gets the PI once one works here.</Text>
+          {needsPiSelection && <Pressable testID="pi-open-team" onPress={() => router.push("/(app)/clinical/invite-member")} style={s.link}>
+            <Users size={14} color={G.accent} /><Text style={s.linkText}>Invite a PI</Text>
+          </Pressable>}
         </View>}
-        {needsPiSelection && !piLoading && !piLoadError && !pis.length && <View testID="pi-empty" style={s.notice}>
-          <Text style={s.noticeText}>No PI works here yet. You can go on: the patient gets the PI once one works here. Or add a PI first.</Text>
-          <Pressable testID="pi-open-team" onPress={() => router.push("/(app)/clinical/team")} style={s.link}>
-            <Users size={14} color={G.accent} /><Text style={s.linkText}>Open organization members</Text>
-          </Pressable>
-        </View>}
-        {pis.map((pi) => {
-          const on = pi.id === piId;
-          return <Pressable key={pi.id} testID={`pi-opt-${pi.id}`} accessibilityRole="radio" accessibilityState={{ selected: on }}
-            onPress={() => setPiId(pi.id)} style={[s.option, on && s.optionOn]}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={s.optionTitle}>{pi.full_name || "Principal Investigator"}</Text>
-              {!!pi.hospital && <Text style={s.optionSub}>{pi.hospital}</Text>}
-              {needsPiSelection && <Text style={[s.optionSub, !pi.crc && { color: G.amberInk, fontFamily: fonts.semibold }]}>
-                {pi.crc ? `Coordinator ${pi.crc}` : "No coordinator at this hospital yet"}</Text>}
-            </View>
-            <View style={[s.radio, on && s.radioOn]}>{on && <Check size={14} color="#FFFFFF" strokeWidth={3} />}</View>
-          </Pressable>;
-        })}
-      </View>}
-      {user?.role === "pi" && !!trialId && (!!crcs?.length || !!piLoadError) && <View style={{ marginTop: 28, gap: 10 }}>
-        <Text style={f.sectionTitle}>Coordinator</Text>
-        {!crcs && <View testID="crc-load-error" style={s.notice}>
-          <Text style={[s.noticeText, { color: G.redInk }]}>{piLoadError}</Text>
-          <Pressable testID="crc-retry" onPress={() => void loadStaff()} style={s.link}>
-            <RefreshCw size={14} color={G.accent} /><Text style={s.linkText}>Retry</Text>
-          </Pressable>
-        </View>}
-        {(crcs || []).map((c) => {
-          const on = c.id === crc?.id;
-          return <Pressable key={c.id} testID={`crc-opt-${c.id}`} accessibilityRole="radio" accessibilityState={{ selected: on }}
-            onPress={() => setCrc(c)} style={[s.option, on && s.optionOn]}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={s.optionTitle}>{c.full_name || "Coordinator"}</Text>
-              <Text style={s.optionSub}>{c.designation || "Study Coordinator"}</Text>
-            </View>
-            <View style={[s.radio, on && s.radioOn]}>{on && <Check size={14} color="#FFFFFF" strokeWidth={3} />}</View>
-          </Pressable>;
-        })}
-      </View>}
-      {!!error && <Text style={[f.error, { marginTop: 12 }]}>{error}</Text>}
+        {!!trialId && (user?.role === "pi"
+          ? <WhoGets testID="crc" role="coordinator" loading={!crcs && !piLoadError} error={crcs ? null : piLoadError} onRetry={() => void loadStaff()}
+            options={(crcs || []).map((c) => ({ id: c.id, name: c.full_name || "Coordinator", notes: c.designation ? [c.designation] : [] }))}
+            chosen={crc?.id || null} onChoose={(id) => setCrc((crcs || []).find((c) => c.id === id) || null)} />
+          : <WhoGets testID="pi" role="PI" loading={piLoading} error={piLoadError} onRetry={() => void loadStaff()}
+            options={pis.map((pi) => ({ id: pi.id, name: pi.full_name || "Principal Investigator", notes: [pi.hospital || "", pi.on_trial ? "On this trial" : "",
+              needsPiSelection ? pi.crc ? `Coordinator ${pi.crc}` : "No coordinator at this hospital yet" : ""].filter(Boolean) }))}
+            chosen={piId} onChoose={setPiId} />)}
+        {footer(trialNeeds, "Continue", () => go("patient"), "trial-continue", !!trialNotice || asksWho)}
+      </>}>
+      {trialsLoading && <ActivityIndicator color={G.accent} style={{ marginTop: 12 }} />}
+      {!!error && <Text style={f.error}>{error}</Text>}
+      {!trialsLoading && !trialsFailed && !trials.length && <Text style={f.hint}>No trial takes new patients now. A completed, terminated or archived trial is not shown here.</Text>}
+      {!!trials.length && !found.length && <Text style={f.hint}>No trial matches your search.</Text>}
+      <TrialOptions trials={found} chosen={trialId} onChoose={setTrialId} />
     </FlowScreen>}
 
     {step === "patient" && <FlowScreen {...common} eyebrow="Patient" heading="Who is the patient?"
@@ -594,19 +557,11 @@ function Summary({ title, rows, onEdit }: { title: string; rows: [string, string
 }
 
 const s = StyleSheet.create({
-  list: { marginTop: 24, gap: 10 },
   fields: { marginTop: 28, gap: 22 },
-  option: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 60, paddingHorizontal: 16, paddingVertical: 12, borderWidth: 1, borderColor: G.line, borderRadius: 14, backgroundColor: "#FFFFFF" },
-  optionOn: { borderColor: G.accent, borderWidth: 2, backgroundColor: G.selected },
-  optionTitle: { color: G.ink, fontFamily: fonts.semibold, fontSize: 15 },
-  optionSub: { color: G.muted, fontFamily: fonts.regular, fontSize: 13, lineHeight: 18 },
-  radio: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: G.line, alignItems: "center", justifyContent: "center" },
-  radioOn: { borderColor: G.accent, backgroundColor: G.accent },
   notice: { marginTop: 14, gap: 10, padding: 14, borderRadius: 12, backgroundColor: G.amberBg },
   noticeText: { color: G.amberInk, fontFamily: fonts.medium, fontSize: 14, lineHeight: 20 },
   lastCheck: { marginTop: 24, gap: 2, padding: 16, borderWidth: 1, borderColor: G.line, borderRadius: 14, backgroundColor: G.selected },
   lastName: { color: G.ink, fontFamily: fonts.semibold, fontSize: 16 },
-  inline: { flexDirection: "row", alignItems: "center", gap: 10 },
   link: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start" },
   linkText: { color: G.accent, fontFamily: fonts.semibold, fontSize: 14 },
   labelRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },

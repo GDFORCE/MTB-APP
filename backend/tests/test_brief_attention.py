@@ -35,6 +35,14 @@ def test_overdue_and_today():
     assert [v["visit"] for v in got["today"]] == ["V3", "V4"]
 
 
+def test_a_visit_of_today_with_days_left_is_no_task():
+    found = bs.attention(BRIEF, result())
+    last = {f"{v['visit']}#{v['n']}" for v in found["today"] if v["latest"] == result()["asOf"]}
+    late = {f"{v['visit']}#{v['n']}" for v in found["overdue"]}
+    assert len(found["today"]) > len(last) and late
+    assert set(bs.open_items(BRIEF, result())) == late | last | {d["input"] for d in found["decisions"]}
+
+
 def test_decision_due_when_its_visit_has_come_only():
     pending = [{"input": "eligible", "neededFor": ["V3"]}, {"input": "week14_response", "neededFor": ["V5"]},
                {"input": "consent_date", "neededFor": []}]

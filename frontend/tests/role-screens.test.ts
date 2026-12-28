@@ -17,7 +17,7 @@ test("each role's own pages open only for that role", () => {
 
 test("shared pages stay open", () => {
   for (const group of ["chat", "conversation", "conversations", "notifications", "data-policy"]) assert.equal(who(group), ROLES.join(" "));
-  for (const screen of ["trial-summary", "team", "team-member", "profile", "schedule-review", "patient-schedule"]) assert.equal(who("clinical", screen), "pi crc smo site sponsor cro");
+  for (const screen of ["trial-summary", "profile", "schedule-review", "patient-schedule"]) assert.equal(who("clinical", screen), "pi crc smo site sponsor cro");
   for (const screen of ["brief-review", "protocol-schedule", "schedule-versions"]) assert.equal(who("sponsor", screen), "pi crc smo site sponsor cro");
   assert.equal(who("clinical", "calendar-settings"), "patient pi crc smo site sponsor cro");
   assert.equal(who("ownership-transfer"), "pi crc smo site sponsor cro");
@@ -44,6 +44,11 @@ test("the organization admin page is for its administrator", () => {
   assert.equal(who("org-admin", "who-may-get-in"), "");
   assert.equal(who("org-admin", "who-may-get-in", true), "pi crc smo site sponsor cro");
   assert.equal(who("clinical", "invite-member"), "pi crc");
+  for (const screen of ["team", "team-member"]) {
+    assert.equal(who("clinical", screen), "");
+    assert.equal(who("clinical", screen, true), "pi crc smo site sponsor cro");
+  }
+  assert.equal(who("crc", "pis"), "crc");
   assert.equal(who("clinical", "team-request"), "pi crc smo site");
   assert.equal(who("clinical", "invite-member", true), "pi crc smo site sponsor cro");
   assert.equal(who("clinical", "add-patient"), "pi crc");

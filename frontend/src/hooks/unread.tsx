@@ -47,7 +47,7 @@ export function UnreadBridge({ userId }: { userId: string }) {
     const timer = setInterval(() => { if (AppState.currentState === "active") now(); }, EVERY_MS);
     const stops = [
       onReconnect(now),
-      onWrite((url) => { if (/notifications|conversations|messaging/.test(url)) now(); }),
+      onWrite((url) => { if (/notifications|conversations|messaging|\/brief$|\/brief\?|visit-instances/.test(url)) now(); }),
     ];
     const push = Platform.OS === "web" ? null : Notifications.addNotificationReceivedListener(now);
 

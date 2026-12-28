@@ -32,9 +32,12 @@ export const signedOutQuietly = () => note;
 /** The fingerprint was not given at the start: straight to the sign-in page. */
 let password = false;
 export const askForPassword = () => { password = true; };
-export const passwordAsked = () => password || note;
+/** The person pressed Sign out: the sign-in page comes next, and after it Home, not the page they left. */
+let chosen = false;
+export const leftByChoice = () => { chosen = true; };
+export const passwordAsked = () => password || note || chosen;
 export function pageLeft(userId: string): string {
   const page = left?.userId === userId ? left.page : "";
-  left = null; note = false; password = false;
+  left = null; note = false; password = false; chosen = false;
   return page;
 }

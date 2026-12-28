@@ -87,7 +87,7 @@ export default function AdminProfile() {
   const afterContactChange = async () => { setContactField(null); await load(); await refresh(); };
   const afterEdit = async () => { setEditOpen(false); await load(); await refresh(); };
 
-  const doSignOut = async () => { await signOut(); router.replace("/(auth)/welcome"); };
+  const doSignOut = async () => { await signOut(); router.replace("/(auth)/sign-in"); };
 
   const initials = me?.avatar_initials || (me?.full_name || me?.email || "A").split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 

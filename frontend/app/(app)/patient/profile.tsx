@@ -1165,7 +1165,7 @@ export default function Profile() {
             <Small style={{ marginBottom: 20, lineHeight: 20 }}>Are you sure you want to log out of My Trial Board?</Small>
             <View style={{ flexDirection: "row", gap: 12 }}>
               <Springy onPress={() => setShowLogout(false)} style={[p.dialogBtn, { borderWidth: 1, borderColor: colors.border }]}><Small weight="700" color={colors.foreground}>Cancel</Small></Springy>
-              <Springy onPress={async () => { setShowLogout(false); await signOut(); router.replace("/(auth)/welcome"); }} style={[p.dialogBtn, { backgroundColor: colors.destructive }]}><Small weight="700" color={colors.destructiveFg}>Log Out</Small></Springy>
+              <Springy onPress={async () => { setShowLogout(false); await signOut(); router.replace("/(auth)/sign-in"); }} style={[p.dialogBtn, { backgroundColor: colors.destructive }]}><Small weight="700" color={colors.destructiveFg}>Log Out</Small></Springy>
             </View>
           </View>
         </View>

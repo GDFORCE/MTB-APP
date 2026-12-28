@@ -42,7 +42,7 @@ export function ProtocolSchedule({ view }: { view: BriefView }) {
   </View>;
 }
 
-const words = (id: string) => id.replace(/_/g, " ");
+const words = (id: string) => id.replace(/_/g, " ").replace(/\b(day|week|month|visit|cycle)(\d)/gi, "$1 $2");
 const TYPE_TEXT: Record<string, string> = { date: "Date", bool: "Yes / no", choice: "Choice", number: "Number", text: "Text", map: "Per visit" };
 
 export function dayText(v: BriefView["visits"][number]): string {

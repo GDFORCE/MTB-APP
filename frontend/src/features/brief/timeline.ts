@@ -67,7 +67,8 @@ export type BResult = { asOf: string; left?: { how: string; date: string } | nul
   askedAt?: Record<string, string> };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const words = (s: string) => s.replace(/_/g, " ");
+/** "day1_date" -> "day 1 date" */
+const words = (s: string) => s.replace(/_/g, " ").replace(/\b(day|week|month|visit|cycle)(\d)/gi, "$1 $2");
 const capital = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const isPhone = (mode: string) => /tele|phone|remote|call/i.test(mode || "");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fullWhen, grouped, lookOf, shortWhen, targetOf } from "../src/notifications/notice.ts";
+import { fullWhen, grouped, lookOf, readUntil, shortWhen, targetOf, unreadOnly } from "../src/notifications/notice.ts";
 import { groupOf } from "../src/features/sponsor/notices.ts";
 
 const NOW = new Date(2026, 11, 22, 19, 30), at = (d: number, h: number, y = 2026) => new Date(y, 11, d, h, 9).toISOString();
@@ -12,6 +12,13 @@ test("groups and times follow this phone's day", () => {
   assert.deepEqual(items.map((i) => shortWhen(i.created_at, NOW)), ["12:09 am", "11:09 pm", "20 Dec", "31 Dec 2025"]);
   assert.equal(fullWhen(at(20, 23), NOW), "20 Dec, 11:09 pm");
   assert.equal(grouped([n({})], NOW)[0].group, "Earlier");
+});
+
+test("a read notice leaves the list; Read all stops at the newest one shown", () => {
+  assert.deepEqual(unreadOnly([n({ id: "a", read: true }), n({ id: "b" }), n({ id: "c", read: false })]).map((x: any) => x.id), ["b", "c"]);
+  assert.deepEqual(unreadOnly(null), []);
+  assert.equal(readUntil([n({ created_at: at(22, 9) }), n({ created_at: at(22, 11) }), n({})]).until, at(22, 11));
+  assert.equal(readUntil([]).until, undefined);
 });
 
 test("a notice opens its own screen and names the patient", () => {

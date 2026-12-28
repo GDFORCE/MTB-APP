@@ -212,7 +212,7 @@ type Named = { visits: { id: string; name: string }[]; events: { id: string; nam
 /** One thing entered for a patient, as "Check the dates entered" lists it. */
 export type Entered = { key: string; kind: "visit" | "date" | "answer"; name: string; text: string; remove: (r: ProgramRecord) => ProgramRecord };
 
-const inWords = (id: string) => { const t = id.replace(/_/g, " ").trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
+const inWords = (id: string) => { const t = id.replace(/_/g, " ").replace(/\b(day|week|month|visit|cycle)(\d)/gi, "$1 $2").trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
 const isDay = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v));
 
 /** Everything entered, with the names people know: the visits first, by day, then the dates and the answers. */

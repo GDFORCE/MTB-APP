@@ -282,3 +282,25 @@ def test_the_chat_knows_the_team(w):
     post(w.apollo_pi, f"/trials/{w.abc['id']}/team", {"people": [w.apollo_crc["id"]]})
     crc = run(db.users.find_one({"id": w.apollo_crc["id"]}, {"_id": 0}))
     assert w.abc["id"] in run(server._chat_trial_ids(crc))
+
+
+def test_a_coordinator_sees_the_pis_they_work_with(w):
+    me, pi = w.apollo_crc, w.apollo_pi
+    assert get(me, "/crc/pis") == [] and get(me, "/crc/dashboard")["totals"]["pis"] == 0
+    get(pi, "/crc/pis", 403)
+    # On the same trial, without a patient yet.
+    post(pi, f"/trials/{w.abc['id']}/team", {"people": [me["id"]]})
+    [row] = get(me, "/crc/pis")
+    assert (row["id"], row["patients"], [t["id"] for t in row["trials"]], row["email"]) == (pi["id"], [], [w.abc["id"]], pi["email"])
+    # A patient of both; a patient the PI shares with nobody is not told.
+    w.patient("shared", "abc", "apollo_pi", "apollo_crc")
+    w.patient("other", "abc", "care_pi", "care_crc")
+    run(db.patients.insert_many([{**w.patients["shared"]}, {**w.patients["other"]}]))
+    [row] = get(me, "/crc/pis")
+    assert [p["id"] for p in row["patients"]] == [w.patients["shared"]["id"]] and row["patients"][0]["subject_id"].startswith("shared")
+    assert get(me, "/crc/dashboard")["totals"]["pis"] == 1
+    assert [r["id"] for r in get(w.care_crc, "/crc/pis")] == [w.care_pi["id"]]       # another hospital in the same trial
+    # An archived trial counts only for the patients in it, and a PI who left stays with them, without an address.
+    run(db.users.update_one({"id": pi["id"]}, {"$set": {"status": "Removed"}}))
+    [row] = get(me, "/crc/pis")
+    assert row["works_here"] is False and row["email"] == row["phone"] == "" and len(row["patients"]) == 1

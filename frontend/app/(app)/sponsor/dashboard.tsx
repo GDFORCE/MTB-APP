@@ -40,6 +40,7 @@ import { useAuth } from "@/src/auth/AuthContext";
 import { greetName } from "@/src/features/clinical/greeting";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { ReviewCard } from "@/src/features/org-admin/ReviewCard";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { colors as C, dawnGradient, fonts } from "@/src/theme/tokens";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
@@ -243,6 +244,7 @@ export default function SponsorDashboard() {
               </Pressable>
             </View>
 
+            <MessageAnchor />
             <View style={styles.portfolioDeck}>
               <ProgressRing value={loaded ? (dashboard.portfolio.healthScore ?? 0) / 100 : 0} reducedMotion={reducedMotion}>
                 <Text style={styles.ringValue}>

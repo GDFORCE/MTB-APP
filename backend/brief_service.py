@@ -59,7 +59,12 @@ def _type(t: str | None) -> str:
 
 
 def _label(identifier: str) -> str:
-    return re.sub(r"[_\s]+", " ", identifier).strip().capitalize()
+    return id_words(identifier).capitalize()
+
+
+def id_words(identifier: str) -> str:
+    """A question's id in plain words: "day1_date" -> "day 1 date"."""
+    return re.sub(r"\b(day|week|month|visit|cycle)(\d)", r"\1 \2", re.sub(r"[_\s]+", " ", identifier).strip(), flags=re.I)
 
 
 def _plain(name: str) -> str:
@@ -167,9 +172,12 @@ def newly_recorded_ahead(old: dict, new: dict, today: str) -> str | None:
 
 
 def open_items(brief: dict, result: dict) -> list[str]:
-    """What a patient's schedule asks for today, as keys: late and today's visits ("V3#1") and questions."""
+    """The tasks of a patient's schedule today, as keys: late visits, visits on their last day ("V3#1") and questions.
+    Other visits of today are not tasks: Home lists them under Today's visits only (owner, 2026-12-28)."""
     found = attention(brief, result or {})
-    return sorted({f"{v['visit']}#{v.get('n') or 1}" for kind in ("overdue", "today") for v in found[kind]}
+    day = str((result or {}).get("asOf") or "")[:10]
+    last_day = [v for v in found["today"] if str(v.get("latest") or "")[:10] == day]
+    return sorted({f"{v['visit']}#{v.get('n') or 1}" for v in found["overdue"] + last_day}
                   | {d["input"] for d in found["decisions"]})
 
 

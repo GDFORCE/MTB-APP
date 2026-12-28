@@ -4,6 +4,10 @@ export type Notice = {
   id: string; title: string; body?: string; kind?: string; code?: string; read?: boolean; urgent?: boolean; created_at?: string;
   route?: string | null; params?: Record<string, string>; logical_key?: string; patient_id?: string; trial_id?: string;
 };
+/** The bell lists only what was not read yet: an opened notice, and all of them after "Read all", leave it (owner, 2026-12-28). */
+export const unreadOnly = <T extends { read?: boolean }>(items: unknown): T[] => (Array.isArray(items) ? items as T[] : []).filter((n) => !n.read);
+/** What "Read all" sends: the newest notice on the screen, so one that came meanwhile is not lost unseen. */
+export const readUntil = (items: { created_at?: string }[]) => ({ until: items.map((n) => n.created_at || "").sort().pop() || undefined });
 export type Look = "urgent" | "visit" | "patient" | "trial" | "message" | "support" | "audit" | "transfer" | "news" | "other";
 export type Target = { pathname: string; params: Record<string, string>; label: string };
 

@@ -3,7 +3,7 @@ downloaded (``downloads.py``), the visits that did not go as the protocol asks (
 hospital has in a trial (``hospital_numbers.py``)."""
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -13,6 +13,7 @@ import downloads
 import hospital_numbers
 import trial_access
 import visit_lists
+import visit_reasons
 from server import (
     ROLE_REPORT_ROLES, _can_access_trial, _role_report_scope, _sponsor_site, _visits_of, current_user, db, require_roles, write_audit,
 )
@@ -49,46 +50,49 @@ async def _deviations(user: dict, trial_id: str) -> tuple:
         raise HTTPException(403, 'You do not have access to this trial')
     patients = await db.patients.find(await trial_access.patients_seen(db, user, [trial_id]), {'_id': 0}).to_list(None)
     rows = visit_lists.deviating(await _visits_of(user, patients))
-    await visit_lists.with_decisions(db, rows)
     return trial, {p['id']: p for p in patients}, rows
 
 
 @router.get('/trials/{trial_id}/deviations')
 async def deviations(trial_id: str, user=Depends(current_user)):
-    """The visits done outside their days or missed, the undecided ones first. ``mine``: this PI decides."""
+    """The visits done outside their days or missed, the newest first. ``can_add``: this person writes the reason."""
     trial, patients, rows = await _deviations(user, trial_id)
     archived = await trial_access.is_archived(db, trial_id, trial_access.org_name(user))
     rows.sort(key=lambda r: r['real'] or r['last'] or r['planned'], reverse=True)
-    rows.sort(key=lambda r: bool(r['decision']))
     return {'trial': trial.get('protocol_id') or trial.get('title') or '', 'items': [{
         'patient_id': r['patient_id'], 'key': r['key'], 'patient': audit_trail.patient_number(patients[r['patient_id']]), 'visit': r['name'],
-        'what': visit_lists.what_happened(r), 'reason': r['reason'], 'reason_by': r['reason_by'], 'decision': r['decision'],
-        'mine': user['role'] == 'pi' and patients[r['patient_id']].get('pi_id') == user['id'] and not archived} for r in rows]}
+        'what': visit_lists.what_happened(r), **visit_lists.told_apart(r), 'reason': r['reason'], 'reason_by': r['reason_by'],
+        'can_add': _treats(user, patients[r['patient_id']]) and not archived} for r in rows]}
 
 
-class DecisionIn(BaseModel):
+def _treats(user: dict, patient: dict) -> bool:
+    return user['role'] in ('pi', 'crc') and patient.get(f"{user['role']}_id") == user['id']
+
+
+class ReasonIn(BaseModel):
     patient_id: str
     key: str = Field(max_length=120)
-    decision: Literal['minor', 'major', 'none']
+    reason: str = Field(max_length=visit_reasons.MAX_LENGTH)
 
 
-@router.put('/trials/{trial_id}/deviations')
-async def decide(trial_id: str, body: DecisionIn, user=Depends(current_user)):
-    """Minor, major or none: only by the patient's own PI, and it can be changed later."""
+@router.post('/trials/{trial_id}/deviations/reason')
+async def add_reason(trial_id: str, body: ReasonIn, user=Depends(current_user)):
+    """The reason of one deviation, by the patient's own PI or CRC. Written again, the newest one counts and the earlier
+    ones are kept (``visit_reasons``)."""
     _, patients, rows = await _deviations(user, trial_id)
     row = next((r for r in rows if (r['patient_id'], r['key']) == (body.patient_id, body.key)), None)
     if not row:
         raise HTTPException(409, 'This visit was changed in the meantime. Look at the list again.')
-    if user['role'] != 'pi' or patients[body.patient_id].get('pi_id') != user['id']:
-        raise HTTPException(403, "Only the patient's own PI can decide this")
+    if not _treats(user, patients[body.patient_id]):
+        raise HTTPException(403, "Only the patient's own PI and CRC can write the reason")
     if await trial_access.is_archived(db, trial_id, trial_access.org_name(user)):
         raise HTTPException(409, 'Your organization archived this trial. It can only be read.')
-    was = (row['decision'] or {}).get('what')
-    if was != body.decision:
-        await visit_lists.decide(db, user, row, body.decision)
-        await write_audit(user, 'visit.deviation', f"{row['name']}: {visit_lists.DECISIONS[body.decision]}", target_id=body.patient_id,
-                          patient_id=body.patient_id, trial_id=trial_id,
-                          diff=[{'what': row['name'], 'from': visit_lists.DECISIONS.get(was, 'Not decided'), 'to': visit_lists.DECISIONS[body.decision]}])
+    said = body.reason.strip()
+    if sum(c.isalpha() for c in said) < visit_reasons.MIN_LETTERS:
+        raise HTTPException(422, 'Please write why. A few words are enough.')
+    if said != row['reason']:
+        await visit_reasons.keep(db, visit_lists.asks(row), said, user, patient_id=body.patient_id, trial_id=trial_id)
+        await write_audit(user, 'visit.deviation_reason', row['name'], target_id=body.patient_id, patient_id=body.patient_id, trial_id=trial_id, reason=said)
     return {'ok': True}
 
 

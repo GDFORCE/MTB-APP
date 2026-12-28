@@ -27,6 +27,9 @@ const show = (next: Message | null) => {
   listeners.forEach((fn) => fn());
 };
 
+/** Where the message starts: just under the page's header, or at the very top once the header is scrolled away. */
+export const placeOf = (headerEnd: number | null, safeTop: number) => Math.max(safeTop + 8, headerEnd === null ? 0 : headerEnd + 10);
+
 export const currentMessage = () => message;
 export const onMessage = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 

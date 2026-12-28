@@ -135,7 +135,7 @@ TITLES = {
     "protocol.identity_review": "Protocol check reviewed", "report.generate": "Report created",
     "report.download": "Report downloaded", "schedule.download": "Visit schedule downloaded",
     "trial.whole_prepare": "Whole trial asked for as one file", "trial.whole_download": "Whole trial downloaded",
-    "visit.deviation": "Deviation decided", "trial.site_number": "Number of a hospital changed", "file.upload": "File uploaded", "file.delete": "File deleted",
+    "visit.deviation": "Deviation decided", "visit.deviation_reason": "Reason of a deviation written", "trial.site_number": "Number of a hospital changed", "file.upload": "File uploaded", "file.delete": "File deleted",
     "organization.create": "Organization added", "organization.delete": "Organization removed", "organization.owner_backfill": "Organization admin set",
     "org.member_invite": "Member invited", "org.member_remove": "Member deactivated", "org.member_make_admin": "Member made admin", "org.access_keep": "Access kept", "org.member_remove_admin": "Admin rights removed",
     "org.member_assign_site": "Workplace changed", "team.member_update": "Member details changed",

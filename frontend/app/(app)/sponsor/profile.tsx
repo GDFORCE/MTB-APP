@@ -115,7 +115,7 @@ export default function SponsorProfile() {
       rows: [
         { icon: FlaskConical, label: "My Trials", route: "/(app)/sponsor/trials" },
         { icon: MapPin, label: "My Sites", route: "/(app)/sponsor/sites" },
-        { icon: Users, label: "Organization Members", route: "/(app)/clinical/team" },
+        ...(user?.org_admin ? [{ icon: Users, label: "Organization Members", route: "/(app)/clinical/team" }] : []),
       ],
     },
     {

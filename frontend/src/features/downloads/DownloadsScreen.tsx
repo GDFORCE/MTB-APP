@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
-import { ScreenHeader } from "@/src/components/ScreenHeader";
+import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { bypassApiCache } from "@/src/api/cache";
 import { api } from "@/src/api/client";
@@ -42,7 +42,7 @@ export function DownloadsScreen() {
     finally { setBusy(false); }
   };
 
-  return <View style={{ flex: 1, backgroundColor: colors.background }}>
+  return <ScreenContainer>
     <ScreenHeader eyebrow="Reports" title="Downloads" onBack={() => router.canGoBack() ? router.back() : router.replace("/")} />
     {!rows ? <View style={s.middle}>
       {error ? <><Text style={s.meta}>{error}</Text><Pressable testID="downloads-retry" onPress={() => void load()} style={s.retry}><Text style={s.retryText}>Try again</Text></Pressable></>
@@ -62,7 +62,7 @@ export function DownloadsScreen() {
         </Pressable>
       </View>}
       ListFooterComponent={next ? <Pressable testID="downloads-more" onPress={() => void more()} style={s.more}><Text style={s.moreText}>{busy ? "Loading…" : "Show older"}</Text></Pressable> : null} />}
-  </View>;
+  </ScreenContainer>;
 }
 
 const s = StyleSheet.create({

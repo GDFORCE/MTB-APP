@@ -25,7 +25,7 @@ import os
 from datetime import date, timedelta
 from typing import Any, Iterable, Optional
 
-from brief_service import attention, specs
+from brief_service import attention, id_words, specs
 
 VISIT_WEEK_DAYS = int(os.getenv("NOTIFY_VISIT_WEEK_DAYS", "7"))
 EVENING_HOUR = int(os.getenv("NOTIFY_EVENING_HOUR", "18"))
@@ -321,6 +321,22 @@ def outdated(result: dict, notices: Iterable[dict]) -> list[str]:
     return out
 
 
+#: Staff notices that ask for something: a visit to record, a question to answer, a date to enter.
+WORK = ("S2", "S3", "S4", "S6", "S7")
+
+
+def settled(brief: dict, result: dict, patient: dict, notices: Iterable[dict], *, today: date) -> list[str]:
+    """Ids of staff notices whose work is done (2026-12-28): the visit is recorded, the question answered. "Window closes
+    today" goes the next day, when "Visit overdue" takes its place. ``notices``: stored rows with id, code and dedupe_key."""
+    if result.get("error"):
+        return []
+    still = {n["key"] for n in plan_patient(brief, result, patient, today=today, patient_hour=12, state=None)[0]}
+    # An overdue visit is planned as a notice only for some days, but it stays open until it is recorded.
+    late = {f"S2:{patient['id']}:{visit_key(v)}:{str(v.get('latest') or v.get('date'))[:10]}"
+            for v in result.get("visits") or [] if v.get("status") == "planned"}
+    return [n["id"] for n in notices if n.get("code") in WORK and n.get("dedupe_key") not in still | late]
+
+
 def _is_event_day(brief: dict, event: dict, input_id: str, types: dict[str, str]) -> bool:
     if input_id == f"{str(event['id']).lower()}_date":
         return True
@@ -344,7 +360,7 @@ def pending_event_dates(brief: dict, inputs: dict) -> list[dict]:
                 continue
             if any(str(e.get("date") or "") >= last for e in inputs.get(k) or []):
                 continue
-            out.append({"input": k, "name": k.replace("_", " "), "event": ev["id"],
+            out.append({"input": k, "name": id_words(k), "event": ev["id"],
                         "eventName": ev.get("name") or ev["id"], "eventDate": last})
     return out
 
@@ -442,11 +458,13 @@ def record_saved_notices(brief: dict, patient: dict, old: dict, new: dict, befor
         parts = [f"{len(ch[k])} visit{'s' if len(ch[k]) != 1 else ''} {k}" for k in ("added", "cancelled", "moved") if ch[k]]
         if parts:
             cause = f" after {events[-1]['name']}" if events else f" after {names[was['how']]} was undone" if was and not left else ""
-            detail = "; ".join(f"{k}: " + ", ".join(visit_label(v) for v in ch[k][:6]) for k in ("added", "cancelled", "moved") if ch[k])
+            # "3 visits cancelled after Dropout: Week 8, Week 12."; with several kinds each list says which it is.
+            lists = [(k, ", ".join(visit_label(v) for v in ch[k][:6])) for k in ("added", "cancelled", "moved") if ch[k]]
+            detail = f": {lists[0][1]}" if len(lists) == 1 else ". " + "; ".join(f"{k.capitalize()}: {names_}" for k, names_ in lists)
             stamp = "|".join(sorted(visit_key(v) + str(v.get("date")) for k in ch for v in ch[k]))
             for to in ("pi", "crc"):
                 out.append(notice(to, "S11", f"S11:{patient['id']}:{save}:{hashlib.sha1(stamp.encode()).hexdigest()[:16]}", "Schedule changed",
-                                  f"{staff_name(patient)}: {', '.join(parts)}{cause}. {detail}.",
+                                  f"{staff_name(patient)}: {', '.join(parts)}{cause}{detail}.",
                                   push=False, route=route[0], params=route[1]))
     return out
 

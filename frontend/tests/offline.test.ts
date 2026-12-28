@@ -49,6 +49,13 @@ test('a page that was never loaded says so, and it still counts as no connection
   await assert.rejects(send('post', '/x'), (e: any) => !e.response);      // a save has its own words
 });
 
+test('a save our server refused in its own words is not "no internet"', () => {
+  const failed = (method: string, data: unknown) => cache.unreachable({ isAxiosError: true, config: { method }, response: { status: 502, data } });
+  assert.equal(failed('post', { detail: 'The patient invitation email could not be delivered.' }), false);
+  assert.equal(failed('post', '<html>Bad Gateway</html>'), true);        // the host's own page: the server is down
+  assert.equal(failed('get', { detail: 'x' }), true);                    // a page then shows its last answer
+});
+
 test('a refusal by the server is never hidden behind an old answer', async () => {
   await get('/trials'); await send('post', '/x'); refuse = 403;
   await assert.rejects(get('/trials'));

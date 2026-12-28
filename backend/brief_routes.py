@@ -1149,8 +1149,8 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         return {"visitWords": await visit_words.of_trial(db, trial_id, doc["brief"])}
 
     async def attach_protocol(trial: dict, run: Path, user: dict) -> None:
-        """The protocol the schedule was read from becomes a document of the trial, for "Download Protocol". The schedule
-        is saved already, so a failure here is only logged."""
+        """The protocol the schedule was read from is kept with the trial, for "Open the whole page"
+        (``protocol_pages.py``); nobody can download it. The schedule is saved already, so a failure here is only logged."""
         source = run / "00_source.pdf"
         if not source.is_file():
             return
@@ -1285,9 +1285,13 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         treats = user.get("role") in ("pi", "crc")
         group = await blinding.of_patient(db, patient, doc["brief"]) if doc else None
         brief = blinding.shown_brief(doc["brief"], group["questions"] if group else []) if doc else None
+        # A coordinator works with several PIs: the visit pop-up says which one sees this patient.
+        pi = await db.users.find_one({"id": patient["pi_id"]}, {"_id": 0, "full_name": 1}) \
+            if user.get("role") == "crc" and patient.get("pi_id") else None
         shown = ("id", "full_name", "subject_id", "trial_id", "avatar_initials", "guardian", "consent") if treats \
             else ("id", "subject_id", "trial_id", "avatar_initials")
         return {"patient": {k: patient.get(k) for k in shown}, "version": patient.get("brief_version"),
+                "pi": (pi or {}).get("full_name") or "",
                 "revision": int(patient.get("brief_revision") or 0),
                 "latest": {"version": latest.get("version"),
                            "status": "template_missing" if enrol_problem(latest) else "ready"} if latest else None,
@@ -1481,6 +1485,9 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
         for trial_id in dict.fromkeys(p["trial_id"] for p in patients if p.get("trial_id")):
             t = await db.trials.find_one({"id": trial_id}, {"_id": 0, "title": 1, "name": 1, "protocol_id": 1}) or {}
             titles[trial_id] = t.get("title") or t.get("name") or t.get("protocol_id") or ""
+        pis = {u["id"]: u.get("full_name") or "" for u in await db.users.find(
+            {"id": {"$in": [p["pi_id"] for p in patients if p.get("pi_id")]}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)} \
+            if user["role"] == "crc" else {}
         rows = []
         worked = await schedules_for(db, patients, day)
         for p in patients:
@@ -1492,7 +1499,7 @@ def create_router(roles: Callable[..., Any], current_user: Callable[..., Any], *
                 continue
             rows.append({"patientId": p["id"], "patient": p.get("full_name") or p.get("name") or p.get("subject_id")
                          or "Patient", "subjectId": p.get("subject_id"), "trialId": p.get("trial_id"),
-                         "trial": titles.get(p.get("trial_id") or "", ""), **found})
+                         "trial": titles.get(p.get("trial_id") or "", ""), "pi": pis.get(p.get("pi_id"), ""), **found})
         counts = {k: sum(len(r[k]) for r in rows) for k in ("overdue", "today", "decisions")}
         return {"asOf": day, "patients": rows, "counts": counts, "checked": len(patients)}
 

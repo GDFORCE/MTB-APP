@@ -115,6 +115,29 @@ def test_a_cancelled_request_opens_nothing(codes, mail):
     run(flow())
 
 
+def test_a_request_stays_until_it_is_answered(codes, mail):
+    async def flow():
+        async with client() as cli:
+            _, ravi, meera, path = await team(cli, codes)
+            me = bearer(meera)
+            waits = lambda: cli.get('/api/trial-access/attention', headers=me)  # noqa: E731
+            assert (await waits()).json() == []
+            sent = (await cli.post(path, headers=bearer(ravi), json={'successor_id': meera['user']['id'], 'reason': WHY})).json()
+            (row,) = (await waits()).json()                                             # Actions -> Other
+            assert row['type'] == 'ownership_transfer' and 'asks you to become the administrator of' in row['subtitle']
+            assert [r for r in (await cli.get('/api/trial-access/attention', headers=bearer(ravi))).json() if r['type'] == row['type']] == []
+
+            async def bell():
+                return [n for n in (await cli.get('/api/notifications?unread=true', headers=me)).json() if n['kind'] == 'ownership_transfer']
+            (notice,) = await bell()
+            await cli.post(f"/api/notifications/{notice['id']}/read", headers=me)
+            await cli.post('/api/notifications/read-all', headers=me)
+            assert [n['id'] for n in await bell()] == [notice['id']]                    # opened, and still to be answered
+            done = await cli.post(f"{path}/{sent['id']}/decline", headers=me, json={'reason': 'Not now please'})
+            assert done.status_code == 200 and await bell() == [] and (await waits()).json() == []
+    run(flow())
+
+
 def test_only_one_request_can_wait(codes, mail):
     async def flow():
         await server._ensure_indexes()

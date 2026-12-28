@@ -31,3 +31,13 @@ export function firstDates(pi?: string, crc?: string): string {
   const who = [pi && `${pi} (PI)`, crc && `${crc} (CRC)`].filter(Boolean).join(" or ");
   return who ? `After the patient joins, ${who} enters the first dates.` : "";
 }
+
+type TrialPi = { id: string; /** Works on the chosen trial. */ on_trial?: boolean };
+/** The PI a coordinator's new patient gets (owner, 2026-12-28): the one who works on the trial, without asking. Several
+ * on the trial: the one the server names, and the others can be picked instead. Nobody on it: only then it is asked. */
+export function piOfTrial<T extends TrialPi>(pis: T[], named?: string | null): { id: string | null; choices: T[] } {
+  const on = pis.filter((pi) => pi.on_trial);
+  const choices = on.length ? on : pis;
+  if (choices.length === 1) return { id: choices[0].id, choices };
+  return { id: on.length ? (on.find((pi) => pi.id === named) || on[0]).id : null, choices };
+}

@@ -16,6 +16,7 @@ import { askedAt, inputLabel, isEventDay, patientSections, plain, shortDate, whe
 import { againByAnswer, endsScreening, endTitle, eventEntries, LEAVING, leavingChoices, leftTooEarly, monthDays, typedAnswers, visitOnDay, visitTiming, type AnswerDraft, type Leaving } from "./visitUpdate";
 import type { BriefPatient } from "./BriefPatientView";
 import { MessageLayer } from "@/src/components/MessageLayer";
+import { SeenBy, VisitToDo } from "./VisitToDo";
 
 export type SheetTarget = {
   patientId: string; title: string; subtitle: string;
@@ -27,7 +28,8 @@ export type SheetTarget = {
 export type Saved = { title: string; detail: string };
 type Status = "done" | "missed" | Leaving;
 const NONE = "none";   // none of the protocol's events: taking part simply stops
-const OPTIONS: { id: Status; name: string; about: string }[] = [
+/** What can have happened at a visit; the same list in the pop-up of an older trial (OlderVisitSheet). */
+export const VISIT_RESULTS: { id: Status; name: string; about: string }[] = [
   { id: "done", name: "Visit completed", about: "The visit took place" },
   { id: "missed", name: "Missed", about: "The patient did not come" },
   { id: "screen_fail", ...LEAVING.screen_fail },
@@ -51,7 +53,6 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
   const [came, setCame] = useState<Came | null>(null);         // left on the day of a visit: did it take place?
   const reason = useReason();
   const [allEvents, setAllEvents] = useState(false);
-  const [allTests, setAllTests] = useState(false);
 
   const o = data?.brief || null;
   const name = data?.patient.full_name || target.title;
@@ -164,6 +165,10 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
   };
 
   const tests = entry?.tests ?? entry?.activities ?? [];
+  // A question opened on its own: the visit it is asked at, with what is to be done there while it is still to come.
+  const asking = target.input ? spec(target.input) : undefined;
+  const at = asking && !entry ? result?.visits?.find((v) => v.visit === (result.askedAt?.[asking.id] ?? asking.stage) && (v.n ?? 1) === 1) : undefined;
+  const atOpen = !!at && (at.status === "planned" || at.status === "waiting");
   const warning = leaves && data ? leftTooEarly(result, data.record, day) : null;
   const tone = !timing ? colors.primary : timing.kind === "overdue" || timing.kind === "last" ? colors.destructive : timing.kind === "open" || timing.kind === "future" ? colors.mutedFg : colors.primary;
   // Leaving the study keeps the answers already typed on screen, as they are saved too.
@@ -190,6 +195,7 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
 
         <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} contentContainerStyle={{ paddingBottom: 12 }} keyboardShouldPersistTaps="handled">
           {!data && !error && <ActivityIndicator color={colors.primary} style={{ marginVertical: 32 }} />}
+          <SeenBy pi={data?.pi} />
           {!!result?.error && <Text style={s.error}>The schedule could not be worked out. Open the full schedule to see why.</Text>}
 
           {!!entry && !!timing && <View style={s.visit}>
@@ -201,10 +207,12 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
               ? `Allowed dates: ${shortDate(entry.earliest)} – ${shortDate(entry.latest)}` : entry.date ? `Planned for ${short(entry.date)}` : "No date yet"}</Text>
           </View>}
 
+          {!leaves && <VisitToDo items={tests} />}
+
           {!!entry && !!o && <>
             <Text style={s.section}>WHAT HAPPENED?</Text>
             <View style={s.options}>
-              {OPTIONS.filter((x) => x.id === "done" || x.id === "missed" || !data?.record.left).map((x, i) => {
+              {VISIT_RESULTS.filter((x) => x.id === "done" || x.id === "missed" || !data?.record.left).map((x, i) => {
                 const on = status === x.id;
                 return <Pressable key={x.id} testID={`visit-status-${x.id}`} accessibilityRole="radio" accessibilityState={{ checked: on }}
                   onPress={() => (on ? setStatus(null) : pick(x.id))} style={[s.option, i > 0 && s.line, on && { backgroundColor: colors.primary + "10" }]}>
@@ -242,6 +250,11 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
               {`This changes the rest of the schedule, as the protocol says.${empty.length ? ` Still empty: ${empty.map((i) => inputLabel(i).toLowerCase()).join(", ")}. The schedule may wait for it.` : ""}`}</Text>}
           </>}
 
+          {!!at && <View style={s.visit} testID="question-visit">
+            <Text style={s.visitName}>{`Asked at ${at.name || at.visit}`}</Text>
+            {!!at.date && <Text style={s.meta}>{at.status === "done" ? `This visit was done on ${short(at.date)}` : `Planned for ${short(at.date)}`}</Text>}
+          </View>}
+
           {shownQuestions.length > 0 && <>
             <Text style={s.section}>{target.input ? "QUESTION" : `QUESTIONS · ${shownQuestions.length}`}</Text>
             {shownQuestions.map((q) => <Question key={q.id} input={q} label={label(q)} answered={answered(q.id)} today={today}
@@ -249,14 +262,7 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
               onChange={(next) => { setError(""); setDrafts((all) => { const { [q.id]: _, ...rest } = all; return next ? { ...rest, [q.id]: next } : rest; }); }} />)}
           </>}
 
-          {!leaves && tests.length > 0 && <>
-            <Text style={s.section}>{`ASSESSMENTS · ${tests.length}`}</Text>
-            <View style={s.wrap}>
-              {(allTests ? tests : tests.slice(0, 4)).map((t, i) => <Text key={`${t}${i}`} style={s.test}>{t}</Text>)}
-              {tests.length > 4 && <Pressable accessibilityRole="button" hitSlop={6} onPress={() => setAllTests(!allTests)}>
-                <Text style={[s.test, s.more]}>{allTests ? "Show less" : `+${tests.length - 4} more`}</Text></Pressable>}
-            </View>
-          </>}
+          {atOpen && <VisitToDo items={at?.tests ?? at?.activities ?? []} />}
         </ScrollView>
 
         <View style={s.foot}>
@@ -359,7 +365,7 @@ export function DayPicker({ value, onChange, min, max, testID }: { value: string
   </View>;
 }
 
-const s = StyleSheet.create({
+export const sheetStyles = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(15,27,45,0.5)" },
   sheet: { maxHeight: "92%", backgroundColor: "#FFFFFF", borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 18, paddingTop: 10 },
   handle: { alignSelf: "center", width: 40, height: 4, borderRadius: 2, backgroundColor: colors.border, marginBottom: 14 },
@@ -406,4 +412,5 @@ const s = StyleSheet.create({
   full: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, marginTop: 4 },
   fullText: { color: colors.primary, fontFamily: fonts.semibold, fontSize: 14 },
 });
+const s = sheetStyles;
 

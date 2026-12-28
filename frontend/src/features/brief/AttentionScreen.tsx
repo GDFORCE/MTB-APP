@@ -11,9 +11,12 @@ import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import type { ClinicalDashboardTask } from "@/src/features/clinical/dashboard";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
+import { TabHeader } from "@/src/features/clinical/components/TabHeader";
 import { deviceToday } from "./recordApi";
 import { visitTiming } from "./visitUpdate";
 import { VisitSheet, type SheetTarget } from "./VisitSheet";
+import { OlderVisitSheet } from "./OlderVisitSheet";
+import { olderVisit, type OlderVisit } from "./olderVisit";
 import { say } from "@/src/lib/messages";
 import { TeamRequestCard } from "@/src/features/trial-team/TeamRequestCard";
 
@@ -21,7 +24,7 @@ import { TeamRequestCard } from "@/src/features/trial-team/TeamRequestCard";
 // visits and questions the schedule is waiting on (GET /api/brief/attention),
 // plus the visits of patients on older trials (GET /api/tasks), so nothing the
 // dashboard counts is missing here. A row opens that visit in VisitSheet, where
-// it can be updated; an older trial's patient opens their own page.
+// it can be updated; a visit of an older trial opens in the same pop-up (OlderVisitSheet).
 // A hospital's or SMO's staff see the same cards for the patients they may see (GET /api/site/attention), by patient
 // number and with the PI to ask; only that PI and CRC open a patient, so these rows have no button.
 
@@ -29,13 +32,15 @@ type VisitRow = { visit: string; n: number; name: string; date?: string | null; 
 type Decision = { input: string; name: string; askedAt?: string | null };
 type PatientRow = {
   patientId: string; patient: string; subjectId?: string | null; trial: string;
+  /** The PI who sees the patient; sent to a coordinator only. */
+  pi?: string;
   overdue: VisitRow[]; today: VisitRow[]; decisions: Decision[];
 };
 type Attention = { asOf: string; patients: PatientRow[]; checked: number };
 type Item = {
-  key: string; patientId: string; patient: string; under: string; what: string; when: string; color: string;
+  key: string; patientId: string; patient: string; under: string; what: string; when: string; color: string; pi?: string;
   /** Sorts within a section: smaller first. */
-  order: number; target?: SheetTarget; readOnly?: boolean;
+  order: number; target?: SheetTarget; older?: OlderVisit; readOnly?: boolean;
 };
 
 const RED = colors.destructive, BLUE = colors.primary, AMBER = "#8F5500", GREY = colors.mutedFg;
@@ -49,12 +54,14 @@ export default function AttentionScreen() {
   const [older, setOlder] = useState<ClinicalDashboardTask[]>([]);
   const [asked, setAsked] = useState<ClinicalDashboardTask[]>([]);
   const [replaced, setReplaced] = useState<ClinicalDashboardTask[]>([]);
+  const [others, setOthers] = useState<ClinicalDashboardTask[]>([]);   // what waits for an answer and is not about a patient
   const [data, setData] = useState<Attention | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [all, setAll] = useState<Record<string, boolean>>({});
   const [target, setTarget] = useState<SheetTarget | null>(null);
+  const [olderTarget, setOlderTarget] = useState<OlderVisit | null>(null);
 
   const load = useCallback(async () => {
     if (!user?.role) return;   // which list to ask for depends on who is signed in
@@ -68,6 +75,7 @@ export default function AttentionScreen() {
       setData(r?.data ?? { asOf: deviceToday(), patients: [], checked: 0 });
       setAsked((a.data || []).filter((x) => x.type === "team_request"));
       setReplaced((a.data || []).filter((x) => x.type === "schedule_confirm"));
+      setOthers((a.data || []).filter((x) => x.type === "ownership_transfer"));
       setOlder((t.data || []).filter((x) => (!staff || x.source !== "brief") && x.patient_id));
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Couldn't load what needs attention. Pull down to try again.");
@@ -82,7 +90,7 @@ export default function AttentionScreen() {
     const overdue: Item[] = [], today: Item[] = [], questions: Item[] = [];
     for (const p of data?.patients || []) {
       const under = [p.subjectId, p.trial].filter(Boolean).join(" · ");
-      const who = { patientId: p.patientId, patient: p.patient, under };
+      const who = { patientId: p.patientId, patient: p.patient, under, pi: p.pi };
       const sheet = { patientId: p.patientId, title: p.patient, subtitle: under };
       [...p.overdue, ...p.today].forEach((v) => {
         const t = visitTiming(v, data!.asOf);
@@ -95,7 +103,8 @@ export default function AttentionScreen() {
         when: d.askedAt ? `Asked at ${d.askedAt}` : "", color: AMBER, order: 0, target: { ...sheet, input: d.input, inputName: d.name } }));
     }
     for (const t of older) {
-      const item = { key: t.id, patientId: t.patient_id!, patient: t.subtitle, what: t.visit_name || t.title, readOnly: !staff,
+      const item = { key: t.id, patientId: t.patient_id!, patient: t.subtitle, what: t.visit_name || t.title, readOnly: !staff, pi: staff ? t.pi_name : "",
+        older: t.visit_instance_id ? olderVisit(t, t.subtitle) : undefined,
         under: staff ? "" : [t.pi_name || "No PI", t.trial_name].filter(Boolean).join(" · ") };
       if (t.type === "overdue_visit") overdue.push({ ...item, when: `${t.days_overdue || 1} day${t.days_overdue === 1 || !t.days_overdue ? "" : "s"} late`, color: RED, order: -(t.days_overdue || 1) });
       else if (t.type === "window_closes_today") today.push({ ...item, when: "Last day today", color: RED, order: 0 });
@@ -103,13 +112,13 @@ export default function AttentionScreen() {
     }
     const sorted = (list: Item[]) => list.sort((a, b) => a.order - b.order);
     const g = [
-      { id: "today", label: "Visits today", tint: BLUE, action: "Open", items: sorted(today) },
+      { id: "today", label: "Visits today", tint: BLUE, action: "Update", items: sorted(today) },
       { id: "overdue", label: "Overdue visits", tint: RED, action: "Update", items: sorted(overdue) },
       { id: "questions", label: "Questions to answer", tint: AMBER, action: "Answer", items: questions },
     ];
     const items = g.flatMap((x) => x.items);
-    return { groups: g, total: items.length + asked.length + replaced.length, patients: new Set(items.map((i) => i.patientId).filter(Boolean)).size };
-  }, [asked.length, data, older, replaced.length, staff]);
+    return { groups: g, total: items.length + asked.length + replaced.length + others.length, patients: new Set(items.map((i) => i.patientId).filter(Boolean)).size };
+  }, [asked.length, data, older, others.length, replaced.length, staff]);
 
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
   const openPatient = (id: string, brief: boolean) =>
@@ -117,7 +126,8 @@ export default function AttentionScreen() {
 
   return (
     <ScreenContainer>
-      <ScreenHeader eyebrow={total ? [count(total, "item"), patients ? count(patients, "patient") : ""].filter(Boolean).join(" · ") : "Clinical"} title="Needs Attention" />
+      {crc ? <TabHeader title="Needs Attention" />
+        : <ScreenHeader eyebrow={total ? [count(total, "item"), patients ? count(patients, "patient") : ""].filter(Boolean).join(" · ") : "Clinical"} title="Needs Attention" />}
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator color={colors.primary} />
@@ -156,7 +166,7 @@ export default function AttentionScreen() {
                   disabled={item.readOnly}
                   accessibilityRole={item.readOnly ? "text" : "button"}
                   accessibilityLabel={`${item.readOnly ? "" : `${g.action}: `}${item.patient}, ${item.what}, ${item.when}`}
-                  onPress={() => item.target ? setTarget(item.target) : openPatient(item.patientId, false)}
+                  onPress={() => item.target ? setTarget(item.target) : item.older ? setOlderTarget(item.older) : openPatient(item.patientId, false)}
                   style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.background }]}
                 >
                   <View style={{ flex: 1, minWidth: 0 }}>
@@ -164,6 +174,7 @@ export default function AttentionScreen() {
                     <Text style={styles.what}>{item.what}</Text>
                     {!!item.when && <Text style={[styles.when, { color: item.color }]}>{item.when}</Text>}
                     {!!item.under && <Text style={styles.under} numberOfLines={1}>{item.under}</Text>}
+                    {!!item.pi && <Text style={styles.under}>{`PI: ${item.pi}`}</Text>}
                   </View>
                   {!item.readOnly && <View style={[styles.button, { backgroundColor: `${g.tint}14` }]}><Text style={[styles.buttonText, { color: g.tint }]}>{g.action}</Text></View>}
                 </Pressable>
@@ -199,6 +210,20 @@ export default function AttentionScreen() {
                 problem={x.problem} name={x.name || "this person"} asker={x.asker || "They"} onAnswered={load} />)}
             </View>
           )}
+          {!!others.length && (
+            <View style={styles.card} testID="attention-other">
+              <View style={styles.head}>
+                <Text style={[styles.label, { color: BLUE }]}>Other</Text>
+                <View style={[styles.badge, { backgroundColor: BLUE }]}><Text style={styles.badgeText}>{others.length}</Text></View>
+              </View>
+              {others.map((x) => <Pressable key={x.id} testID={`attention-${x.id}`} accessibilityRole="button" accessibilityLabel={`Open: ${x.title}`}
+                onPress={() => router.push("/(app)/ownership-transfer")}
+                style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.background }]}>
+                <View style={{ flex: 1, minWidth: 0 }}><Text style={styles.patient}>{x.title}</Text><Text style={styles.what}>{x.subtitle}</Text></View>
+                <View style={[styles.button, { backgroundColor: `${BLUE}14` }]}><Text style={[styles.buttonText, { color: BLUE }]}>Open</Text></View>
+              </Pressable>)}
+            </View>
+          )}
         </ScrollView>
       )}
       {crc && <PiBottomNav active="actions" calendarRole="crc" role="crc" />}
@@ -210,6 +235,9 @@ export default function AttentionScreen() {
           onFullSchedule={() => { const id = target.patientId; setTarget(null); openPatient(id, true); }}
         />
       )}
+      {!!olderTarget && <OlderVisitSheet key={olderTarget.id} target={olderTarget} onClose={() => setOlderTarget(null)}
+        onSaved={(r) => { say(r.title, { detail: r.detail }); setOlderTarget(null); void load(); }}
+        onFullSchedule={() => { const id = olderTarget.patientId; setOlderTarget(null); openPatient(id, false); }} />}
     </ScreenContainer>
   );
 }

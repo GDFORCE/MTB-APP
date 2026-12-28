@@ -80,7 +80,7 @@ def test_a_reason_is_asked_only_when_one_is_needed():
         moved["inputs"]["day1_date"] = [{"value": day(-27), "date": day(-27)}]
         r = await save(moved, reason="")
         assert r.json()["detail"]["reason_needed"]["changes"] == [
-            {"what": "Day1 date", "was": vr.words(day(-28)), "now": vr.words(day(-27))}]
+            {"what": "Day 1 date", "was": vr.words(day(-28)), "now": vr.words(day(-27))}]
 
         # A mark that the patient left is free; taking it back is not.
         assert (await save({**rec, "left": {"how": "withdrawn", "date": day(-2)}})).status_code == 200

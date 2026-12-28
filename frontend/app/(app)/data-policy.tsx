@@ -4,6 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { X, ShieldCheck } from "lucide-react-native";
 import { colors, spacing } from "@/src/theme/tokens";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { Eyebrow, H1, Body, Small, Card } from "@/src/components/ui";
 
 const SECTIONS = [
@@ -38,6 +39,7 @@ export default function DataPolicy() {
           <X size={22} color={colors.foreground} />
         </Pressable>
       </View>
+      <MessageAnchor />
       <ScrollView contentContainerStyle={{ padding: spacing.md, paddingBottom: spacing.xxl, gap: spacing.sm }}>
         <Card style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           <ShieldCheck size={20} color={colors.success} />

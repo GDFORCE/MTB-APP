@@ -8,6 +8,8 @@ export type ProgramPatient = {
   version: number; revision: number; latest: { version: number; status: string } | null;
   enrolment: Omit<ProgramEnrolment, "version" | "status" | "problem"> | null; record: ProgramRecord;
   schedule: ProgramResult;
+  /** The PI this patient is seen by; sent to a coordinator only. */
+  pi?: string;
   /** Why visits were changed, late or missed; only the patient's PI and CRC get them. */
   reasons?: Reason[];
   /** A blinded trial: the treatment group is not in this record. */

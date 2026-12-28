@@ -5,6 +5,7 @@ import {
 import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ArrowLeft, ArrowRight, X } from "lucide-react-native";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { fonts } from "@/src/theme/tokens";
 import { FOCUS as G } from "./focus";
@@ -13,11 +14,17 @@ import { FOCUS as G } from "./focus";
  * One step of a guided flow: header, "Step n of m" with a progress bar, a short eyebrow and heading,
  * the step's content and a footer for its one main action.
  */
-export function FlowScreen({ title, step, steps, eyebrow, heading, sub, onBack, right, footer, children, scrollRef }: {
+export function FlowScreen({ title, step, steps, eyebrow, heading, sub, onBack, right, footer, children, scrollRef, pinned }: {
   title: string; step?: number; steps?: number; eyebrow?: string; heading?: string; sub?: string;
   onBack?: () => void; right?: React.ReactNode; footer?: React.ReactNode; children?: React.ReactNode;
   scrollRef?: React.RefObject<ScrollView | null>;
+  /** For a page that is a list: the step and heading (smaller) and this stay in place, and only the list scrolls. */
+  pinned?: React.ReactNode;
 }) {
+  const progress = !!step && !!steps && <>
+    <Text style={s.count}>Step {step} of {steps}</Text>
+    <View style={s.track}><View style={[s.fill, { width: `${(step / steps) * 100}%` }]} /></View>
+  </>;
   return <SafeAreaView style={s.screen} edges={["top", "bottom"]}>
     <View style={s.header}>
       <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={onBack} disabled={!onBack} hitSlop={12}
@@ -28,15 +35,20 @@ export function FlowScreen({ title, step, steps, eyebrow, heading, sub, onBack, 
       <OfflineSign size={30} style={{ marginHorizontal: 6 }} />
       <View style={[s.side, right ? s.sideRight : null]}>{right}</View>
     </View>
+    <MessageAnchor />
     <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>
-      <ScrollView ref={scrollRef} contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
-        {!!step && !!steps && <>
-          <Text style={s.count}>Step {step} of {steps}</Text>
-          <View style={s.track}><View style={[s.fill, { width: `${(step / steps) * 100}%` }]} /></View>
+      {pinned !== undefined && <View style={s.pinned}>
+        {progress}
+        {!!heading && <Text style={s.pinnedHeading}>{heading}</Text>}
+        {pinned}
+      </View>}
+      <ScrollView ref={scrollRef} style={s.flex} contentContainerStyle={pinned !== undefined ? s.listBody : s.body} keyboardShouldPersistTaps="handled">
+        {pinned === undefined && <>
+          {progress}
+          {!!eyebrow && <Text style={[s.eyebrow, !step && { marginTop: 0 }]}>{eyebrow}</Text>}
+          {!!heading && <Text style={[s.heading, !step && !eyebrow && { marginTop: 0 }]}>{heading}</Text>}
+          {!!sub && <Text style={s.sub}>{sub}</Text>}
         </>}
-        {!!eyebrow && <Text style={[s.eyebrow, !step && { marginTop: 0 }]}>{eyebrow}</Text>}
-        {!!heading && <Text style={[s.heading, !step && !eyebrow && { marginTop: 0 }]}>{heading}</Text>}
-        {!!sub && <Text style={s.sub}>{sub}</Text>}
         {children}
       </ScrollView>
       {!!footer && <View style={s.footer}>{footer}</View>}
@@ -99,6 +111,9 @@ const s = StyleSheet.create({
   sideRight: { width: 96, alignItems: "flex-end" },
   title: { flex: 1, textAlign: "center", color: G.ink, fontFamily: fonts.semibold, fontSize: 16 },
   body: { paddingHorizontal: 24, paddingTop: 24, paddingBottom: 32 },
+  pinned: { paddingHorizontal: 24, paddingTop: 16, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: G.softLine, backgroundColor: G.bg },
+  pinnedHeading: { color: G.ink, fontFamily: fonts.semibold, fontSize: 22, lineHeight: 28, letterSpacing: -0.3, marginTop: 16 },
+  listBody: { paddingHorizontal: 24, paddingTop: 16, paddingBottom: 24 },
   count: { color: G.accent, fontFamily: fonts.medium, fontSize: 13 },
   track: { height: 3, borderRadius: 2, backgroundColor: G.track, marginTop: 12, overflow: "hidden" },
   fill: { height: "100%", backgroundColor: G.accent },

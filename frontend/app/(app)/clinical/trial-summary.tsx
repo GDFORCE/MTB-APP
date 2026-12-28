@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   ActivityIndicator,
@@ -74,7 +74,7 @@ import {
 import { colors, fonts, shadows } from "@/src/theme/tokens";
 import { MessageAnchor, MessageLayer } from "@/src/components/MessageLayer";
 import { refused, say } from "@/src/lib/messages";
-import { FUNNEL, studyState } from "@/src/features/patient/studyState";
+import { FUNNEL, onlyHospital, studyState } from "@/src/features/patient/studyState";
 import { AddPeopleSheet } from "@/src/features/trial-team/AddPeopleSheet";
 import { TeamCards } from "@/src/features/trial-team/TeamCards";
 import { NOBODY, type TeamMember } from "@/src/features/trial-team/words";
@@ -179,6 +179,8 @@ type Version = {
   created_by_name?: string;
   document_name?: string;
 };
+
+const REMOVED_HERE = "Your hospital was removed from this trial. You keep your patients here. No new patients can be added.";
 
 const EMPTY_FUNNEL: RecruitmentFunnel = {
   screened: 0,
@@ -333,10 +335,6 @@ export default function TrialSummary() {
   useReconnect(load);
 
   const target = Number(trial?.target_enrollment || 0);
-  const protocolDocument = useMemo(
-    () => documents.find((document) => document.kind === "protocol") || documents.find((document) => /protocol/i.test(document.name)),
-    [documents],
-  );
   const sponsorLike = user?.role === "sponsor" || user?.role === "cro";
   const viewOnly = trial?.access === "view";
   const reader = { sponsorLike, smo: trial?.own_org_type === "smo", hasSponsor: !!trial?.has_sponsor };
@@ -344,6 +342,7 @@ export default function TrialSummary() {
   // Hospital people see and count only their own organization's patients, unless the owner shared the trial with their
   // organization; then its administrators see all of it.
   const ownOnly = !sponsorLike && !(viewOnly && !!trial?.shared_by && (!staff || !!user?.org_admin));
+  const single = onlyHospital(recruitment);
   // A shared trial and an archived one are only to read.
   const works = !viewOnly && !trial?.archived;
   // The administrator of a hospital or an SMO adds patients and files too, as in their console.
@@ -417,11 +416,7 @@ export default function TrialSummary() {
     }
   };
 
-  const download = async (document = protocolDocument) => {
-    if (!document) {
-      refused("The protocol file is not in this trial's documents yet.");
-      return;
-    }
+  const download = async (document: UploadedFile) => {
     setDownloading(document.id);
     try {
       await downloadFile(document);
@@ -547,6 +542,17 @@ export default function TrialSummary() {
     );
   }
 
+  const mayMarkBlinded = !!blind && !blind.blinded && blind.canMark && blind.possible;
+  const inMenu = canEdit || !!trial.whole_trial || !!briefSaved || mayMarkBlinded;      // an empty menu has no button
+  const addSite = sponsorLike && works && user?.org_admin ? (
+    <Pressable
+      testID="add-site"
+      onPress={() => router.push({ pathname: "/(app)/sponsor/sites", params: { add: "1", trialId: trial.id } })}
+      style={s.inlineAction}
+    >
+      <Text style={s.inlineActionText}>Add Site</Text>
+    </Pressable>
+  ) : undefined;
   return (
     <View style={s.page}>
       <SafeAreaView edges={["top"]} style={s.header}>
@@ -557,7 +563,7 @@ export default function TrialSummary() {
           <Text numberOfLines={1} style={s.headerTitle}>{trial.protocol_id}</Text>
         </View>
         <OfflineSign size={32} />
-        <Pressable
+        {!inMenu ? <View style={s.headerAction} /> : <Pressable
           testID="trial-actions-menu"
           accessibilityLabel="Trial actions"
           accessibilityState={{ expanded: showActions }}
@@ -566,7 +572,7 @@ export default function TrialSummary() {
           style={s.headerAction}
         >
           <MoreVertical size={20} color={colors.white} />
-        </Pressable>
+        </Pressable>}
       </SafeAreaView>
       <MessageAnchor />
 
@@ -643,6 +649,16 @@ export default function TrialSummary() {
           </View>
         </Entrance>
 
+        {single ? (
+        <Entrance index={1} reduced={reducedMotion}>
+          <Section title="Recruitment" icon={Target} action={addSite}>
+            <SiteHead site={single} />
+            {!!target && <View style={s.metrics}><Metric label="Sample Size" value={String(target)} /></View>}
+            <Funnel data={recruitment.recruitment} />
+            {trial.removed_here && !sponsorLike ? <Empty text={REMOVED_HERE} /> : null}
+          </Section>
+        </Entrance>
+        ) : <>
         <Entrance index={1} reduced={reducedMotion}>
           <Section title={ownOnly ? "Recruitment · Your organization" : "Recruitment · Across All Sites"} icon={Target}>
             <View style={s.metrics}>
@@ -657,48 +673,19 @@ export default function TrialSummary() {
           <Section
             title="Sites · Recruitment Status"
             icon={MapPin}
-            action={sponsorLike && works && user?.org_admin ? (
-              <Pressable
-                testID="add-site"
-                onPress={() => router.push({ pathname: "/(app)/sponsor/sites", params: { add: "1", trialId: trial.id } })}
-                style={s.inlineAction}
-              >
-                <Text style={s.inlineActionText}>Add Site</Text>
-              </Pressable>
-            ) : undefined}
+            action={addSite}
           >
             {recruitment.sites.length ? recruitment.sites.map((site) => (
               <View key={site.id} style={s.siteCard}>
-                <View style={s.between}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={s.siteName}>{site.name}</Text>
-                    {!![site.address, site.city, site.state].filter(Boolean).length && (
-                      <View style={s.siteLocationRow}>
-                        <MapPin size={11} color={colors.mutedFg} />
-                        <Text style={s.siteMeta}>{[site.address, site.city, site.state].filter(Boolean).join(", ")}</Text>
-                      </View>
-                    )}
-                    {site.unclear ? <Text style={s.siteMeta}>Check the PI and the coordinator of these patients.</Text>
-                      : site.pi_names ? <>
-                        <Text style={s.siteMeta}>PI: {site.pi_names.join(", ") || "none yet"}</Text>
-                        {site.pi_names.length === 1 && !!site.pi_email && <Text style={s.siteMeta}>{site.pi_email}</Text>}
-                        <Text style={s.siteMeta}>Coordinator: {site.crc_names?.join(", ") || "none yet"}</Text>
-                      </> : <>
-                        <Text style={s.siteMeta}>PI: {site.pi_name || "Not assigned"}{site.department ? `        Dept: ${site.department}` : ""}</Text>
-                        {!!site.pi_email && <Text style={s.siteMeta}>{site.pi_email}</Text>}
-                      </>}
-                  </View>
-                  {!!peopleAt(site) && (
-                    <View style={s.sitePeoplePill}><Users size={11} color={colors.primaryDeep} /><Text style={s.sitePeopleText}>{peopleAt(site)}</Text></View>
-                  )}
-                </View>
+                <SiteHead site={site} />
                 <Funnel data={site.recruitment || EMPTY_FUNNEL} compact />
               </View>
             )) : <Empty text={ownOnly ? "Your organization has no site in this trial yet." : "No trial sites are assigned yet."} />}
-            {trial.removed_here && !sponsorLike ? <Empty text="Your hospital was removed from this trial. You keep your patients here. No new patients can be added." /> : null}
+            {trial.removed_here && !sponsorLike ? <Empty text={REMOVED_HERE} /> : null}
             {recruitment.removed_sites?.length ? <RemovedSites trialId={trial.id} sites={recruitment.removed_sites} onChanged={load} /> : null}
           </Section>
         </Entrance>
+        </>}
 
         <Entrance index={3} reduced={reducedMotion}>
           <Section
@@ -940,25 +927,14 @@ export default function TrialSummary() {
           </Section>
         </Entrance>
 
-        <Entrance index={7} reduced={reducedMotion}>
+        {canEdit && <Entrance index={7} reduced={reducedMotion}>
           <View style={s.actions}>
-            {canEdit && (
-              <Pressable testID="edit-trial" onPress={openEdit} style={s.secondaryButton}>
-                <Pencil size={16} color={colors.primary} />
-                <Text style={s.secondaryButtonText}>Edit Trial</Text>
-              </Pressable>
-            )}
-            <Pressable
-              testID="download-protocol"
-              onPress={() => download()}
-              disabled={!!downloading}
-              style={[s.secondaryButton, !!downloading && s.disabled]}
-            >
-              <Download size={16} color={colors.primary} />
-              <Text style={s.secondaryButtonText}>Download Protocol</Text>
+            <Pressable testID="edit-trial" onPress={openEdit} style={s.secondaryButton}>
+              <Pencil size={16} color={colors.primary} />
+              <Text style={s.secondaryButtonText}>Edit Trial</Text>
             </Pressable>
           </View>
-        </Entrance>
+        </Entrance>}
       </ScrollView>
 
       {whole && !!trial.whole_trial && <WholeTrial trialId={trial.id} onClose={() => setWhole(false)} />}
@@ -988,14 +964,6 @@ export default function TrialSummary() {
                 <Text style={s.actionMenuText}>Edit</Text>
               </Pressable>
             )}
-            <Pressable
-              accessibilityRole="menuitem"
-              onPress={() => { setShowActions(false); void download(); }}
-              style={s.actionMenuItem}
-            >
-              <Download size={16} color={colors.mutedFg} />
-              <Text style={s.actionMenuText}>Download</Text>
-            </Pressable>
             {!!trial.whole_trial && <Pressable
               testID="open-whole-trial"
               accessibilityRole="menuitem"
@@ -1014,7 +982,7 @@ export default function TrialSummary() {
               <CalendarX2 size={16} color={colors.mutedFg} />
               <Text style={s.actionMenuText}>Deviations</Text>
             </Pressable>}
-            {!!blind && !blind.blinded && blind.canMark && blind.possible && <Pressable
+            {mayMarkBlinded && <Pressable
               testID="open-blinding"
               accessibilityRole="menuitem"
               onPress={() => { setShowActions(false); openBlinding(); }}
@@ -1182,6 +1150,35 @@ function Metric({ label, value }: { label: string; value: string }) {
     <View style={s.metric}>
       <Text style={s.metricValue}>{value}</Text>
       <Text style={s.metricLabel}>{label}</Text>
+    </View>
+  );
+}
+
+/** A hospital: its name, place, PI and coordinator. */
+function SiteHead({ site }: { site: RecruitmentPayload["sites"][number] }) {
+  return (
+    <View style={s.between}>
+      <View style={{ flex: 1 }}>
+        <Text style={s.siteName}>{site.name}</Text>
+        {!![site.address, site.city, site.state].filter(Boolean).length && (
+          <View style={s.siteLocationRow}>
+            <MapPin size={11} color={colors.mutedFg} />
+            <Text style={s.siteMeta}>{[site.address, site.city, site.state].filter(Boolean).join(", ")}</Text>
+          </View>
+        )}
+        {site.unclear ? <Text style={s.siteMeta}>Check the PI and the coordinator of these patients.</Text>
+          : site.pi_names ? <>
+            <Text style={s.siteMeta}>PI: {site.pi_names.join(", ") || "none yet"}</Text>
+            {site.pi_names.length === 1 && !!site.pi_email && <Text style={s.siteMeta}>{site.pi_email}</Text>}
+            <Text style={s.siteMeta}>Coordinator: {site.crc_names?.join(", ") || "none yet"}</Text>
+          </> : <>
+            <Text style={s.siteMeta}>PI: {site.pi_name || "Not assigned"}{site.department ? `        Dept: ${site.department}` : ""}</Text>
+            {!!site.pi_email && <Text style={s.siteMeta}>{site.pi_email}</Text>}
+          </>}
+      </View>
+      {!!peopleAt(site) && (
+        <View style={s.sitePeoplePill}><Users size={11} color={colors.primaryDeep} /><Text style={s.sitePeopleText}>{peopleAt(site)}</Text></View>
+      )}
     </View>
   );
 }
