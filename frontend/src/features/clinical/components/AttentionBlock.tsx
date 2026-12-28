@@ -1,16 +1,16 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import { AlertTriangle, CalendarClock, CheckCircle2, HelpCircle, KeyRound } from "lucide-react-native";
+import { AlertTriangle, CalendarClock, CalendarSync, CheckCircle2, HelpCircle, UserPlus } from "lucide-react-native";
 import { AttentionKind, AttentionRow } from "../attention";
 
-const RED = "#C23030", AMBER = "#8F5500", BLUE = "#1B5FC1", GREEN = "#1E7A46";
+const RED = "#C23030", AMBER = "#8F5500", BLUE = "#1B5FC1";
 const LOOK: Record<AttentionKind, { color: string; icon: any }> = {
   window_closes_today: { color: RED, icon: AlertTriangle },
   overdue_visit: { color: RED, icon: AlertTriangle },
   brief_decision: { color: AMBER, icon: HelpCircle },
   visit_today: { color: BLUE, icon: CalendarClock },
-  trial_access_request: { color: AMBER, icon: KeyRound },
-  trial_access_allowed: { color: GREEN, icon: KeyRound },
+  team_request: { color: AMBER, icon: UserPlus },
+  schedule_confirm: { color: BLUE, icon: CalendarSync },
 };
 
 export function AttentionBlock({ rows, summary, onOpen }: {

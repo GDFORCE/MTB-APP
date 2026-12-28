@@ -38,6 +38,10 @@ def _day(value: Any, what: str) -> str:
         raise RecordError(f"{what}: {value} is not a real date") from error
 
 
+#: For the other record checks (brief_service).
+day = _day
+
+
 def _value(value: Any, spec: dict[str, Any], what: str) -> Any:
     kind = str(spec.get("type") or "").strip().lower()
     if kind in DATE_TYPES:
@@ -69,6 +73,11 @@ def _value(value: Any, spec: dict[str, Any], what: str) -> Any:
     return text
 
 
+#: How a patient left the study, as the PI or CRC chose it: they did not pass screening, withdrew, or
+#: stopped coming.
+LEFT = ("screen_fail", "withdrawn", "dropout")
+
+
 def clean_record(vmap: dict[str, Any], raw: Any) -> dict[str, Any]:
     """What may be stored for a participant: only the rule book's inputs and visits, real dates, values of the input's
     type (a choice from its choices), nothing filled in. The day the schedule is worked out for ("asOf") is never
@@ -78,7 +87,8 @@ def clean_record(vmap: dict[str, Any], raw: Any) -> dict[str, Any]:
     inputs = {k: v for k, v in (vmap.get("inputs") or {}).items() if not v.get("removed")}
     visit_ids = ids(vmap, "visits")
     out: dict[str, Any] = {"inputs": {}, "visits": {}}
-    for iid, entries in (raw.get("inputs") or {}).items():
+
+    def answers(iid: str, entries: Any) -> list:
         if iid not in inputs:
             raise RecordError(f"{iid} is not something this protocol records")
         if not isinstance(entries, list) or len(entries) > LIMITS["entries"]:
@@ -97,7 +107,10 @@ def clean_record(vmap: dict[str, Any], raw: Any) -> dict[str, Any]:
                     raise RecordError(f"{name} #{n}: time as HH:MM")
                 item["time"] = str(entry["time"])
             clean.append(item)
-        if clean:
+        return clean
+
+    for iid, entries in (raw.get("inputs") or {}).items():
+        if clean := answers(iid, entries):
             out["inputs"][iid] = clean
     for vid, occurrences in (raw.get("visits") or {}).items():
         if vid not in visit_ids:
@@ -127,13 +140,43 @@ def clean_record(vmap: dict[str, Any], raw: Any) -> dict[str, Any]:
             clean.append(item)
         if clean:
             out["visits"][vid] = sorted(clean, key=lambda o: o["n"])
+    left = raw.get("left")
+    if left:
+        if not isinstance(left, dict) or left.get("how") not in LEFT:
+            raise RecordError("How the patient left the study is screen_fail, withdrawn or dropout")
+        item = {"how": left["how"], "date": _day(left.get("date"), "The day the patient left the study")}
+        event = left.get("event")
+        if event and event not in inputs:
+            raise RecordError(f"{event} is not something this protocol records")
+        # The protocol's event it was saved with was removed afterwards: the patient did not leave after all.
+        if not event or event in out["inputs"]:
+            out["left"] = item | ({"event": event} if event else {})
+            # The answers of that event as they were before the patient left, so that an undo puts them back exactly.
+            if event and isinstance(left.get("before"), dict):
+                out["left"]["before"] = {iid: answers(iid, entries) for iid, entries in left["before"].items()}
     return out
+
+
+def last_missed(result: dict[str, Any]) -> str:
+    """The day of the study's last visit when that visit was marked missed, else "" (2026-12-27, owner: such a patient has
+    not completed the study). Only while nothing is planned or waiting any more; a missed visit in the middle says nothing."""
+    rows = [e for e in result.get("visits") or [] if e.get("status") in LIVE]
+    if result.get("error") or any(e.get("status") in ("planned", "waiting") for e in rows):
+        return ""
+
+    def day(e: dict[str, Any]) -> str:
+        return str(e.get("date") or e.get("latest") or e.get("earliest") or "")[:10]
+
+    past = [e for e in rows if e.get("status") in ("done", "missed") and day(e)]
+    last = max(past, key=lambda e: (day(e), e["status"] == "done"), default=None)
+    return day(last) if last and last["status"] == "missed" else ""
 
 
 def summary(result: dict[str, Any]) -> dict[str, Any]:
     """Status and next visit in the shape every patient list shows."""
     if result.get("error"):
-        return {"status": "no_visits", "next_visit": None, "error": result["error"]}
+        gone = result.get("studyState") or ("ended" if result.get("left") else "no_visits")
+        return {"status": gone, "next_visit": None, "error": result["error"]}
     as_of = result.get("asOf") or date.today().isoformat()
     entries = [e for e in result.get("visits") or [] if e.get("status") in LIVE]
 
@@ -144,15 +187,15 @@ def summary(result: dict[str, Any]) -> dict[str, Any]:
                      key=lambda e: str(e.get("date") or e.get("earliest")))
     overdue = [e for e in planned if last_day(e) and last_day(e) < as_of]
     upcoming = [e for e in planned if not (last_day(e) and last_day(e) < as_of)]
-    if result.get("ended"):
+    if result.get("ended") or result.get("left"):
         still = any(e.get("status") in ("planned", "waiting") for e in entries)
-        status = "completed" if result.get("finished") and not still else "ended"
+        status = "completed" if result.get("finished") and not still and not result.get("left") else "ended"
     elif overdue:
         status = "overdue"
     elif not entries:
         status = "no_visits"
     elif not any(e.get("status") in ("planned", "waiting") for e in entries):
-        status = "completed"
+        status = "last_missed" if last_missed(result) else "completed"
     else:
         status = "active"
     nxt = (upcoming or overdue or [None])[0]

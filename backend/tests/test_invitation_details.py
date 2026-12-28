@@ -28,7 +28,7 @@ def test_the_sponsor_never_gets_who_the_patient_is(codes, mail):
     async def flow():
         async with client() as cli:
             sponsor, site = await join(cli, codes), await hospital(cli, codes, role='PI')
-            trial = await trial_of(cli, site, sponsor=sponsor['user']['organization'])
+            trial = await trial_of(cli, sponsor)
             phone, email, pid = mobile(), address(), str(uuid.uuid4())
             await server.db.patients.insert_one({
                 'id': pid, 'trial_id': trial['id'], 'pi_id': site['user']['id'], 'full_name': 'Asha Rao', 'phone': phone,

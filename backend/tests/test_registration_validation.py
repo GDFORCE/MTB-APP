@@ -464,10 +464,6 @@ def test_email_invitee_verifies_phone_only(monkeypatch):
                     'registration_id': registration_id,
                     'phone_otp': delivered[0][2],
                 })
-                password_too_early = await cli.post('/api/auth/register/complete', json={
-                    'registration_id': registration_id,
-                    'password': 'Password1!',
-                })
                 saved = await cli.post('/api/auth/register/security-questions', json={
                     'registration_id': registration_id,
                     'security_questions': [
@@ -478,8 +474,6 @@ def test_email_invitee_verifies_phone_only(monkeypatch):
                 })
             assert verified.status_code == 200, verified.text
             assert verified.json()['verified'] is True
-            assert password_too_early.status_code == 400
-            assert 'security questions' in password_too_early.json()['detail'].lower()
             assert saved.status_code == 200, saved.text
             pending_after_questions = await server.db.pending_registrations.find_one(
                 {'id': registration_id},
@@ -500,13 +494,8 @@ def test_email_invitee_verifies_phone_only(monkeypatch):
     run(flow())
 
 
-def test_self_registration_also_requires_security_questions_before_password(monkeypatch):
-    """Every registration path — not just invited ones — verifies contact
-    details, then answers security questions, then sets a password.
-
-    /auth/register/security-questions used to hard-require an invitation_id,
-    and /auth/register/complete only enforced security_questions_completed
-    for invited registrations. Both gates now apply uniformly."""
+def test_older_apps_may_still_send_security_questions_before_the_password(monkeypatch):
+    """The app asks no security questions since 2026-12-28 (owner); an older app that does is not refused."""
     org_name = f'SelfReg Order {RUN_ID} {uuid.uuid4().hex[:6]}'
     delivered = []
 
@@ -546,10 +535,6 @@ def test_self_registration_also_requires_security_questions_before_password(monk
                     'phone_otp': phone_code,
                     'email_otp': email_code,
                 })
-                password_too_early = await cli.post('/api/auth/register/complete', json={
-                    'registration_id': registration_id,
-                    'password': 'Password1!',
-                })
                 saved = await cli.post('/api/auth/register/security-questions', json={
                     'registration_id': registration_id,
                     'security_questions': [
@@ -560,10 +545,6 @@ def test_self_registration_also_requires_security_questions_before_password(monk
                 })
             assert verified.status_code == 200, verified.text
             assert verified.json()['verified'] is True
-            # Before this fix, a self-registration was never blocked here (the
-            # invitation_id-only check let it straight through); now it is.
-            assert password_too_early.status_code == 400
-            assert 'security questions' in password_too_early.json()['detail'].lower()
             # Before this fix, this call was rejected outright for any
             # non-invited registration ("must be submitted during registration").
             assert saved.status_code == 200, saved.text

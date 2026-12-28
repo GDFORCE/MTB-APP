@@ -6,27 +6,29 @@
 //   retry ....... POST  /admin/notifications/{id}/retry   (Failed only)
 // Delivery metadata only — message content and patient identity are protected
 // server-side (recipients arrive already masked).
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, Animated,
+  View, ScrollView, Pressable, StatusBar, Text as RNText,
   ActivityIndicator, StyleSheet,
 } from "react-native";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, RefreshCw, Smartphone, MessageSquare, Mail, Bell, CheckCircle,
+  RefreshCcw, RefreshCw, Smartphone, MessageSquare, Mail, Bell, CheckCircle,
   XCircle, Clock,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
-import { Loading, ErrorCard, EmptyCard, Toast, ChipRow, st } from "./users";
+import { MenuButton } from "./_layout";
+import { Loading, ErrorCard, EmptyCard, ChipRow, st } from "./users";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
 
 type Stats = {
   total?: number;
   by_status?: { delivered?: number; failed?: number; pending?: number };
-  by_channel?: { push?: number; sms?: number; email?: number };
+  by_channel?: { push?: number; sms?: number; email?: number; "in-app"?: number };
   failures_24h?: number;
 };
 type Delivery = {
@@ -68,7 +70,6 @@ function statusIcon(status?: string) {
 }
 
 export default function AdminNotificationMonitoring() {
-  const { open } = useAdminDrawer();
   const [stats, setStats] = useState<Stats | null>(null);
   const [log, setLog] = useState<Delivery[]>([]);
   const [loading, setLoading] = useState(true);
@@ -78,19 +79,6 @@ export default function AdminNotificationMonitoring() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [channelFilter, setChannelFilter] = useState("all");
   const [busyId, setBusyId] = useState<string | null>(null);
-
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   const load = useCallback(async () => {
     setError(null);
@@ -106,6 +94,7 @@ export default function AdminNotificationMonitoring() {
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   const filteredLog = log.filter((d) => {
@@ -125,10 +114,10 @@ export default function AdminNotificationMonitoring() {
     setBusyId(d.id);
     try {
       await api.post(`/admin/notifications/${d.id}/retry`);
-      showToast("Retry queued");
+      say("Retry queued");
       await load();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't retry delivery"));
+      refused(errMsg(e, "Couldn't retry delivery"));
     } finally { setBusyId(null); }
   };
 
@@ -140,7 +129,7 @@ export default function AdminNotificationMonitoring() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} />
+        <Hero onRefresh={onRefresh} />
         {loading ? (
           <Loading label="Loading notifications…" />
         ) : error ? (
@@ -165,6 +154,7 @@ export default function AdminNotificationMonitoring() {
 
             {tab === "overview" && (
               <View style={{ gap: 12, marginTop: 14 }}>
+                <RNText style={nm.emptyInline}>Messages sent by MTB only. Visit reminders and other notices of the app are not counted here.</RNText>
                 <View style={[st.card, { gap: 12 }]}>
                   <RNText style={nm.cardTitle}>Delivery status</RNText>
                   <StatusBar2 label="Delivered" icon={<CheckCircle size={14} color={C.success} />} value={delivered} total={total} color={C.success} />
@@ -175,6 +165,7 @@ export default function AdminNotificationMonitoring() {
                   <RNText style={nm.cardTitle}>By channel</RNText>
                   <View style={{ flexDirection: "row", gap: 8 }}>
                     <ChannelTile icon={<Smartphone size={18} color={C.info} />} value={stats?.by_channel?.push || 0} label="Push" bg="rgba(45,108,181,0.08)" />
+                    <ChannelTile icon={<Bell size={18} color={C.primary} />} value={stats?.by_channel?.["in-app"] || 0} label="In the app" bg="rgba(16,58,107,0.07)" />
                     <ChannelTile icon={<MessageSquare size={18} color={C.success} />} value={stats?.by_channel?.sms || 0} label="SMS" bg="rgba(30,122,70,0.10)" />
                     <ChannelTile icon={<Mail size={18} color={C.violet} />} value={stats?.by_channel?.email || 0} label="Email" bg="rgba(94,77,178,0.08)" />
                   </View>
@@ -243,17 +234,16 @@ export default function AdminNotificationMonitoring() {
           </View>
         )}
       </ScrollView>
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
 
-function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void }) {
+function Hero({ onRefresh }: { onRefresh: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Notification delivery</RNText>

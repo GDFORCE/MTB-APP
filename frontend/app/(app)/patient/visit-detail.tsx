@@ -1,13 +1,17 @@
+import { twoClocks } from "@/src/lib/clocks";
+import { hospitalZone } from "@/src/lib/today";
 import React, { useCallback, useState } from "react";
 import { View, ScrollView, StyleSheet, ActivityIndicator } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
-import { Calendar as CalIcon, Clock, Building2, Stethoscope, MessageCircle, CheckCircle, Info, FileText, MapPin, UserRound } from "lucide-react-native";
+import { Calendar as CalIcon, Clock, Stethoscope, MessageCircle, CheckCircle, Info, FileText, MapPin, UserRound } from "lucide-react-native";
 import { colors, spacing, radii, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Card, Button } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
 import { visitDays, visitStatus } from "@/src/features/patient/visitStatus";
+import { PLACE_ICON } from "@/src/features/patient/components/PlaceLine";
+import { visitPlace } from "@/src/features/patient/visitPlace";
 import { fetchMyBriefVisit } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 import { useLive } from "@/src/hooks/use-live";
@@ -22,16 +26,17 @@ const fmtEventDate = (d?: string) => {
     ? ""
     : parsed.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
 };
-const fmtTime = (d?: string) => {
+const fmtTime = (d?: string): string | { there: string; here: string } => {
   if (!d) return "";
   const clock = d.match(/[T\s](\d{2}):(\d{2})(?::(\d{2}(?:\.\d+)?))?/);
   if (!clock) return "";
   const rawSeconds = Number(clock[3] || 0);
   if (Number(clock[1]) === 0 && Number(clock[2]) === 0 && rawSeconds === 0) return "";
   const parsed = new Date(d);
-  return Number.isNaN(parsed.getTime())
-    ? ""
-    : parsed.toLocaleTimeString("en-GB", { hour: "numeric", minute: "2-digit", hour12: true });
+  if (Number.isNaN(parsed.getTime())) return "";
+  // The hospital's clock counts; the phone's own is added only where it shows another time (275).
+  const { there, here } = twoClocks(parsed, hospitalZone());
+  return here ? { there, here } : parsed.toLocaleTimeString("en-GB", { hour: "numeric", minute: "2-digit", hour12: true });
 };
 
 export default function VisitDetail() {
@@ -91,8 +96,9 @@ export default function VisitDetail() {
   const protocol = visit.protocol_id || "";
   const eyebrow = protocol ? `My Trial · ${protocol}` : "My Trial";
   const site = visit.location || visit.site || "";
+  const place = visitPlace({ ...visit, site: site || null });
+  const PlaceIcon = place ? PLACE_ICON[place.kind] : null;
   const pi = visit.pi_name || "";
-  const siteLine = [site, pi].filter(Boolean).join(" · ");
   const checklist: string[] = Array.isArray(visit.preparation)
     ? visit.preparation
     : Array.isArray(visit.checklist) ? visit.checklist : [];
@@ -119,19 +125,21 @@ export default function VisitDetail() {
             <View style={s.chip}><Small weight="700" color={colors.primaryFg}>{visitStatus(visit).label}</Small></View>
           </View>
           <H1 color={colors.primaryFg} style={{ marginTop: spacing.sm, fontSize: 20 }}>Visit {visit.visit_number} · {visit.name}</H1>
+          {!!visit.what && <Body testID="visit-what" color={colors.primaryFg} style={{ marginTop: 4 }}>{visit.what}</Body>}
           <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap", marginTop: spacing.sm }}>
             <View style={s.chipSm}><CalIcon size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} weight="700">{fmtScheduleDate(visit.scheduled_date)}</Small></View>
-            {!!scheduledTime && <View style={s.chipSm}><Clock size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} weight="700">{scheduledTime}</Small></View>}
+            {!!scheduledTime && <View style={s.chipSm}><Clock size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} weight="700">{typeof scheduledTime === "string" ? scheduledTime : `${scheduledTime.there} at the hospital`}</Small></View>}
             {!!formatVisitTiming(visit, "") && <View style={s.chipSm}><Small color={colors.primaryFg} weight="700">{formatVisitTiming(visit, "")}</Small></View>}
-            {!!site && <View style={s.chipSm}><Building2 size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} weight="700">{site}</Small></View>}
+            {!!place && !!PlaceIcon && <View testID={`place-${place.kind}`} style={s.chipSm}><PlaceIcon size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} weight="700">{place.label}</Small></View>}
           </View>
+          {typeof scheduledTime !== "string" && <Small testID="time-here" color={colors.primaryFg} style={{ marginTop: 6 }}>{scheduledTime.here}</Small>}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: spacing.sm }}>
             <Info size={14} color={colors.primaryFg} />
             <Small color={colors.primaryFg}>{visitDays(visit) || `Visit window: ${windowLabel}`}</Small>
           </View>
-          {!!siteLine && (
+          {!!pi && (
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: spacing.sm }}>
-              <Stethoscope size={14} color={colors.primaryFg} /><Small color={colors.primaryFg}>{siteLine}</Small>
+              <Stethoscope size={14} color={colors.primaryFg} /><Small color={colors.primaryFg}>{pi}</Small>
             </View>
           )}
         </LinearGradient>
@@ -142,7 +150,7 @@ export default function VisitDetail() {
             <View style={s.detailCell}><Small color={colors.mutedFg}>Protocol ID</Small><Body weight="700">{protocol || "Not available"}</Body></View>
             <View style={s.detailCell}><Small color={colors.mutedFg}>Phase</Small><Body weight="700">{visit.phase || "Not available"}</Body></View>
             <View style={s.detailCell}><Small color={colors.mutedFg}>Indication</Small><Body weight="700">{visit.indication || "Not available"}</Body></View>
-            <View style={s.detailCell}><Small color={colors.mutedFg}>Visit type</Small><Body weight="700">{visit.visit_type || "Not published"}</Body></View>
+            {!!place && <View style={s.detailCell}><Small color={colors.mutedFg}>Where</Small><Body weight="700">{place.label}</Body></View>}
           </View>
           {!!site && <View style={s.contactRow}><MapPin size={16} color={colors.primary} /><View style={{ flex: 1 }}><Body weight="700">{site}</Body><Small color={colors.mutedFg}>Study site</Small></View></View>}
           {!!pi && <View style={s.contactRow}><UserRound size={16} color={colors.primary} /><View style={{ flex: 1 }}><Body weight="700">{pi}</Body><Small color={colors.mutedFg}>Principal Investigator</Small></View></View>}

@@ -54,7 +54,7 @@ def test_a_password_reset_ends_every_session_and_wants_a_new_password(codes):
             assert set(asked.json()) == set(unknown.json())      # nothing tells whether the account exists
             sent = {'recovery_id': asked.json()['recovery_id'], 'otp': codes['email']}
             same = await cli.post('/api/auth/reset', json={**sent, 'new_password': PASSWORD})
-            assert same.status_code == 400 and 'different' in same.json()['detail']
+            assert same.status_code == 400 and 'before' in same.json()['detail']     # one of the last ten
             assert (await cli.post('/api/auth/reset', json={**sent, 'new_password': NEW})).status_code == 200
             assert (await cli.get('/api/auth/me', headers=bearer(who))).status_code == 401
             assert (await cli.post('/api/auth/login', json={'email': email, 'password': NEW})).status_code == 200

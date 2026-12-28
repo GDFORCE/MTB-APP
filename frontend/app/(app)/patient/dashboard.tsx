@@ -24,17 +24,23 @@ import {
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { NewPhone } from "@/src/features/patient/components/NewPhone";
 import { MyTrialsCard } from "@/src/features/patient/components/MyTrialsCard";
 import { activeTrialId, fetchMyTrials, type MyTrials } from "@/src/features/patient/myTrials";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
-import { daysUntil, journey } from "@/src/features/patient/visitStatus";
+import { journey, lateAndNext, visitStatus, whenNext } from "@/src/features/patient/visitStatus";
+import { PlaceLine } from "@/src/features/patient/components/PlaceLine";
+import { greetName } from "@/src/features/clinical/greeting";
+import { FirstSteps } from "@/src/features/guides/FirstSteps";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
+import { today as thisDay } from "@/src/lib/today";
 
 const C = {
   bg: "#F4F6F9", surface: "#EDF1F6", card: "#FFFFFF", fg: "#0F1B2D", muted: "#556275", border: "#DDE3EA",
   primary: "#1B5FC1", primaryDeep: "#0D2A4F", primaryFg: "#FFFFFF",
-  accent: "#0B8074", info: "#2D6CB5", violet: "#5E4DB2", warning: "#B26A00", success: "#1E7A46",
+  accent: "#0B8074", info: "#2D6CB5", violet: "#5E4DB2", warning: "#B26A00", success: "#1E7A46", late: "#C23030",
   dawnFrom: "#2A6FD0", dawnMid: "#1B5FC1", dawnTo: "#0D2A4F",
 };
 const DAWN = [C.dawnFrom, C.dawnMid, C.dawnTo] as const;
@@ -145,16 +151,10 @@ export default function PatientDashboard() {
   useLive(load);
   useReconnect(load);
 
-  const next = [...visits]
-    .filter((visit) => {
-      if (visit.status !== "upcoming" && visit.status !== "scheduled") return false;
-      const scheduled = visit.scheduled_date ? new Date(visit.scheduled_date) : null;
-      return Boolean(scheduled && !Number.isNaN(scheduled.getTime()));
-    })
-    .sort((a, b) => new Date(a.scheduled_date).getTime() - new Date(b.scheduled_date).getTime())[0];
+  const { late, next } = lateAndNext(visits);
   const { pct, text: progress } = journey(visits, undated);
   const fullName = user?.full_name?.trim() || "";
-  const firstName = fullName.split(/\s+/)[0] || "there";
+  const firstName = greetName(fullName) || "there";
   const initials = user?.avatar_initials
     || fullName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase()
     || "?";
@@ -162,7 +162,8 @@ export default function PatientDashboard() {
     ? [trial.protocol_id, trial.condition].filter(Boolean).join(" · ") : "";
   const validNextDate = next?.scheduled_date ? new Date(next.scheduled_date) : null;
   const nextDate = validNextDate && !Number.isNaN(validNextDate.getTime()) ? validNextDate : null;
-  const daysToNext = nextDate ? Math.max(0, daysUntil(next.scheduled_date) ?? 0) : null;
+  const when = nextDate ? whenNext(next) : null;
+  const nextStatus = visitStatus({ status: next?.status, due: !!next?.due || !!when?.open });
   const winStart = next?.window_start ? new Date(next.window_start) : nextDate;
   const winEnd = next?.window_end ? new Date(next.window_end) : nextDate;
   const fmtDay = (d: Date | null) => d && !Number.isNaN(d.getTime())
@@ -172,20 +173,20 @@ export default function PatientDashboard() {
     ? [trial.protocol_id, trial.phase, trial.condition].filter(Boolean).join(" · ") : "";
 
   // Calendar mini (current month)
-  const calendarAnchor = nextDate || new Date();
+  const calendarAnchor = nextDate || thisDay();
   const calendarMonth = new Date(calendarAnchor.getFullYear(), calendarAnchor.getMonth(), 1);
-  const monthVisits: Record<number, "completed" | "upcoming" | "scheduled"> = {};
+  const monthVisits: Record<number, "completed" | "scheduled" | "overdue"> = {};
   visits.forEach(v => {
     if (!v.scheduled_date) return;
     const d = new Date(v.scheduled_date);
     if (Number.isNaN(d.getTime())) return;
     if (d.getMonth() === calendarMonth.getMonth() && d.getFullYear() === calendarMonth.getFullYear()) {
-      if (v.status === "completed" || v.status === "upcoming" || v.status === "scheduled") {
-        monthVisits[d.getDate()] = v.status;
+      if (v.status === "completed" || v.status === "upcoming" || v.status === "scheduled" || v.status === "overdue") {
+        monthVisits[d.getDate()] = v.status === "upcoming" ? "scheduled" : v.status;
       }
     }
   });
-  const today = new Date().getDate();
+  const today = thisDay().getDate();
   const startDay = calendarMonth.getDay();
   const daysInMonth = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0).getDate();
   const cells: (number | null)[] = Array(startDay).fill(null);
@@ -238,10 +239,11 @@ export default function PatientDashboard() {
                 {!!trialLine && <Text style={{ color: "rgba(251,242,232,0.75)", fontSize: 13, marginTop: 4 }}>{trialLine}</Text>}
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <OfflineSign size={40} />
                 <Pressable testID="patient-bell" onPress={() => router.push("/(app)/notifications")} style={pst.iconBtn}>
                   <Bell size={20} color={C.primaryFg} />
                   {unread != null && unread > 0 && (
-                    <View style={pst.bellBadge}><Text style={pst.bellBadgeText}>{unread > 9 ? "9+" : unread}</Text></View>
+                    <View style={pst.bellBadge}><Text style={pst.bellBadgeText}>{unread}</Text></View>
                   )}
                 </Pressable>
                 <Pressable testID="patient-avatar" onPress={() => router.push("/(app)/patient/profile")} style={[pst.iconBtn, { backgroundColor: "rgba(255,255,255,0.20)" }]}>
@@ -255,7 +257,7 @@ export default function PatientDashboard() {
               {loading ? (
                 <View style={pst.ringLoading}><ActivityIndicator color={C.primaryFg} /></View>
               ) : (
-                <Ring pct={pct} size={72} stroke={7} reducedMotion={reducedMotion} />
+                <Ring pct={sources.visits === "error" ? null : pct} size={72} stroke={7} reducedMotion={reducedMotion} />
               )}
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={{ color: "rgba(251,242,232,0.75)", fontSize: 11, fontWeight: "700", letterSpacing: 1.5 }}>YOUR PROGRESS</Text>
@@ -269,7 +271,7 @@ export default function PatientDashboard() {
                         : "No visit schedule has been published"}
                 </Text>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
-                  {sources.visits === "ready" && next && daysToNext != null && <View style={pst.chip}><Text style={pst.chipText}>Next in {daysToNext} {daysToNext === 1 ? "day" : "days"}</Text></View>}
+                  {sources.visits === "ready" && when && <View style={pst.chip}><Text style={pst.chipText}>{`Next visit: ${when.words.charAt(0).toLowerCase()}${when.words.slice(1)}`}</Text></View>}
                 </View>
               </View>
             </View>
@@ -305,6 +307,16 @@ export default function PatientDashboard() {
 
         <MyTrialsCard mine={mine} onChanged={() => void load(true)} />
 
+        {/* ── A visit whose last allowed day has passed: stays here until the study team records it ── */}
+        {!loading && sources.visits === "ready" && late.length > 0 && (
+          <DashboardReveal delay={20} reducedMotion={reducedMotion} style={{ paddingHorizontal: 16, marginTop: 20 }}>
+            <LateVisitCard visit={late[0]} more={late.length - 1} onOpen={() => router.push({ pathname: "/(app)/patient/visit-detail", params: { id: late[0].id } })}
+              onMessage={() => router.push("/(app)/patient/messages")} onAll={() => router.push("/(app)/patient/my-trial")} />
+          </DashboardReveal>
+        )}
+
+        {/* Nothing was ever loaded: the one box above says it. */}
+        {error ? null : <>
         {/* ── 01 · Next visit ── */}
         <DashboardReveal delay={40} reducedMotion={reducedMotion} style={{ paddingHorizontal: 16, marginTop: 20 }}>
           <SectionHead index="01" label="NEXT VISIT" />
@@ -322,9 +334,9 @@ export default function PatientDashboard() {
                 </LinearGradient>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                    <Text style={{ color: C.accent, fontSize: 11, fontWeight: "700", letterSpacing: 1.4 }}>{daysToNext === 0 ? "TODAY" : `IN ${daysToNext} DAYS`}</Text>
-                    <View style={{ paddingHorizontal: 10, paddingVertical: 2, borderRadius: 999, backgroundColor: "rgba(178,106,0,0.15)" }}>
-                      <Text style={{ color: C.warning, fontSize: 11, fontWeight: "700" }}>Upcoming</Text>
+                    <Text style={{ color: C.accent, fontSize: 11, fontWeight: "700", letterSpacing: 1.4 }}>{when?.words.toUpperCase()}</Text>
+                    <View style={{ paddingHorizontal: 10, paddingVertical: 2, borderRadius: 999, backgroundColor: nextStatus.color + "26" }}>
+                      <Text style={{ color: nextStatus.color, fontSize: 11, fontWeight: "700" }}>{nextStatus.label}</Text>
                     </View>
                   </View>
                   <Text style={{ color: C.fg, fontSize: 17, fontWeight: "700", marginTop: 4 }}>Visit {next.visit_number} · {next.name}</Text>
@@ -339,6 +351,7 @@ export default function PatientDashboard() {
                         : "Visit window pending"}
                     </Text>
                   </View>
+                  <PlaceLine visit={next} top={6} />
                 </View>
               </View>
               {!!trialFooter && (
@@ -354,10 +367,10 @@ export default function PatientDashboard() {
           </Pressable>
           ) : (
             <View style={pst.card}>
-              <Text style={{ color: C.fg, fontSize: 14, fontWeight: "700" }}>No upcoming visits</Text>
+              <Text style={{ color: C.fg, fontSize: 14, fontWeight: "700" }}>No more visits planned</Text>
               <Text style={{ color: C.muted, fontSize: 13, marginTop: 4 }}>
                 {visits.length
-                  ? undated ? "More visits will follow. Your study team sets the dates." : "Your remaining visits are completed or not yet scheduled."
+                  ? undated ? "More visits will follow. Your study team sets the dates." : late.length ? "No other visit is planned right now." : "Your remaining visits are completed or not yet scheduled."
                   : "Your study team hasn't published a visit schedule yet."}
               </Text>
             </View>
@@ -392,10 +405,10 @@ export default function PatientDashboard() {
                 <View key={row} style={{ flexDirection: "row", marginBottom: 4 }}>
                   {cells.slice(row * 7, row * 7 + 7).map((day, i) => {
                     const status = day ? monthVisits[day] : undefined;
-                    const isToday = day === today && calendarMonth.getMonth() === new Date().getMonth() && calendarMonth.getFullYear() === new Date().getFullYear();
-                    const bg = status === "completed" ? "rgba(11,128,116,0.12)" : status === "upcoming" ? "rgba(178,106,0,0.15)" : status === "scheduled" ? "rgba(45,108,181,0.10)" : "transparent";
-                    const fg = status === "completed" ? C.accent : status === "upcoming" ? C.warning : status === "scheduled" ? C.info : isToday ? C.info : C.fg;
-                    const dot = status === "completed" ? C.accent : status === "upcoming" ? C.warning : status === "scheduled" ? C.info : "transparent";
+                    const isToday = day === today && calendarMonth.getMonth() === thisDay().getMonth() && calendarMonth.getFullYear() === thisDay().getFullYear();
+                    const bg = status === "overdue" ? "rgba(194,48,48,0.12)" : status === "completed" ? "rgba(11,128,116,0.12)" : status === "scheduled" ? "rgba(45,108,181,0.10)" : "transparent";
+                    const fg = status === "overdue" ? C.late : status === "completed" ? C.accent : status === "scheduled" ? C.info : isToday ? C.info : C.fg;
+                    const dot = status === "overdue" ? C.late : status === "completed" ? C.accent : status === "scheduled" ? C.info : "transparent";
                     return (
                       <View key={i} style={{ flex: 1, aspectRatio: 1, alignItems: "center", justifyContent: "center", marginHorizontal: 2, borderRadius: 12, backgroundColor: bg, borderWidth: !status && isToday ? 1 : 0, borderColor: C.info }}>
                         {day && <Text style={{ fontSize: 12, fontWeight: "600", color: fg }}>{day}</Text>}
@@ -406,9 +419,9 @@ export default function PatientDashboard() {
                 </View>
               ))}
               <View style={{ flexDirection: "row", justifyContent: "center", gap: 16, marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: C.border }}>
-                <Legend color={C.accent} label="Completed" />
-                <Legend color={C.warning} label="Upcoming" />
+                <Legend color={C.accent} label="Done" />
                 <Legend color={C.info} label="Scheduled" />
+                {Object.values(monthVisits).includes("overdue") && <Legend color={C.late} label="Overdue" />}
               </View>
             </View>
           </Pressable>}
@@ -489,9 +502,11 @@ export default function PatientDashboard() {
             )}
           </View>
         </DashboardReveal>
+        </>}
       </ScrollView>
 
       <PatientBottomNav active="home" />
+      {mine?.new_phone ? <NewPhone phone={mine.new_phone} onDone={() => void load(true)} /> : <FirstSteps name={firstName} />}
     </View>
   );
 }
@@ -541,6 +556,51 @@ function StatePanel({
         <RefreshCw size={14} color={C.primary} />
         <Text style={pst.stateActionText}>{action}</Text>
       </Pressable>
+    </View>
+  );
+}
+
+/** "OVERDUE · Visit 3, planned for 24 Dec, window 23 Dec – 25 Dec": what was missed, until when it could take place, and
+ * what to do now (owner, 2026-12-27). */
+function LateVisitCard({ visit, more, onOpen, onMessage, onAll }: {
+  visit: any; more: number; onOpen: () => void; onMessage: () => void; onAll: () => void;
+}) {
+  const day = new Date(visit.scheduled_date);
+  const short = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  return (
+    <View testID="late-visit-card" style={[pst.card, { borderColor: "rgba(194,48,48,0.35)", backgroundColor: "#FFF8F7" }]}>
+      <Pressable accessibilityRole="button" onPress={onOpen} style={{ flexDirection: "row", gap: 16 }}>
+        <View style={[pst.dateBlock, { backgroundColor: C.late }]}>
+          <Text style={{ color: C.primaryFg, fontSize: 26, fontWeight: "700", lineHeight: 28 }}>{day.getDate()}</Text>
+          <Text style={{ color: "rgba(255,255,255,0.85)", fontSize: 11, fontWeight: "700", letterSpacing: 1.4, marginTop: 4 }}>{day.toLocaleString("en-US", { month: "short" }).toUpperCase()}</Text>
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={{ color: C.late, fontSize: 11, fontWeight: "700", letterSpacing: 1.4 }}>OVERDUE</Text>
+          <Text style={{ color: C.fg, fontSize: 17, fontWeight: "700", marginTop: 4 }}>Visit {visit.visit_number} · {visit.name}</Text>
+          <Text style={{ color: C.fg, fontSize: 13, marginTop: 4 }}>It was planned for {short(visit.scheduled_date)}</Text>
+          {!!(visit.window_start && visit.window_end) && (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6 }}>
+              <Clock size={11} color={C.late} />
+              <Text testID="late-visit-window" style={{ color: C.late, fontSize: 12, fontWeight: "600" }}>
+                {`Window ${short(visit.window_start)} – ${short(visit.window_end)} · now closed`}
+              </Text>
+            </View>
+          )}
+        </View>
+      </Pressable>
+      <View style={{ marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: "rgba(194,48,48,0.18)", flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <Text style={{ flex: 1, color: C.fg, fontSize: 13 }}>Please contact your study team.</Text>
+        <Pressable testID="late-visit-message" accessibilityRole="button" onPress={onMessage}
+          style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 14, minHeight: 40, borderRadius: 999, backgroundColor: C.late }}>
+          <MessageCircle size={15} color={C.primaryFg} />
+          <Text style={{ color: C.primaryFg, fontSize: 13, fontWeight: "700" }}>Message</Text>
+        </Pressable>
+      </View>
+      {more > 0 && (
+        <Pressable testID="late-visit-more" accessibilityRole="button" onPress={onAll} hitSlop={8} style={{ marginTop: 10 }}>
+          <Text style={{ color: C.late, fontSize: 13, fontWeight: "600" }}>{`${more} more overdue ${more === 1 ? "visit" : "visits"}`}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -625,12 +685,13 @@ function SectionHead({ index, label, action }: any) {
   );
 }
 
-function Ring({ pct, size, stroke, reducedMotion }: {
-  pct: number;
+function Ring({ pct: known, size, stroke, reducedMotion }: {
+  pct: number | null;      // null: the visits are not loaded
   size: number;
   stroke: number;
   reducedMotion: boolean;
 }) {
+  const unknown = known === null, pct = known ?? 0;
   const r = (size - stroke) / 2;
   const cir = 2 * Math.PI * r;
   const value = useRef(new Animated.Value(reducedMotion ? pct : 0)).current;
@@ -658,7 +719,7 @@ function Ring({ pct, size, stroke, reducedMotion }: {
         <Circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,0.22)" strokeWidth={stroke} />
         <Circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,0.95)" strokeWidth={stroke} strokeLinecap="round" strokeDasharray={`${cir} ${cir}`} strokeDashoffset={cir * (1 - display / 100)} />
       </Svg>
-      <Text style={{ color: C.primaryFg, fontSize: 20, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{Math.round(display)}%</Text>
+      <Text style={{ color: C.primaryFg, fontSize: 20, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{unknown ? "–" : `${Math.round(display)}%`}</Text>
     </View>
   );
 }

@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   View, Text, ScrollView, Pressable, Switch, StyleSheet, StatusBar,
-  ActivityIndicator, Animated,
+  ActivityIndicator, 
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -10,6 +10,8 @@ import { colors, spacing, radii, fonts, shadows } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import { settingSaved, settingSaving } from "@/src/hooks/use-calendar-settings";
+import { MessageAnchor } from "@/src/components/MessageLayer";
+import { refused } from "@/src/lib/messages";
 
 // ── Preference shape (server keys) ───────────────────────────────────────────
 // The same keys the rest of the app reads (2026-12-22): the calendars open in calendar_default_view and start the
@@ -106,20 +108,6 @@ export default function CalendarSettings() {
   const [prefs, setPrefs] = useState<Prefs>(DEFAULTS);
   const [loading, setLoading] = useState(true);
 
-  // ── Toast ──
-  const [toast, setToast] = useState<string>("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2200);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
-
   // ── Load on mount ──
   useEffect(() => {
     let cancelled = false;
@@ -154,14 +142,16 @@ export default function CalendarSettings() {
       // Only revert if no newer write superseded this one: the key's current
       // value must still equal what THIS request optimistically set.
       setPrefs((p) => (p[key] === value ? { ...p, [key]: prev } : p));
-      showToast("Couldn't save. Please try again.");
+      refused("Couldn't save. Please try again.");
     } finally {
       settingSaved(key, value);
     }
-  }, [prefs, showToast]);
+  }, [prefs]);
 
   // The early visit reminder is the patient's; staff get visit alerts only.
   const isPatient = user?.role === "patient";
+  // Hospital and SMO users get no visit alerts, so there is nothing to choose.
+  const noAlerts = user?.role === "site" || user?.role === "smo";
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -182,6 +172,7 @@ export default function CalendarSettings() {
         </SafeAreaView>
       </View>
 
+      <MessageAnchor />
       {loading ? (
         <View style={s.loadingWrap}><ActivityIndicator color={colors.primary} /></View>
       ) : (
@@ -214,7 +205,7 @@ export default function CalendarSettings() {
           </SectionCard>
 
           {/* REMINDERS */}
-          <SectionCard title="REMINDERS">
+          {!noAlerts && <SectionCard title="REMINDERS">
             <View style={s.toggleRow}>
               <Text style={s.rowLabel}>{isPatient ? "Visit reminders" : "Visit alerts"}</Text>
               <Toggle testID="cs-reminders-visits" on={prefs.visit_push} onToggle={(v) => savePref("visit_push", v)} />
@@ -233,23 +224,11 @@ export default function CalendarSettings() {
                 </View>
               </>
             )}
-          </SectionCard>
+          </SectionCard>}
 
         </ScrollView>
       )}
 
-      {/* Toast */}
-      {toast !== "" && (
-        <Animated.View
-          pointerEvents="none"
-          style={[
-            s.toast,
-            { opacity: toastAnim, transform: [{ translateY: toastAnim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] },
-          ]}
-        >
-          <Text style={s.toastText}>{toast}</Text>
-        </Animated.View>
-      )}
     </View>
   );
 }
@@ -279,6 +258,4 @@ const s = StyleSheet.create({
   radioInner: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.primaryFg },
   radioLabel: { fontFamily: fonts.regular, fontSize: 15, color: colors.foreground },
 
-  toast: { position: "absolute", left: spacing.md, right: spacing.md, bottom: 32, backgroundColor: colors.foreground, borderRadius: radii.md, paddingHorizontal: spacing.md, paddingVertical: 12, ...shadows.md },
-  toastText: { color: colors.primaryFg, fontFamily: fonts.medium, fontSize: 13, textAlign: "center" },
 });

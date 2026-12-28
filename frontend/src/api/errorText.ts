@@ -10,6 +10,6 @@ export function errorText(error: any, fallback: string): string {
   const detail = error?.response?.data?.detail;
   if (typeof detail === "string" && detail) return detail;
   if (Array.isArray(detail) && detail.some((item) => item?.loc?.includes?.("email"))) return "Enter a valid email address.";
-  if (!error?.response && (error?.isAxiosError || error?.request)) return "No internet connection. Check it and try again.";
+  if (!error?.response && (error?.isAxiosError || error?.request)) return "MyTrialBoard cannot be reached. Check your internet and try again.";
   return fallback;
 }

@@ -11,34 +11,39 @@
 // like the rest of the app; there is no server endpoint that lists a user's own
 // sessions, so the security panel shows only real /auth/me facts and offers the
 // real sign-out — nothing is fabricated.
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { ContactMark } from "@/src/features/account/ContactMark";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, Modal, Animated,
- KeyboardAvoidingView, Platform, StyleSheet, ActivityIndicator, TextInput,
+  View, ScrollView, Pressable, StatusBar, Text as RNText, KeyboardAvoidingView, Platform, StyleSheet, ActivityIndicator, TextInput,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import {
-  Menu, RefreshCcw, X, Pencil, Mail, Phone, KeyRound, ShieldCheck, Eye, EyeOff,
-  LogOut, Building2, Calendar, BadgeCheck, Clock,
+  RefreshCcw, X, Pencil, Mail, Phone, KeyRound, ShieldCheck, Eye, EyeOff,
+  LogOut, Building2, Calendar, BadgeCheck, Clock, Info, MonitorSmartphone, ChevronRight,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { CurrentPasswordInput } from "@/src/components/CurrentPasswordInput";
-import { changePassword } from "@/src/auth/changePassword";
+import { changePassword, passwordLocked, useForgotPassword, useWhenLocked } from "@/src/auth/changePassword";
 import { colors as C, fonts } from "@/src/theme/tokens";
 import { useAuth } from "@/src/auth/AuthContext";
-import { useAdminDrawer } from "./_layout";
-import { Loading, ErrorCard, Toast, Input, SheetActions, st } from "./users";
+import { FingerprintSwitch } from "@/src/features/account/FingerprintSwitch";
+import { signedIn } from "@/src/features/admin/words";
+import { MenuButton } from "./_layout";
+import { Loading, ErrorCard, Input, SheetActions, st } from "./users";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeName } from "@/src/lib/validators";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { refused, say } from "@/src/lib/messages";
 
 type Me = {
   id?: string; full_name?: string; email?: string; phone?: string; role?: string;
   organization?: string; avatar_initials?: string; created_at?: string;
-  email_verified?: boolean; phone_verified?: boolean; is_online?: boolean;
-  last_login_at?: string; last_login?: string;
+  email_verified?: boolean; phone_verified?: boolean; last_login_at?: string;
 };
 
 const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
@@ -53,7 +58,6 @@ function fmtDateTime(iso?: string): string {
 }
 
 export default function AdminProfile() {
-  const { open } = useAdminDrawer();
   const { signOut, refresh } = useAuth();
   const router = useRouter();
 
@@ -65,29 +69,19 @@ export default function AdminProfile() {
   const [editOpen, setEditOpen] = useState(false);
   const [contactField, setContactField] = useState<"email" | "phone" | null>(null);
 
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
-
   const load = useCallback(async () => {
     setError(null);
     try {
       const res = await api.get("/auth/me");
-      setMe(res.data || {});
+      // An account from before the time was written on it: the server finds it in the audit trail.
+      const mine = res.data?.id && !res.data.last_login_at ? await api.get(`/admin/users/${res.data.id}`).catch(() => null) : null;
+      setMe({ ...res.data, last_login_at: res.data?.last_login_at || mine?.data?.last_login_at });
     } catch (e) {
       setError(errMsg(e, "Couldn't load your profile. Pull to retry."));
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   const afterContactChange = async () => { setContactField(null); await load(); await refresh(); };
@@ -106,7 +100,7 @@ export default function AdminProfile() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} />
+        <Hero onRefresh={onRefresh} />
 
         {loading ? (
           <Loading label="Loading your profile…" />
@@ -128,15 +122,23 @@ export default function AdminProfile() {
               </View>
 
               <View style={{ marginTop: 14, gap: 8 }}>
-                <ContactRow icon={Mail} label="Email (change via OTP)" value={me?.email || "—"} verified={me?.email_verified} onChange={() => setContactField("email")} />
-                <ContactRow icon={Phone} label="Phone (change via OTP)" value={me?.phone || "—"} verified={me?.phone_verified} onChange={() => setContactField("phone")} />
+                <ContactRow icon={Mail} label="Email (change via OTP)" value={me?.email || "—"} field="email" onChange={() => setContactField("email")} />
+                <ContactRow icon={Phone} label="Phone (change via OTP)" value={me?.phone || "—"} field="phone" onChange={() => setContactField("phone")} />
                 <InfoRow icon={Building2} label="Organization" value={me?.organization || "—"} />
                 <InfoRow icon={Calendar} label="Account created" value={fmtDateTime(me?.created_at)} />
               </View>
             </View>
 
             {/* Password */}
-            <PasswordCard showToast={showToast} />
+            <PasswordCard />
+
+            <FingerprintSwitch />
+            <View style={[st.card, { paddingVertical: 4 }]}>
+              {([[MonitorSmartphone, "Signed-in devices", "/(app)/devices"], [Info, "About and security", "/(app)/about"]] as const).map(([Icon, label, to], i) => <Pressable key={to} accessibilityRole="button" onPress={() => router.push(to as never)}
+                style={({ pressed }) => [{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 48 }, i > 0 && { borderTopWidth: 1, borderTopColor: C.border }, pressed && { opacity: 0.6 }]}>
+                <Icon size={17} color={C.mutedFg} /><RNText style={[pf.infoValue, { flex: 1 }]}>{label}</RNText><ChevronRight size={16} color={C.mutedFg} />
+              </Pressable>)}
+            </View>
 
             {/* Security & session */}
             <View style={st.card}>
@@ -146,8 +148,7 @@ export default function AdminProfile() {
               </View>
               <View style={{ gap: 8 }}>
                 <InfoRow icon={BadgeCheck} label="Role" value={me?.role || "admin"} />
-                <InfoRow icon={Clock} label="Last sign-in" value={fmtDateTime(me?.last_login_at || me?.last_login)} />
-                <InfoRow icon={ShieldCheck} label="Status" value={me?.is_online ? "Online — this device" : "Offline"} />
+                <InfoRow icon={Clock} label="Last sign-in" value={signedIn(me?.last_login_at)} />
               </View>
               <RNText style={pf.secNote}>Session policy is enforced server-side; suspending or force-logging-out accounts is done from User management.</RNText>
               <Pressable onPress={doSignOut} style={pf.logoutBtn}>
@@ -158,20 +159,19 @@ export default function AdminProfile() {
         )}
       </ScrollView>
 
-      <EditProfileSheet open={editOpen} me={me} onClose={() => setEditOpen(false)} onSaved={(msg) => { showToast(msg); afterEdit(); }} onError={showToast} />
-      <ContactSheet field={contactField} me={me} onClose={() => setContactField(null)} onDone={(msg) => { showToast(msg); afterContactChange(); }} />
+      <EditProfileSheet open={editOpen} me={me} onClose={() => setEditOpen(false)} onSaved={(msg) => { say(msg); afterEdit(); }} onError={refused} />
+      <ContactSheet field={contactField} me={me} onClose={() => setContactField(null)} onDone={(msg) => { say(msg); afterContactChange(); }} />
 
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
 
-function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void }) {
+function Hero({ onRefresh }: { onRefresh: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>My profile</RNText>
@@ -184,7 +184,7 @@ function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void
   );
 }
 
-function ContactRow({ icon: Icon, label, value, verified, onChange }: { icon: any; label: string; value: string; verified?: boolean; onChange: () => void }) {
+function ContactRow({ icon: Icon, label, value, field, onChange }: { icon: any; label: string; value: string; field: "phone" | "email"; onChange: () => void }) {
   return (
     <View style={pf.infoRow}>
       <Icon size={17} color={C.mutedFg} />
@@ -192,7 +192,7 @@ function ContactRow({ icon: Icon, label, value, verified, onChange }: { icon: an
         <RNText style={pf.infoLabel}>{label}</RNText>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
           <RNText style={pf.infoValue} numberOfLines={1}>{value}</RNText>
-          {verified && <BadgeCheck size={13} color={C.success} />}
+          <ContactMark field={field} />
         </View>
       </View>
       <Pressable onPress={onChange} hitSlop={6} style={pf.changeBtn}><RNText style={pf.changeBtnTxt}>Change</RNText></Pressable>
@@ -211,7 +211,7 @@ function InfoRow({ icon: Icon, label, value }: { icon: any; label: string; value
   );
 }
 
-function PasswordCard({ showToast }: { showToast: (m: string) => void }) {
+function PasswordCard() {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -222,16 +222,21 @@ function PasswordCard({ showToast }: { showToast: (m: string) => void }) {
 
   const strong = Array.from(next).length >= 8 && /[A-Z]/.test(next) && /[a-z]/.test(next) && /[0-9]/.test(next) && /[^A-Za-z0-9]/.test(next);
   const canUpdate = current.length > 0 && strong && next === confirm;
+  // After five wrong current passwords the card offers only a new password by a code.
+  const [locked, setLocked] = useState(false);
+  const forgot = useForgotPassword();
+  useWhenLocked(true, useCallback(() => setLocked(true), []));
 
   const update = async () => {
     if (!canUpdate) return;
     setSaving(true);
     try {
       await changePassword(current, next);
-      showToast("Password updated");
+      say("Password updated");
       setCurrent(""); setNext(""); setConfirm("");
     } catch (e) {
-      showToast(errMsg(e, "Couldn't change password"));
+      if (passwordLocked(e)) { setCurrent(""); setNext(""); setConfirm(""); setLocked(true); forgot(); return; }
+      refused(errMsg(e, "Couldn't change password"));
     } finally { setSaving(false); }
   };
 
@@ -241,16 +246,22 @@ function PasswordCard({ showToast }: { showToast: (m: string) => void }) {
         <KeyRound size={16} color={C.info} />
         <RNText style={pf.cardTitle}>Change password</RNText>
       </View>
-      <View style={{ gap: 10 }}>
+      {locked ? (
+        <View style={{ gap: 10 }}>
+          <RNText style={pf.errTxt}>The current password was typed wrong 5 times. Set a new one with a code.</RNText>
+          <Pressable testID="admin-password-forgot" onPress={() => forgot()} style={pf.primaryBtn}><RNText style={pf.primaryBtnTxt}>Forgot password</RNText></Pressable>
+        </View>
+      ) : <View style={{ gap: 10 }}>
         <PasswordField label="Current password" value={current} onChange={setCurrent} show={showC} toggle={() => setShowC((v) => !v)} />
         <PasswordField label="New password" value={next} onChange={setNext} show={showN} toggle={() => setShowN((v) => !v)} />
         {next.length > 0 && !strong && <RNText style={pf.warnTxt}>Min 8 chars with uppercase, lowercase, number and special character.</RNText>}
         <PasswordField label="Confirm new password" value={confirm} onChange={setConfirm} show={showCo} toggle={() => setShowCo((v) => !v)} />
         {confirm.length > 0 && next !== confirm && <RNText style={pf.errTxt}>Passwords do not match.</RNText>}
+        <RNText style={[pf.secNote, { marginBottom: 10 }]}>When you save, all your other phones and computers are signed out.</RNText>
         <Pressable onPress={canUpdate && !saving ? update : undefined} style={[pf.primaryBtn, { opacity: canUpdate && !saving ? 1 : 0.5 }]}>
           {saving ? <ActivityIndicator color={C.primaryFg} size="small" /> : <RNText style={pf.primaryBtnTxt}>Update password</RNText>}
         </Pressable>
-      </View>
+      </View>}
     </View>
   );
 }
@@ -285,6 +296,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
           </View>
         </KeyboardAvoidingView>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }
@@ -348,6 +360,7 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
   }, [stage, resendCount, resendReady]);
 
   const contact = field === "email" ? cleanEmail(value) : value.trim();
+  const forgot = useForgotPassword();
   const start = async () => {
     if (!field || !value.trim() || !password) return;
     if (field === "email" && emailProblem(value)) { setErr(emailProblem(value)); return; }
@@ -358,6 +371,7 @@ function ContactSheet({ field, me, onClose, onDone }: { field: "email" | "phone"
       setResendSeconds(RESEND_COOLDOWN_SEC[field]);
       setStage("verify");
     } catch (e) {
+      if (passwordLocked(e)) { onClose(); forgot(); return; }
       setErr(errMsg(e, "Couldn't send verification code"));
     } finally { setBusy(false); }
   };

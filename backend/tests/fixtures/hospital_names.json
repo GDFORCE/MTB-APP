@@ -1,0 +1,8 @@
+[
+  {"rows": [["Sunrise Hospital", "Jubilee Hills"], ["Sunrise Hospital", "Pune"]], "names": ["Sunrise Hospital, Jubilee Hills", "Sunrise Hospital, Pune"]},
+  {"rows": [["Sunrise Hospital", "12 Lake Road, Jubilee Hills, Hyderabad, Telangana 500033, India"], ["sunrise  hospital", "Baner, Pune, Maharashtra, India"]], "names": ["Sunrise Hospital, Hyderabad", "sunrise hospital, Pune"]},
+  {"rows": [["Sunrise Hospital", "Baner, Pune"], ["Sunrise Hospital", "Kothrud, Pune"], ["Care", "Pune"]], "names": ["Sunrise Hospital, Baner", "Sunrise Hospital, Kothrud", "Care"]},
+  {"rows": [["Sunrise Hospital", "Pune"], ["Sunrise Hospital", "Baner, Pune"]], "names": ["Sunrise Hospital, Pune", "Sunrise Hospital, Baner"]},
+  {"rows": [["Sunrise Hospital", "Pune"]], "names": ["Sunrise Hospital"]},
+  {"rows": [["Sunrise Hospital", "Plot 4, Pune"], ["Sunrise Hospital", "Plot 9, Pune"]], "names": ["Sunrise Hospital, Plot 4", "Sunrise Hospital, Plot 9"]}
+]

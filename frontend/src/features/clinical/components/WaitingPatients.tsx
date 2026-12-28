@@ -10,10 +10,11 @@ import { BlurCard } from "@/src/components/BlurCard";
 import { Body, Small } from "@/src/components/ui";
 import { ActionRow, ListGroup, TextAction } from "@/src/components/list-parts";
 import { colors, radii } from "@/src/theme/tokens";
-import { invitedCounts, invitedStatus } from "../invited";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { invitedCounts, invitedStatus, sentAgain } from "../invited";
 
 export type PatientInvitation = {
-  id: string; role?: string; status: string; full_name?: string; email?: string; phone?: string; trial_id?: string; token?: string;
+  id: string; role?: string; status: string; full_name?: string; email?: string; phone?: string; trial_id?: string; protocol_id?: string; token?: string;
   created_at?: string; expires_at?: string;
   patient_data?: { full_name?: string; subject_id?: string };
 };
@@ -32,6 +33,7 @@ export function useWaitingPatients(on: boolean) {
     finally { setLoading(false); }
   }, [on]);
   useFocusEffect(useCallback(() => { void reload(); }, [reload]));
+  useReconnect(reload);
   return { waiting, reload, loading, error };
 }
 
@@ -51,16 +53,16 @@ export function InvitedButton({ rows, onPress }: { rows: PatientInvitation[]; on
   );
 }
 
-export function WaitingPatients({ rows, onCancel, reload }: { rows: PatientInvitation[]; onCancel: (p: PatientInvitation) => void; reload: () => Promise<void> }) {
+export function WaitingPatients({ rows, onCancel, onDetails, reload }: { rows: PatientInvitation[]; onCancel: (p: PatientInvitation) => void; onDetails?: (p: PatientInvitation) => void; reload: () => Promise<void> }) {
   const [sending, setSending] = useState("");
-  const [said, setSaid] = useState<{ id: string; words: string; bad?: boolean } | null>(null);
+  const [said, setSaid] = useState<{ id: string; words: string; color: string } | null>(null);
   const again = async (p: PatientInvitation) => {
     setSending(p.id); setSaid(null);
     try {
-      const r = await api.post(`/invitations/${p.id}/resend`);
-      setSaid({ id: p.id, words: r.data?.token ? `Sent again. The code is ${r.data.token}.` : "Sent again." });
+      const { sent, words } = sentAgain((await api.post(`/invitations/${p.id}/resend`)).data, p.phone);
+      setSaid({ id: p.id, words, color: sent ? colors.success : colors.warning });
       await reload();
-    } catch (e) { setSaid({ id: p.id, words: errorText(e, "Couldn't send the invitation again."), bad: true }); }
+    } catch (e) { setSaid({ id: p.id, words: errorText(e, "Couldn't send the invitation again."), color: colors.destructive }); }
     finally { setSending(""); }
   };
   return (
@@ -68,12 +70,13 @@ export function WaitingPatients({ rows, onCancel, reload }: { rows: PatientInvit
       {rows.map((p) => { const status = invitedStatus(p); return (
         <View key={p.id} testID={`invited-${p.id}`} style={s.row}>
           <Body weight="600">{nameOf(p)}</Body>
-          <Small>{[p.patient_data?.subject_id, p.phone].filter(Boolean).join(" · ")}</Small>
+          <Small>{[p.protocol_id, p.patient_data?.subject_id, p.phone].filter(Boolean).join(" · ")}</Small>
           {p.token && p.status === "pending" ? <Small>Code <Small weight="700" color={colors.foreground} style={s.code}>{p.token}</Small></Small> : null}
-          {said?.id === p.id ? <Small color={said.bad ? colors.destructive : colors.success}>{said.words}</Small> : null}
+          {said?.id === p.id ? <Small testID={`invited-said-${p.id}`} color={said.color}>{said.words}</Small> : null}
           <Small weight="600" color={status.over ? colors.destructive : colors.warning} style={{ marginTop: 6 }}>{status.words}</Small>
           <ActionRow>
             <TextAction testID={`invited-again-${p.id}`} label={sending === p.id ? "Sending…" : "Send again"} disabled={!!sending} onPress={() => void again(p)} />
+            {onDetails ? <TextAction testID={`invited-details-${p.id}`} label="Correct details" disabled={!!sending} onPress={() => onDetails(p)} /> : null}
             <TextAction testID={`invited-cancel-${p.id}`} label="Cancel invitation" destructive disabled={!!sending} onPress={() => onCancel(p)} />
           </ActionRow>
         </View>

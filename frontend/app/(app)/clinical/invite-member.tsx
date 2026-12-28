@@ -1,13 +1,16 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   TextInput,
   View,
 } from "react-native";
-import { CheckCircle2, Link2, LockKeyhole } from "lucide-react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { Check, CheckCircle2, Link2, LockKeyhole } from "lucide-react-native";
 import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
 import { Body, Button, Card, Eyebrow, Small } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
@@ -17,7 +20,10 @@ import { useOrgContext, type OrgSite } from "@/src/components/org-admin-kit";
 import { HospitalPicker } from "@/src/features/org-admin/MembersTab";
 import { errorText } from "@/src/api/errorText";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
-import { sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
+import { say } from "@/src/lib/messages";
+import { addToTeam, askAdministrator, inviteOptions, personWithEmail, type InviteOptions } from "@/src/features/trial-team/api";
+import { addedText } from "@/src/features/trial-team/words";
+import { NAME_MAX, nameProblem, sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
 
 type InviteRole = "pi" | "crc" | "sponsor" | "cro";
 
@@ -28,8 +34,13 @@ const roleNames: Record<InviteRole, string> = {
   cro: "CRO",
 };
 
+// Three ways in: the administrator's Organization page or Members, the "Add person" sheet of a trial (trialId), and the
+// last page of Add Trial (from=add-trial). A PI or coordinator who is not the administrator asks the administrator here.
 export default function InviteMember() {
+  const router = useRouter();
   const { user } = useAuth();
+  const { trialId, from } = useLocalSearchParams<{ trialId?: string; from?: string }>();
+  const back = () => { if (router.canGoBack()) router.back(); else router.replace("/"); };
   const isOrgAdmin = Boolean(user?.org_admin);
   const {
     orgId,
@@ -37,29 +48,46 @@ export default function InviteMember() {
     loading: orgLoading,
     error: orgError,
   } = useOrgContext(isOrgAdmin);
+  // A sponsor invites its own people first, a CRO its own; neither invites the other's.
+  const kind = orgType || user?.role, own = kind === "sponsor" || kind === "cro" ? kind : null;
   const roles = useMemo<InviteRole[]>(
-    () => orgType === "sponsor" || orgType === "cro"
-      ? ["pi", "crc", "sponsor", "cro"]
-      : ["pi", "crc"],
-    [orgType],
+    () => own ? [own, "pi", "crc"] : ["pi", "crc"],
+    [own],
   );
-  const [role, setRole] = useState<InviteRole>(
-    user?.role === "crc" ? "pi" : "crc",
+  const [picked, setRole] = useState<InviteRole>(
+    own ?? (user?.role === "crc" ? "pi" : "crc"),
   );
+  const role = roles.includes(picked) ? picked : roles[0];
   const [name, setName] = useState("");
   const [designation, setDesignation] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
+  // A hospital's or SMO's people: which trials the new person works on is asked here (owner, 2026-12-28).
+  const treats = !["sponsor", "cro"].includes(user?.role || "");
+  const [options, setOptions] = useState<InviteOptions | null>(null);
+  const [optionsError, setOptionsError] = useState("");
+  const [trials, setTrials] = useState<string[]>(trialId ? [trialId] : []);
+  const loadOptions = useCallback(() => {
+    if (!treats) return;
+    setOptionsError("");
+    inviteOptions().then(setOptions).catch((e) => setOptionsError(errorText(e, "Couldn't load your trials.")));
+  }, [treats]);
+  useEffect(loadOptions, [loadOptions]);
+  useReconnect(loadOptions);
+  /** Somebody with this email works here or is invited already. */
+  const [known, setKnown] = useState<{ id: string | null; invited: boolean; name: string } | null>(null);
   // An SMO's people work at one or more of its hospitals, or in its office; everyone else works at the organization itself.
-  const isSmo = orgType === "smo";
+  const isSmo = isOrgAdmin ? orgType === "smo" : Boolean(options?.smo);
   const [sites, setSites] = useState<string[] | null>(null);
   const [places, setPlaces] = useState<string[]>([]);
   useEffect(() => {
-    if (!isSmo || !orgId) return;
+    if (!isSmo) return;
+    if (!isOrgAdmin) { setSites(options?.hospitals || []); return; }
+    if (!orgId) return;
     api.get<OrgSite[]>(`/org/${orgId}/sites`)
       .then((r) => setSites(r.data.map((x) => x.name)))
       .catch((e) => setError(errorText(e, "Couldn't load your hospitals. Go back and try again.")));
-  }, [isSmo, orgId]);
+  }, [isSmo, isOrgAdmin, options, orgId]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [invite, setInvite] = useState<{
@@ -76,12 +104,17 @@ export default function InviteMember() {
       setError(normalizedEmail ? emailProblem(normalizedEmail) : "Enter a valid email address for the organization member.");
       return;
     }
-    if (!isOrgAdmin) {
-      setError("Organization Admin access is required to invite members.");
+    if (isOrgAdmin && !orgId) {
+      setError(orgError || "Your organization is still loading. Please try again.");
       return;
     }
-    if (!orgId) {
-      setError(orgError || "Your organization is still loading. Please try again.");
+    if (nameProblem(name)) return;
+    if (!isOrgAdmin && !name.trim()) {
+      setError("Enter the person's name.");
+      return;
+    }
+    if (!isOrgAdmin && !trials.length) {
+      setError("Choose at least one trial.");
       return;
     }
     if (isSmo && !places.length) {
@@ -90,7 +123,23 @@ export default function InviteMember() {
     }
     setLoading(true);
     setError("");
+    setKnown(null);
     try {
+      if (treats) {
+        const { works_here, invited } = await personWithEmail(normalizedEmail, trialId);
+        const found = works_here || invited;
+        if (found) {
+          setKnown({ id: found.id, invited: !works_here, name: found.name });
+          return;
+        }
+      }
+      if (!isOrgAdmin) {
+        await askAdministrator({ role, full_name: name.trim(), designation: designation.trim() || undefined, email: normalizedEmail,
+          phone: normalizedPhone || undefined, sites: isSmo ? places : undefined, trials });
+        say("Your administrator was asked.");
+        back();
+        return;
+      }
       const payload = {
         full_name: name.trim() || undefined,
         designation: designation.trim() || undefined,
@@ -98,8 +147,14 @@ export default function InviteMember() {
         phone: normalizedPhone || undefined,
         role,
         sites: isSmo ? places : undefined,
+        trials: treats && (role === "pi" || role === "crc") ? trials : undefined,
       };
       const response = await api.post(`/org/${orgId}/members/invite`, payload);
+      if (trialId || from === "add-trial") {
+        say(`Invitation sent to ${name.trim() || normalizedEmail}.`);
+        back();
+        return;
+      }
       setInvite(response.data);
     } catch (err: any) {
       const detail = err?.response?.data?.detail;
@@ -112,14 +167,30 @@ export default function InviteMember() {
     }
   };
 
-  if (!isOrgAdmin) {
+  const addKnown = async () => {
+    if (!known?.id || !trialId) return;
+    setLoading(true);
+    setError("");
+    try {
+      const added = await addToTeam(trialId, known.invited ? { people: [], invitations: [known.id] } : { people: [known.id], invitations: [] });
+      say(addedText(added, options?.trials.find((t) => t.id === trialId)?.protocol_id || "the trial"));
+      back();
+    } catch (e) {
+      setError(errorText(e, "Couldn't add this person. Please try again."));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Nobody to ask: the organization has no administrator, or this person may not ask.
+  if (!isOrgAdmin && (!treats || (options && !options.administrator))) {
     return (
       <ScreenContainer>
         <ScreenHeader eyebrow="Organization access" title="Invite unavailable" />
         <View style={s.deniedContent}>
           <LockKeyhole size={38} color={colors.mutedFg} />
           <Body weight="700">Organization Admin access required</Body>
-          <Small style={s.deniedText}>Only an Organization Admin can invite organization members.</Small>
+          <Small style={s.deniedText}>{treats ? "Your organization has no administrator at the moment. Only an administrator can invite people." : "Only an Organization Admin can invite organization members."}</Small>
         </View>
       </ScreenContainer>
     );
@@ -168,6 +239,7 @@ export default function InviteMember() {
               setEmail("");
               setPhone("");
               setPlaces([]);
+              setTrials([]);
             }}
           >
             Invite another member
@@ -179,7 +251,7 @@ export default function InviteMember() {
 
   return (
     <ScreenContainer>
-      <ScreenHeader eyebrow="Organization access" title="Add Organization Member" />
+      <ScreenHeader eyebrow="Organization access" title={isOrgAdmin && !trialId && from !== "add-trial" ? "Add Organization Member" : "Invite someone new"} />
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         style={s.flex}
@@ -226,6 +298,8 @@ export default function InviteMember() {
             onChangeText={(v) => setName(sanitizeName(v))}
             placeholder="e.g. Dr. Aisha Rao"
             testID="member-invite-name"
+            maxLength={NAME_MAX}
+            problem={nameProblem(name)}
           />
           <Field
             label="Designation"
@@ -233,12 +307,14 @@ export default function InviteMember() {
             onChangeText={(v) => setDesignation(sanitizeDesignation(v))}
             placeholder="e.g. Senior Research Coordinator"
             testID="member-invite-designation"
+            maxLength={NAME_MAX}
           />
           <Field
             label="Email address"
             value={email}
             onChangeText={(value) => {
               setEmail(value);
+              setKnown(null);
               if (error) setError("");
             }}
             placeholder="name@organization.com"
@@ -264,6 +340,42 @@ export default function InviteMember() {
               <HospitalPicker sites={sites} value={places} onChange={(x) => { setPlaces(x); setError(""); }} />
             </View>
           ) : null}
+          {treats && (role === "pi" || role === "crc") ? (
+            <View style={s.field}>
+              <Small color={colors.foreground} style={s.fieldLabel}>Which trials will they work on?</Small>
+              {optionsError ? <Pressable testID="invite-trials-retry" accessibilityRole="button" onPress={loadOptions}><Small color={colors.destructive}>{optionsError} Tap to try again.</Small></Pressable> : null}
+              {options && !options.trials.length ? <Small>There is no running trial yet. You can add them to a trial later.</Small> : null}
+              {options?.trials.length ? <View style={s.trials}>
+                {options.trials.map((t, i) => {
+                  const on = trials.includes(t.id);
+                  return (
+                    <Pressable key={t.id} testID={`invite-trial-${t.id}`} accessibilityRole="checkbox" accessibilityState={{ checked: on }} aria-checked={on}
+                      onPress={() => { setTrials(on ? trials.filter((x) => x !== t.id) : [...trials, t.id]); setError(""); }}
+                      style={({ pressed }) => [s.trial, i > 0 && s.trialNext, pressed && { opacity: 0.7 }]}>
+                      <View style={[s.box, on && s.boxOn]}>{on ? <Check size={13} color={colors.primaryFg} strokeWidth={3} /> : null}</View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Body weight="600">{t.protocol_id || t.title}</Body>
+                        {t.protocol_id && t.title ? <Small numberOfLines={2}>{t.title}</Small> : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View> : null}
+            </View>
+          ) : null}
+          {!isOrgAdmin && options ? (
+            <Small testID="invite-who-sends" style={{ marginTop: spacing.md, lineHeight: 19 }}>
+              {`${options.administrator}, the administrator of ${options.organization}, checks this and sends the invitation.`}
+            </Small>
+          ) : null}
+          {known ? (
+            <Card style={{ marginTop: spacing.md, borderRadius: radii.lg }}>
+              <Body weight="700">{known.invited ? `${known.name} is invited already` : `${known.name} already works at ${options?.organization || user?.organization || "your organization"}`}</Body>
+              {trialId && known.id ? (
+                <Button testID="member-known-add" style={{ marginTop: 12 }} loading={loading} onPress={() => void addKnown()}>Add to the trial</Button>
+              ) : <Small style={{ marginTop: 4 }}>{trialId ? "They are on this trial already." : known.invited ? "You can send the invitation again under Members." : "You can add them to a trial on the trial's page."}</Small>}
+            </Card>
+          ) : null}
           {isOrgAdmin && orgError ? (
             <Small color={colors.destructive} style={s.error}>
               {orgError}
@@ -280,9 +392,9 @@ export default function InviteMember() {
             testID="member-invite-send"
             onPress={() => void send()}
             loading={loading || (isOrgAdmin && orgLoading)}
-            disabled={isOrgAdmin && !orgLoading && !orgId}
+            disabled={!!known || (isOrgAdmin ? !orgLoading && !orgId : !options)}
           >
-            Send secure invitation
+            {isOrgAdmin ? "Send secure invitation" : "Ask the administrator"}
           </Button>
         </View>
       </KeyboardAvoidingView>
@@ -290,8 +402,9 @@ export default function InviteMember() {
   );
 }
 
-function Field({ label, ...props }: React.ComponentProps<typeof TextInput> & {
+function Field({ label, problem, ...props }: React.ComponentProps<typeof TextInput> & {
   label: string;
+  problem?: string;
 }) {
   return (
     <View style={s.field}>
@@ -299,8 +412,9 @@ function Field({ label, ...props }: React.ComponentProps<typeof TextInput> & {
       <TextInput
         {...props}
         placeholderTextColor={colors.mutedFg}
-        style={s.input}
+        style={[s.input, !!problem && { borderColor: colors.destructive }]}
       />
+      {problem ? <Small testID={`${props.testID}-problem`} color={colors.destructive} style={{ marginTop: 5 }}>{problem}</Small> : null}
     </View>
   );
 }
@@ -344,6 +458,11 @@ const s = StyleSheet.create({
     fontSize: 14,
   },
   error: { marginTop: 10 },
+  trials: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.md, backgroundColor: colors.card, overflow: "hidden" },
+  trial: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10 },
+  trialNext: { borderTopWidth: 1, borderTopColor: colors.border },
+  box: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: colors.mutedFg, alignItems: "center", justifyContent: "center" },
+  boxOn: { borderColor: colors.primary, backgroundColor: colors.primary },
   footer: {
     paddingHorizontal: spacing.md,
     paddingVertical: 12,

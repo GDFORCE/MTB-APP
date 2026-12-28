@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activeCount, filterTrials, NO_FILTERS, optionsFor, toggle } from "../src/features/clinical/trialFilters.ts";
+import { activeCount, filterTrials, hospitalsOf, NO_FILTERS, optionsFor, takesNewPatients, toggle, trialStatus } from "../src/features/clinical/trialFilters.ts";
 
 const trials = [
   { title: "B study", phase: "Phase 3", sponsor_name: "Innovent", recruitment_status: "recruiting", created_at: "2026-01-01T00:00:00Z" },
@@ -14,6 +14,13 @@ test("an archived trial is only Archived, whatever its status was", () => {
   const archived = [{ title: "E study", status: "active", archived: true }, ...trials];
   assert.deepEqual(optionsFor(archived, "status", NO_FILTERS).filter((o) => o.label === "Archived").map((o) => o.count), [1]);
   assert.equal(names(filterTrials(archived, { ...NO_FILTERS, status: ["archived"] }, "", "name")), "E");
+});
+
+test("a hospital without a patient yet is on the Sites page, and none is there twice", () => {
+  assert.deepEqual(hospitalsOf({ site_names: [], site_name: "Care Hospital" }), ["Care Hospital"]);
+  assert.deepEqual(hospitalsOf({ site_names: ["Care Hospital", ""], site_name: " Care Hospital" }), ["Care Hospital"]);
+  assert.deepEqual(hospitalsOf({ site_names: ["East", "West"], site_name: "" }), ["East", "West"]);
+  assert.deepEqual(hospitalsOf({}), []);
 });
 
 test("the choices are whatever the trials have", () => {
@@ -38,8 +45,22 @@ test("choices in one group add up, groups narrow each other", () => {
   assert.equal(activeCount(toggle(f, "phase", "phase 3")), 2);
 });
 
+test("a trial is found by the site, PI and department on its card", () => {
+  const seen = [{ title: "F study", site_name: "Apollo Hospital, Chennai", pi_name: "Dr Meena", department: "Cardiology" }, ...trials];
+  for (const typed of ["apollo", "meena", "cardio"]) assert.equal(names(filterTrials(seen, NO_FILTERS, typed, "name")), "F");
+});
+
 test("search and order", () => {
   assert.equal(names(filterTrials(trials, NO_FILTERS, " sun ", "name")), "AC");
   assert.equal(names(filterTrials(trials, NO_FILTERS, "", "newest")), "ADBC");
   assert.equal(names(trials), "BACD");
+});
+
+test("an ended trial says so on every page and takes no new patients until it recruits again", () => {
+  const seen = (trial: object) => [trialStatus(trial as never), takesNewPatients(trial as never)];
+  assert.deepEqual(seen({ status: "terminated", recruitment_status: "Recruiting" }), ["Terminated", false]);
+  assert.deepEqual(seen({ status: "active", recruitment_status: "COMPLETED" }), ["Completed", false]);
+  assert.deepEqual(seen({ status: "active", recruitment_status: "Recruiting", archived: true }), ["Archived", false]);
+  assert.deepEqual(seen({ status: "active", recruitment_status: "Not yet recruiting" }), ["Not yet recruiting", true]);
+  assert.deepEqual(seen({}), ["Active", true]);
 });

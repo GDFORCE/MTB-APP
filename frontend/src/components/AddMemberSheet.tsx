@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { View, Modal, Pressable, TextInput, ScrollView, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Pressable, TextInput, ScrollView, ActivityIndicator, StyleSheet } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { X, Search, Check } from "lucide-react-native";
 import { colors, spacing } from "@/src/theme/tokens";
 import { Body, Small } from "@/src/components/ui";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
+import { roleLine, roleName } from "@/src/features/chat/roleNames";
 
 type AddMemberSheetProps = {
   visible: boolean;
@@ -22,28 +25,31 @@ export function AddMemberSheet({ visible, onClose, conversationId, existingIds, 
   const [candidates, setCandidates] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
+  const [addError, setAddError] = useState("");
   const [addingId, setAddingId] = useState<string | null>(null);
   const [addedIds, setAddedIds] = useState<string[]>([]);
 
-  useEffect(() => {
-    if (!visible) return;
-    setQuery(""); setAddedIds([]); setLoadError("");
-    setLoading(true);
+  const load = () => {
+    setLoadError(""); setLoading(true);
     api.get("/messaging/recipients")
       .then((r) => setCandidates(r.data))
-      .catch(() => setLoadError("Couldn't load your contacts. Check your connection and retry."))
+      .catch((e) => setLoadError(errorText(e, "Couldn't load your contacts. Try again in a moment.")))
       .finally(() => setLoading(false));
+  };
+  useEffect(() => {
+    if (!visible) return;
+    setQuery(""); setAddedIds([]); setAddError("");
+    load();
   }, [visible]);
 
   const addMember = async (userId: string) => {
-    setAddingId(userId);
+    setAddingId(userId); setAddError("");
     try {
       const r = await api.post(`/conversations/${conversationId}/members`, { user_ids: [userId] });
       setAddedIds((prev) => [...prev, userId]);
       onMemberAdded(r.data);
     } catch (e: any) {
-      const detail = e?.response?.data?.detail;
-      setLoadError(typeof detail === "string" ? detail : "Couldn't add that person. Try again.");
+      setAddError(errorText(e, "Couldn't add that person. Try again in a moment."));
     } finally {
       setAddingId(null);
     }
@@ -52,7 +58,7 @@ export function AddMemberSheet({ visible, onClose, conversationId, existingIds, 
   const q = query.trim().toLowerCase();
   const visible_candidates = candidates
     .filter((u) => !existingIds.includes(u.id) && !addedIds.includes(u.id))
-    .filter((u) => !q || [u.full_name, u.role, u.organization, u.email].some((v) => String(v || "").toLowerCase().includes(q)));
+    .filter((u) => !q || [u.full_name, roleName(u), u.organization].some((v) => String(v || "").toLowerCase().includes(q)));
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -75,13 +81,18 @@ export function AddMemberSheet({ visible, onClose, conversationId, existingIds, 
               style={{ flex: 1, paddingVertical: 8, color: colors.foreground, fontSize: 14 }}
             />
           </View>
-          {loadError ? <Small color={colors.destructive} style={{ marginTop: 8 }}>{loadError}</Small> : null}
+          {addError ? <Small testID="add-member-error" color={colors.destructive} style={{ marginTop: 8 }}>{addError}</Small> : null}
           <ScrollView style={{ maxHeight: 340, marginTop: spacing.sm }} keyboardShouldPersistTaps="handled">
             {loading ? (
               <View style={{ paddingVertical: spacing.lg, alignItems: "center" }}><ActivityIndicator color={colors.primary} /></View>
+            ) : loadError ? (
+              <View style={{ alignItems: "center", paddingVertical: spacing.md, gap: 12 }}>
+                <Small color={colors.destructive} style={{ textAlign: "center" }}>{loadError}</Small>
+                <Pressable testID="add-member-retry" accessibilityRole="button" onPress={load} style={s.retry}><Small color={colors.primary} weight="700">Retry</Small></Pressable>
+              </View>
             ) : visible_candidates.length === 0 ? (
               <Small color={colors.mutedFg} style={{ paddingVertical: spacing.md, textAlign: "center" }}>
-                No more contacts to add.
+                {q ? "Nobody found with that name." : "No more contacts to add."}
               </Small>
             ) : visible_candidates.map((u) => (
               <Pressable
@@ -94,7 +105,7 @@ export function AddMemberSheet({ visible, onClose, conversationId, existingIds, 
                 <View style={s.avatar}><Small weight="700" color={colors.primary}>{u.avatar_initials}</Small></View>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Body weight="600" numberOfLines={1}>{u.full_name}</Body>
-                  <Small numberOfLines={1}>{String(u.role || "").toUpperCase()} · {u.organization || u.email}</Small>
+                  <Small numberOfLines={1}>{roleLine(u)}</Small>
                 </View>
                 {addingId === u.id ? <ActivityIndicator size="small" color={colors.primary} /> : <Check size={18} color={colors.mutedFg} style={{ opacity: 0.35 }} />}
               </Pressable>
@@ -110,5 +121,6 @@ const s = StyleSheet.create({
   overlay: { flex: 1, backgroundColor: "rgba(15,27,45,0.45)", justifyContent: "flex-end" },
   sheet: { backgroundColor: colors.card, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: spacing.md, paddingBottom: spacing.xl },
   searchBox: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.background, borderWidth: 1, borderColor: colors.border, borderRadius: 14, paddingHorizontal: 12 },
+  retry: { paddingHorizontal: 24, paddingVertical: 9, borderRadius: 999, borderWidth: 1, borderColor: colors.primary + "44", backgroundColor: colors.primary + "0D" },
   avatar: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.secondary, alignItems: "center", justifyContent: "center" },
 });

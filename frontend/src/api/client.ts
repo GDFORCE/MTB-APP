@@ -5,8 +5,10 @@ import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { setProbe, withApiCache } from './cache';
 import { forgetOffline } from './offline';
+import { forgetFiles } from '../lib/fileCache';
 import { plainDetail } from './errorText';
 import { setSignedOutReason } from '../auth/signedOutReason';
+import { hold } from '../auth/quiet';
 import { onLinkScreen } from '../navigation/linkScreens';
 
 const BASE = process.env.EXPO_PUBLIC_BACKEND_URL || '';
@@ -16,34 +18,24 @@ if (!__DEV__ && BASE && !BASE.startsWith('https://')) {
 export const API_BASE = `${BASE}/api`;
 
 const isWeb = Platform.OS === 'web';
-let biometricSupport: boolean | null = null;
-
-function nativeSecureOptions(key: string): SecureStore.SecureStoreOptions {
-  if (biometricSupport === null) {
-    biometricSupport = SecureStore.canUseBiometricAuthentication();
-  }
-  const canGateWithBiometrics = biometricSupport === true;
-  return {
-    keychainService: 'mtb-auth-session',
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-    // Expo Go cannot create biometric-gated keys reliably. Release builds use
-    // biometric gating for the long-lived credential; access tokens remain
-    // available while the unlocked app is making ordinary API requests.
-    requireAuthentication: key === 'refresh_token' && !__DEV__ && canGateWithBiometrics,
-    authenticationPrompt: 'Unlock My Trial Board',
-  };
-}
+// The sign-in is kept in the phone's secure storage and never asks for a finger; that is a choice on Me (src/auth/fingerprint.ts).
+const SECURE: SecureStore.SecureStoreOptions = {
+  keychainService: 'mtb-auth-session',
+  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
+  requireAuthentication: false,
+  authenticationPrompt: 'Unlock My Trial Board',
+};
 
 const persistentStore = {
   get: async (k: string) => isWeb
     ? AsyncStorage.getItem(k)
-    : SecureStore.getItemAsync(k, nativeSecureOptions(k)),
+    : SecureStore.getItemAsync(k, SECURE),
   set: async (k: string, v: string) => isWeb
     ? AsyncStorage.setItem(k, v)
-    : SecureStore.setItemAsync(k, v, nativeSecureOptions(k)),
+    : SecureStore.setItemAsync(k, v, SECURE),
   del: async (k: string) => isWeb
     ? AsyncStorage.removeItem(k)
-    : SecureStore.deleteItemAsync(k, nativeSecureOptions(k)),
+    : SecureStore.deleteItemAsync(k, SECURE),
 };
 
 export const tokenStore = {
@@ -68,6 +60,16 @@ function deviceName(): string {
 }
 const DEVICE = deviceName();
 
+// A random number kept on this device, also after a sign-out: how the server knows which device it is ("Signed-in devices").
+let deviceId: Promise<string> | null = null;
+const thisDevice = () => (deviceId ??= (async () => {
+  const kept = await tokenStore.get('device_id').catch(() => null);
+  if (kept) return kept;
+  const made = Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 12).padEnd(10, '0')).join('');
+  await tokenStore.set('device_id', made).catch(() => undefined);
+  return made;
+})());
+
 // Where the phone is, so the server knows which day it is here (its own clock is hours behind India). Read again only
 // when the clock's offset changes.
 let zone = { offset: NaN, name: '' };
@@ -86,15 +88,22 @@ function timeZone(): string {
 // eslint-disable-next-line import/no-named-as-default-member
 export const api = axios.create({ baseURL: API_BASE });
 // Saved answers for GET requests, shared by every screen (see ./cache.ts).
-api.defaults.adapter = withApiCache(axios.getAdapter(axios.defaults.adapter));
+const answers = withApiCache(axios.getAdapter(axios.defaults.adapter));
+// Nobody is signed out for being quiet while a file is on its way.
+api.defaults.adapter = async (config) => {
+  if (!(config.data instanceof FormData)) return answers(config);
+  const done = hold();
+  try { return await answers(config); } finally { done(); }
+};
 // Any answer but the host's "server is down" means the internet is back.
 setProbe(async () => (await fetch(`${API_BASE}/health`, { method: 'HEAD', cache: 'no-store' })).status < 502);
+/** What every request says about itself; also used where a file is fetched without this client (src/lib/downloadFile.ts). */
+export async function requestHeaders(): Promise<Record<string, string>> {
+  const [t, id] = await Promise.all([tokenStore.get('access_token'), thisDevice()]), tz = timeZone();
+  return { 'X-MTB-Device-Id': id, ...(t ? { Authorization: `Bearer ${t}` } : {}), ...(DEVICE ? { 'X-MTB-Device': DEVICE } : {}), ...(tz ? { 'X-MTB-Timezone': tz } : {}) };
+}
 api.interceptors.request.use(async (config) => {
-  const t = await tokenStore.get('access_token');
-  if (t) config.headers.Authorization = `Bearer ${t}`;
-  if (DEVICE) config.headers['X-MTB-Device'] = DEVICE;
-  const tz = timeZone();
-  if (tz) config.headers['X-MTB-Timezone'] = tz;
+  Object.assign(config.headers, await requestHeaders());
   return config;
 });
 
@@ -102,6 +111,9 @@ api.interceptors.request.use(async (config) => {
 // AuthContext registers a handler so React state (user) is cleared on hard expiry.
 let onSessionExpired: (() => void) | null = null;
 export function setSessionExpiredHandler(fn: (() => void) | null) { onSessionExpired = fn; }
+// The server refused something this person may not do (any more): AuthContext asks who they are now.
+let onRefused: (() => void) | null = null;
+export function setRefusedHandler(fn: (() => void) | null) { onRefused = fn; }
 
 // A stopped or removed account: the server says so with this header, and why in words.
 function closedReason(error: any): string {
@@ -110,7 +122,7 @@ function closedReason(error: any): string {
 let closed = '';
 
 async function endSession(reason: string) {
-  await forgetOffline();
+  await Promise.all([forgetOffline(), forgetFiles()]);
   await Promise.all([tokenStore.del('access_token'), tokenStore.del('refresh_token')]);
   if (onLinkScreen()) { onSessionExpired?.(); return; }      // a password or invitation link: it stays on the screen
   setSignedOutReason(reason);
@@ -128,7 +140,7 @@ function refreshAccessToken(providedRefreshToken?: string | null): Promise<strin
           : providedRefreshToken;
         if (!rt) return null;
         // Bare axios (not `api`) so this call bypasses both interceptors.
-        const r = await axios.post(`${API_BASE}/auth/refresh`, { refresh_token: rt });
+        const r = await axios.post(`${API_BASE}/auth/refresh`, { refresh_token: rt }, { headers: { ...(await requestHeaders()), Authorization: undefined } });
         const t: string | undefined = r.data?.access_token;
         if (!t) return null;
         await tokenStore.set('access_token', t);
@@ -154,12 +166,13 @@ api.interceptors.response.use(
     const url = original?.url || '';
     plainDetail(error.response?.data);
     // Never refresh-retry auth endpoints themselves (login/register/refresh/otp…);
-    // /auth/me is the one auth route that legitimately runs on an access token.
-    const isAuthRoute = url.includes('/auth/') && !url.includes('/auth/me');
+    // these are the auth routes that run on an access token, which can be over after 15 quiet minutes.
+    const isAuthRoute = url.includes('/auth/') && !/\/auth\/(me|change-password|change-contact|new-terms)\b/.test(url);
     if (!isAuthRoute && closedReason(error)) {
       if (await tokenStore.get('access_token')) await endSession(closedReason(error));
       throw error;
     }
+    if (error.response?.status === 403 && !url.includes('/auth/')) onRefused?.();
     if (error.response?.status !== 401 || !original || original._retry || isAuthRoute) throw error;
 
     original._retry = true;
@@ -173,7 +186,7 @@ api.interceptors.response.use(
     // Refresh failed → hard sign-out; only route to session-timeout if a session existed.
     if (hadSession) await endSession(closed);
     else {
-      await forgetOffline();
+      await Promise.all([forgetOffline(), forgetFiles()]);
       await tokenStore.del('access_token');
     }
     throw error;

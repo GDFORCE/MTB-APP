@@ -203,6 +203,6 @@ def test_the_organization_page_of_a_hospital_that_added_the_trial(w):
     run(db.trials.update_one({"id": tid}, {"$set": {"created_by": w["people"]["a_pi"]["id"]}}))
     rows = run(call("GET", f"/org/{w['orgs'][APOLLO]['id']}/trials", w["people"]["a_admin"])).json()
     row = next(r for r in rows if r["id"] == tid)
-    assert row["enrolled"] == 1 and [s["subject"] for s in row["subjects"]] == [f"SUBJ-{w['patients']['apollo1']['id'][-3:]}"]
+    assert row["enrolled"] == 1 and [s["subject"] for s in row["subjects"]] == [w["patients"]["apollo1"]["subject_id"]]
     assert [p["id"] for p in row["pis"]] == [w["people"]["a_pi"]["id"]]
     run(db.trials.update_one({"id": tid}, {"$set": {"created_by": w["people"]["sponsor"]["id"]}}))

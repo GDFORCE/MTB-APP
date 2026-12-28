@@ -2,15 +2,15 @@
 // can open. No React here, so it is tested on its own (tests/notice.test.ts).
 export type Notice = {
   id: string; title: string; body?: string; kind?: string; code?: string; read?: boolean; urgent?: boolean; created_at?: string;
-  route?: string | null; params?: Record<string, string>; logical_key?: string; patient_id?: string;
+  route?: string | null; params?: Record<string, string>; logical_key?: string; patient_id?: string; trial_id?: string;
 };
 export type Look = "urgent" | "visit" | "patient" | "trial" | "message" | "support" | "audit" | "transfer" | "news" | "other";
 export type Target = { pathname: string; params: Record<string, string>; label: string };
 
 // The same groups as backend/notify_service.py.
 const VISIT = new Set(["P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P16", "S1", "S2", "S3", "S4", "S5", "S7"]);
-const PATIENT = new Set(["S6", "S8", "S9", "S10", "S11", "S12", "S21"]);
-const TRIAL = new Set(["P1", "P14", "P15", "S13", "S14", "S15", "S17", "S20"]);
+const PATIENT = new Set(["S6", "S8", "S9", "S10", "S11", "S12", "S21", "S31", "S32"]);
+const TRIAL = new Set(["P1", "P14", "P15", "S13", "S14", "S15", "S17", "S20", "S25", "S27", "S29", "S30", "S34"]);
 
 export function lookOf(n: Notice): Look {
   const kind = n.kind || "", code = n.code || "";
@@ -27,10 +27,11 @@ export function lookOf(n: Notice): Look {
 }
 
 const LABELS: [RegExp, string][] = [
-  [/\/clinical\/action-board$/, "Open Needs Attention"], [/\/clinical\/team-calendar$/, "Open Team Calendar"], [/\/clinical\/patients$/, "Open Patients"],
-  [/\/clinical\/my-trials$/, "Open My Trials"], [/\/clinical\/trial-summary$/, "Open the trial"], [/\/add-trial$/, "Open the protocol"],
-  [/trial-access-requests/, "Open Trial Access"], [/\/ownership-transfer$/, "Open the request"], [/\/clinical\/team$/, "Open Organization Members"], [/\/admin\/organizations$/, "Open the organization"], [/\/patient\/visit-detail$/, "Open the visit"],
-  [/\/patient\/my-trial$/, "Open My Trial"], [/\/admin\/tickets$|\/profile/, "Open the support request"],
+  [/\/clinical\/action-board$/, "Open Needs Attention"], [/\/clinical\/team-calendar$/, "Open Team Calendar"], [/\/clinical\/invited-patients$/, "Open invited patients"], [/\/clinical\/patients$/, "Open Patients"],
+  [/\/clinical\/my-trials$/, "Open My Trials"], [/\/sponsor\/sites$/, "Open the hospital"], [/\/clinical\/trial-summary$/, "Open the trial"], [/\/add-trial$/, "Open the protocol"],
+  [/\/team-request$/, "Open the request"], [/\/ownership-transfer$/, "Open the request"], [/\/clinical\/team$/, "Open Organization Members"], [/\/admin\/organizations$/, "Open the organization"], [/\/patient\/visit-detail$/, "Open the visit"],
+  [/\/patient\/my-trial$/, "Open My Trial"], [/\/profile\/edit$/, "Open my profile"],
+  [/\/admin\/tickets$|\/profile\/help$|\/patient\/profile$/, "Open the support request"],
   [/\/conversation|\/chat$/, "Open the chat"], [/\/schedule-review$/, "Open the schedule"],
 ];
 
@@ -45,14 +46,19 @@ export function targetOf(n: Notice, role?: string): Target | null {
   };
   // Notices made since 2026-12-21 name their screen; the older ones are worked out from their kind.
   // My Visits was joined into My Trial on 2026-12-23; notices sent before still name it.
+  // Trials are not shared with other organizations any more (2026-12-28): an old notice opens the trial, when it names one.
+  if (n.kind === "trial_access_request" || /trial-access-requests/.test(n.route || "")) {
+    const trial = n.params?.trial_id || n.trial_id;
+    return trial ? to("/(app)/clinical/trial-summary", { id: trial }) : null;
+  }
   if (n.route) {
     if (/\/remote-audit\//.test(n.route)) return null;      // switched off (2026-12-25): there is no screen to open
     // A patient in two studies: `patient` names the study the notice is about (older notices carry it beside their params).
     const params = role === "patient" && n.patient_id && !n.params?.patient ? { ...n.params, patient: n.patient_id } : n.params || {};
     return to(n.route.replace(/\/patient\/my-visits$/, "/patient/my-trial"), params);
   }
-  if (n.kind === "trial_access_request") return to("/(app)/org-admin/trial-access-requests", { tab: "others" });
-  if (n.kind === "ownership_transfer") return to("/(app)/ownership-transfer");
+  // A request that was taken back has nothing to answer any more.
+  if (n.kind === "ownership_transfer") return /^Ownership transfer cancelled/.test(n.title) ? null : to("/(app)/ownership-transfer");
   if (n.kind === "message") return to("/(app)/chat");
   if (!["reminder", "result", "schedule"].includes(n.kind || "")) return null;
   if (role === "patient") {

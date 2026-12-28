@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, BackHandler, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as DocumentPicker from "expo-document-picker";
 import { ArrowRight, Check, Copy, FileText, Pencil, ShieldCheck, UploadCloud, X } from "lucide-react-native";
@@ -12,18 +13,27 @@ import { fonts } from "@/src/theme/tokens";
 import { errorText as programErrorText } from "@/src/features/brief/recordApi";
 import { untag } from "@/src/features/brief/timeline";
 import {
-  anchorName, anchorText, answeredCount, askedPerPatient, BriefQuestions, BriefSchedule, scheduleHeading, spanText,
+  anchorName, anchorText, answeredCount, askedPerPatient, BriefQuestions, BriefSchedule, scheduleHeading, spanText, UnfinishedSchedule,
 } from "@/src/features/brief/BriefViews";
 import {
-  answerBriefQuestions, BriefAnalysisError, getBriefJob, getBriefReadiness, listTrialDrafts, rewriteTemplate, saveTrialBrief,
-  startBriefAnalysis, updateTrialDraft, waitForBriefJob, type BriefAnswer, type BriefJob, type BriefView,
+  answerBriefQuestions, BriefAnalysisError, chooseSavedSchedule, confirmBriefProtocol, getBriefJob, getBriefReadiness, listTrialDrafts, finishSchedule, saveTrialBrief,
+  readBriefAgain, startBriefAnalysis, updateTrialDraft, waitForBriefJob, type BriefAnswer, type BriefJob, type BriefView,
 } from "@/src/features/brief/api";
+import { useStayWhile } from "@/src/auth/StillThere";
+import { approvedBy } from "@/src/features/brief/approval";
+import { SavedSchedulePrompt, WhichVersion } from "@/src/features/brief/SavedSchedule";
+import { briefJobStopped, longDay } from "@/src/features/brief/versionWords";
+import { KindOfTrial, type TrialKind } from "@/src/components/KindOfTrial";
+import { ChooseTeam } from "@/src/features/trial-team/ChooseTeam";
+import { chosenBody, type Candidates } from "@/src/features/trial-team/words";
 
 type Source = "registry" | "organization" | "upload";
 type TrialStatus = "active" | "completed" | "terminated";
-type Step = "id" | "analysing" | "questions" | "details" | "schedule" | "saved";
+type Step = "id" | "analysing" | "version" | "questions" | "details" | "schedule" | "team" | "saved";
 type Details = {
   ctri_number: string;
+  trial_kind: TrialKind;
+  cdsco_number: string;
   title: string;
   phase: string;
   indications: string[];
@@ -32,9 +42,13 @@ type Details = {
   target_enrollment: string;
   total_visits: string;
   status: TrialStatus;
+  /** A CRO only: the sponsor it runs the trial for. Shown, and opens nothing for anybody. */
+  sponsor: string;
 };
 const EMPTY: Details = {
   ctri_number: "",
+  trial_kind: "",
+  cdsco_number: "",
   title: "",
   phase: "",
   indications: [],
@@ -43,6 +57,7 @@ const EMPTY: Details = {
   target_enrollment: "",
   total_visits: "",
   status: "active",
+  sponsor: "",
 };
 const PHASES = [
   "Phase 1",
@@ -108,6 +123,8 @@ const CREATE_TRIAL_RESPONSIBILITIES = [
 function normalized(raw: any): Details {
   return {
     ctri_number: raw?.ctri_number || "",
+    trial_kind: raw?.trial_kind || "",
+    cdsco_number: raw?.cdsco_number || "",
     title: raw?.title || "",
     phase: canonicalPhase(raw?.phase),
     indications: Array.isArray(raw?.indications) ? raw.indications.filter(Boolean) : [],
@@ -118,7 +135,20 @@ function normalized(raw: any): Details {
     status: ["active", "completed", "terminated"].includes(raw?.status)
       ? raw.status
       : "active",
+    sponsor: raw?.sponsor || "",
   };
+}
+
+/** Of the answers kept earlier, the ones to questions that are open now. */
+function fitting(job: BriefJob, answers?: Record<string, BriefAnswer>): Record<string, BriefAnswer> {
+  return Object.fromEntries((job.questions ?? []).filter((q) => answers?.[q.id]).map((q) => [q.id, answers![q.id]]));
+}
+
+/** Keeps the text as it is typed (a comma can be erased again); the list is made from it. */
+function IndicationField({ value, onChange }: { value: string[]; onChange: (value: string[]) => void }) {
+  const [text, setText] = useState(value.join(", "));
+  return <SheetField label="Indication" testID="trial-condition" value={text} placeholder="e.g. Type 1 diabetes"
+    onChange={(next) => { setText(next); onChange(next.split(",").map((item) => item.trim()).filter(Boolean)); }} />;
 }
 
 export default function AddTrial() {
@@ -142,16 +172,27 @@ export default function AddTrial() {
   const [duplicateOk, setDuplicateOk] = useState(false);
   const [saving, setSaving] = useState(false);
   const [createdTrialId, setCreatedTrialId] = useState<string | null>(null);
+  const createdWith = useRef("");      // the details the created trial holds
+  // An administrator who is not a PI or CRC says who works on the trial: without that nobody could open it.
+  const asksTeam = (user?.role === "site" || user?.role === "smo") && !createdTrialId;
+  const steps = asksTeam ? 6 : 5;
+  const [people, setPeople] = useState<Candidates | null>(null);
+  const [team, setTeam] = useState<string[]>([]);
+  const chosen = people ? team.filter((id) => people.people.some((p) => p.id === id)) : [];
   const [showCreateConfirmation, setShowCreateConfirmation] = useState(true);
   // What would stop or weaken a real (paid) run on this server, shown before the upload starts.
   const [readiness, setReadiness] = useState<{ id: string; ok: boolean; blocking: boolean; detail: string }[]>([]);
-  // The protocol brief: questions -> brief -> schedule template.
+  // The protocol brief: questions -> brief -> schedule.
   const [bJob, setBJob] = useState<BriefJob | null>(null);
   const [bView, setBView] = useState<BriefView | null>(null);
+  /** The file was no study protocol: nothing was sent (no. 238). */
+  const [refused, setRefused] = useState<{ message: string; pages: number } | null>(null);
   const [bAnswers, setBAnswers] = useState<Record<string, BriefAnswer>>({});
   const [bSavedVersion, setBSavedVersion] = useState(0);
+  const [approved, setApproved] = useState("");
   const [bReady, setBReady] = useState(false);
   const [bBusy, setBBusy] = useState(false);
+  const [finishFailed, setFinishFailed] = useState(false);
   // The analysed file, kept on the server as this user's draft until the trial is saved (home dashboard asks).
   const [draftSha, setDraftSha] = useState("");
   const [resuming, setResuming] = useState(false);
@@ -160,9 +201,9 @@ export default function AddTrial() {
   useEffect(() => {
     getBriefReadiness().then((b) => setReadiness(b.checks.filter((c) => !c.ok))).catch(() => setReadiness([]));
   }, []);
-  const keepDraft = (patch: { details?: Details; protocolId?: string; source?: Source | null }, sha = draftSha) => {
+  const keepDraft = (patch: { details?: Details; protocolId?: string; source?: Source | null; trialId?: string; team?: string[]; answers?: Record<string, BriefAnswer> }, sha = draftSha) => {
     if (!sha) return;
-    updateTrialDraft(sha, { details: patch.details, protocolId: patch.protocolId, source: patch.source ?? undefined }).catch(() => {});
+    updateTrialDraft(sha, { details: patch.details, protocolId: patch.protocolId, source: patch.source ?? undefined, trialId: patch.trialId, team: patch.team, answers: patch.answers }).catch(() => {});
   };
   // Opened from the dashboard's "This trial is not saved" pop-up: pick up where the user left off.
   useEffect(() => {
@@ -176,16 +217,24 @@ export default function AddTrial() {
         const d = (await listTrialDrafts()).find((x) => x.fileSha256 === sha);
         if (!d?.jobId) { setErr("This unsaved trial is no longer available. Upload the protocol again."); return; }
         setDraftSha(sha); setUploadName(d.fileName || "");
+        if (d.trialId) setCreatedTrialId(d.trialId);     // made before, but its schedule could not be attached: this one is finished
+        // First what was typed or looked up before: the questions come before the details, and need them too.
+        setProtocolId(d.protocolId || "");
+        setSource((d.source as Source) || null);
+        setTeam(d.team || []);
+        if (d.details) setDetails(normalized(d.details));
         const job = await getBriefJob(d.jobId);
         setBJob(job); setStages(job.stages);
-        if (job.status === "questions") { setBAnswers({}); go("questions"); return; }
+        if (job.status === "questions") { setBAnswers(fitting(job, d.answers)); go("questions"); return; }
+        // It stopped after the questions were answered: the answers are kept, and the reading goes on from there.
+        if (job.status === "failed" && job.asked?.length) { go("questions"); return; }
         if (job.status !== "done" || !job.result) {
           setErr(job.error?.message || "This protocol was not read to the end. Upload it again: what was already read is reused.");
           return;
         }
         setBView(job.result);
-        setDetails(d.details ? normalized(d.details) : { ...EMPTY, title: untag(job.result.protocol.title) });
-        setProtocolId(d.protocolId || untag(job.result.protocol.id || ""));
+        if (!d.details) setDetails(fromProtocol(EMPTY, job.result));
+        if (!d.protocolId) setProtocolId(untag(job.result.protocol.id || ""));
         setSource((d.source as Source) || "upload");
         go(d.details ? "schedule" : "details");
       } catch (error: any) {
@@ -193,9 +242,31 @@ export default function AddTrial() {
       } finally { setResuming(false); }
     })();
   }, [draftParam]);
+  // What was picked or typed under the questions is kept with the unsaved trial, also when the app is closed.
+  const waitingAnswers = useRef<{ sha: string; answers: Record<string, BriefAnswer> } | null>(null);
+  const sendAnswers = useRef(() => {});
+  sendAnswers.current = () => {
+    const kept = waitingAnswers.current;
+    waitingAnswers.current = null;
+    if (kept) keepDraft({ answers: kept.answers }, kept.sha);
+  };
+  const changeAnswers = (answers: Record<string, BriefAnswer>) => {
+    setBAnswers(answers); setErr("");
+    if (bJob?.fileSha256) waitingAnswers.current = { sha: bJob.fileSha256, answers };
+  };
+  useEffect(() => {
+    const timer = setTimeout(() => sendAnswers.current(), 700);
+    return () => clearTimeout(timer);
+  }, [bAnswers]);
+  useEffect(() => () => sendAnswers.current(), []);
   const uploadBlocked = readiness.some((c) => c.blocking);
 
   const update = (patch: Partial<Details>) => setDetails((current) => ({ ...current, ...patch }));
+  /** The title, and for a CRO the sponsor, as the protocol says them; only where nothing was typed. */
+  const fromProtocol = (now: Details, view: BriefView): Details => ({
+    ...now, title: now.title.trim() ? now.title : untag(view.protocol.title),
+    sponsor: now.sponsor.trim() || user?.role !== "cro" ? now.sponsor : untag(view.protocol.sponsor || ""),
+  });
   const go = (next: Step) => { setErr(""); setStep(next); scrollRef.current?.scrollTo({ y: 0, animated: false }); };
 
   const changeProtocolId = (value: string) => {
@@ -203,17 +274,23 @@ export default function AddTrial() {
     setSource(null);
     setDetails(EMPTY);
     setBJob(null); setBView(null); setBAnswers({});
+    setCreatedTrialId(null); setBSavedVersion(0);      // another protocol is another trial, never saved onto the first one
     setErr("");
   };
+
+  // The protocol of this page was read already (to its questions, or to its end).
+  const canGoOn = !!bView || bJob?.status === "questions" || (bJob?.status === "failed" && !!bJob.asked?.length);
+  const goOn = () => go(bJob?.status === "questions" || (!bView && bJob?.asked?.length) ? "questions" : "details");
 
   /** `again`: the person was told the organization already has this trial and wants another one. */
   const lookup = async (again = false) => {
     const id = protocolId.trim();
     if (!id) return;
+    if (canGoOn || source) { goOn(); return; }      // came back to this page: what was typed stays, nothing is asked a second time
     setLookingUp(true);
     setErr("");
     try {
-      const response = await api.get(`/protocols/lookup/${encodeURIComponent(id)}`);
+      const response = await api.get("/protocols/lookup", { params: { protocol_id: id } });   // an ID can have a slash in it
       if (response.data?.existing && !again) { setSame(response.data.existing); return; }
       if (response.data?.found) {
         setProtocolId(response.data.protocol_id || id);
@@ -221,8 +298,7 @@ export default function AddTrial() {
         setSource(response.data.source === "organization" ? "organization" : "registry");
         go("details");
       } else {
-        setPicked(null);
-        setShowUpload(true);
+        upload();
       }
     } catch (error: any) {
       setErr(error?.response?.data?.detail || "Could not look up this protocol. Try again.");
@@ -239,14 +315,23 @@ export default function AddTrial() {
   /** Follow a protocol-brief job to its questions or to the finished brief + template. */
   const followBrief = async (run: number, job: BriefJob) => {
     setStages(job.stages);
-    const got = job.status === "questions" || (job.status === "done" && job.result) ? job
+    const got = briefJobStopped(job) ? job
       : await waitForBriefJob(job.job_id, (j) => { if (run === analysisRun.current) setStages(j.stages); });
     if (run !== analysisRun.current) return;
     setBJob(got);
-    if (got.status === "questions") { setBAnswers({}); go("questions"); return; }
+    if (got.fileSha256) setDraftSha(got.fileSha256);     // reading it again, or a copy, has its own
+    if (got.status === "confirm") { go("version"); return; }
+    if (got.status === "match" || got.status === "different") return;     // the pop-up over this screen
+    if (got.status === "questions") {
+      if (source && got.fileSha256) keepDraft({ details, protocolId: protocolId.trim(), source }, got.fileSha256);
+      const kept = await listTrialDrafts().then((all) => all.find((d) => d.fileSha256 === got.fileSha256)?.answers, () => undefined);
+      if (run !== analysisRun.current) return;
+      setBAnswers((now) => fitting(got, { ...kept, ...now })); go("questions"); return;
+    }
     setBView(got.result || null);
     if (!source) setSource("upload");
-    if (!details.title.trim() && got.result) update({ title: untag(got.result.protocol.title) });
+    const read = got.result;
+    if (read) setDetails((now) => fromProtocol(now, read));
     if (!protocolId.trim() && got.result?.protocol.id) setProtocolId(untag(got.result.protocol.id));
     if (source && got.result?.fileSha256) keepDraft({ details, protocolId: protocolId.trim(), source }, got.result.fileSha256);
     go(source === "registry" || source === "organization" ? "schedule" : "details");
@@ -255,7 +340,7 @@ export default function AddTrial() {
   /** Read the upload into a protocol brief, ask the reviewer, then write the schedule template. */
   const runBrief = async () => {
     const run = ++analysisRun.current;
-    setShowUpload(false); setStages([]); setBJob(null); setBView(null); setBAnswers({});
+    setShowUpload(false); setRefused(null); setStages([]); setBJob(null); setBView(null); setBAnswers({});
     setUploadName(picked?.name || "protocol.pdf");
     go("analysing");
     try {
@@ -265,39 +350,57 @@ export default function AddTrial() {
       await followBrief(run, started);
     } catch (error: any) {
       if (run !== analysisRun.current) return;
+      const why = error?.response?.data?.detail;
+      if (why?.code === "not_a_protocol") { setRefused({ message: why.message, pages: why.pages || 0 }); return; }      // said on this page
       go("id"); setShowUpload(true);
       setErr(error instanceof BriefAnalysisError ? error.message : programErrorText(error, "We could not read this protocol. Check the file and try again."));
     }
   };
 
-  const submitBriefAnswers = async () => {
+  /** Send what the person said, then follow the job on. An error is shown where they said it; one of the reading, at the start. */
+  const answerJob = async (send: (jobId: string) => Promise<BriefJob>, back: Step, failed: string) => {
     if (!bJob) return;
     const run = ++analysisRun.current;
+    const askedNow = [...(bJob.asked ?? []), ...(bJob.questions ?? []).filter((q) => bAnswers[q.id]).map((q) => ({ ...q, answer: bAnswers[q.id] }))];
+    let sent = false;
     setBBusy(true); setErr("");
     try {
-      const next = await answerBriefQuestions(bJob.job_id, bAnswers);
+      const next = await send(bJob.job_id);
       if (run !== analysisRun.current) return;
-      go("analysing");
+      sent = true;
+      setBJob(next); go("analysing"); setBBusy(false);
       await followBrief(run, next);
     } catch (error: any) {
       if (run !== analysisRun.current) return;
-      go("questions");
-      setErr(error instanceof BriefAnalysisError ? error.message : programErrorText(error, "The answers could not be saved. Try again."));
-    } finally { setBBusy(false); }
+      // The reading stopped after the answers were sent: this page offers to go on with it (bJob "failed").
+      if (sent && back === "questions") setBJob((job) => job && ({ ...job, status: "failed", asked: job.asked?.length ? job.asked : askedNow }));
+      go(sent && back !== "questions" ? "id" : back);
+      setErr(error instanceof BriefAnalysisError ? error.message : programErrorText(error, failed));
+    } finally { if (run === analysisRun.current) setBBusy(false); }
   };
+  const submitBriefAnswers = () => answerJob((id) => answerBriefQuestions(id, bAnswers), "questions", "The answers could not be saved. Try again.");
+  const readAgain = () => answerJob(readBriefAgain, "questions", "The reading could not go on. Try again.");
+  const stopped = bJob?.status === "failed";
+  // Its answer comes by itself, so nobody touches the page for a while.
+  useStayWhile(bBusy || (step === "analysing" && !stopped && bJob?.status !== "match" && bJob?.status !== "different"));
+  // Answered already: shown again, in the order they were asked.
+  const asked = bJob?.asked ?? [];
 
-  const rewriteBriefTemplate = async () => {
+  /** Writes only what is missing. Paid, so it starts on a press only. */
+  const finish = async () => {
     if (!bJob) return;
     const run = ++analysisRun.current;
-    setBBusy(true); setErr("");
+    setBBusy(true); setErr(""); setFinishFailed(false);
     try {
-      const next = await rewriteTemplate(bJob.job_id);
-      go("analysing");
-      await followBrief(run, next);
-    } catch (error: any) {
-      go("schedule");
-      setErr(error instanceof BriefAnalysisError ? error.message : programErrorText(error, "The template could not be written."));
-    } finally { setBBusy(false); }
+      const started = await finishSchedule(bJob.job_id);
+      const got = briefJobStopped(started) ? started : await waitForBriefJob(started.job_id);
+      if (run !== analysisRun.current) return;
+      setBJob(got); setStages(got.stages);
+      if (got.result) setBView(got.result);
+      setFinishFailed(!got.result?.template);
+    } catch {
+      if (run === analysisRun.current) setFinishFailed(true);
+    } finally { if (run === analysisRun.current) setBBusy(false); }
   };
 
   const analyse = () => {
@@ -305,47 +408,76 @@ export default function AddTrial() {
     return runBrief();
   };
 
-  const cancelAnalysis = () => { analysisRun.current += 1; go(bView ? "schedule" : bJob?.status === "questions" ? "questions" : "id"); };
+  const otherFile = () => { analysisRun.current += 1; setRefused(null); go("id"); upload(); };
+  const cancelAnalysis = () => { analysisRun.current += 1; go(bView ? "schedule" : bJob?.status === "questions" ? "questions" : "id"); setBBusy(false); };
+
+  // One step back, for the arrow and the phone's Back button alike. False: this page has none, the phone leaves Add Trial.
+  const stepBack = (): boolean => {
+    if (saving || (bBusy && step !== "analysing")) return true;
+    if (step === "questions" || step === "version") go("id");
+    else if (step === "details") go(asked.length ? "questions" : "id");
+    else if (step === "schedule") go("details");
+    else if (step === "team") go("schedule");
+    else if (step !== "analysing") return false;        // while it reads, only Cancel leaves the page
+    return true;
+  };
+  const back = useRef(stepBack);
+  back.current = stepBack;
+  useEffect(() => {
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => back.current());
+    return () => listener.remove();
+  }, []);
 
   const indications = details.indications.map((item) => item.trim()).filter(Boolean);
   const missingRequired = [
     !details.title.trim() ? "Title" : "", !details.phase ? "Phase" : "", !indications.length ? "Indication" : "",
   ].filter(Boolean);
 
+  const upload = () => { setPicked(null); setShowUpload(true); };
+
   const save = async (again = duplicateOk) => {
+    // No trial without a schedule (owner, 2026-12-28): nothing is made or changed before the protocol was read.
+    if (!bView?.template) { go("schedule"); return; }
     if (missingRequired.length) { go("details"); setErr(`Add: ${missingRequired.join(", ")}.`); return; }
+    if (asksTeam && !chosen.length) { go("team"); return; }
     setSaving(true);
     setErr("");
     try {
-      const response = createdTrialId ? { data: { id: createdTrialId } } : await api.post("/trials", {
+      const typed = {
         title: details.title.trim(),
-        protocol_id: protocolId.trim(),
         phase: details.phase,
         condition: indications.join(", "),
         indications,
-        description: "",
-        sponsor_name: "",
         drug: details.drug.trim(),
         duration: details.duration.trim(),
         target_enrollment: details.target_enrollment ? Number(details.target_enrollment) : null,
         total_visits: details.total_visits ? Number(details.total_visits) : null,
         ctri_number: details.ctri_number.trim(),
+        trial_kind: details.trial_kind || "",
+        cdsco_number: (details.cdsco_number || "").trim(),
         status: details.status,
+        ...(user?.role === "cro" ? { sponsor_shown: details.sponsor.trim() } : {}),
         recruitment_status: details.status === "active" ? "recruiting" : "closed",
-        allow_duplicate: again,
-      });
-      const trialId = response.data.id;
+      };
+      // Created already, but its schedule could not be saved: what was changed since goes to that trial.
+      const response = createdTrialId
+        ? createdWith.current === JSON.stringify(typed) ? null : await api.patch(`/trials/${createdTrialId}`, typed)
+        : await api.post("/trials", { ...typed, protocol_id: protocolId.trim(), description: "", sponsor_name: "", approved: true, allow_duplicate: again, draft: bView.fileSha256,
+          ...(asksTeam && people ? (({ people: team, invitations: team_invitations }) => ({ team, team_invitations }))(chosenBody(people.people, chosen)) : {}) });
+      const trialId: string = createdTrialId || response?.data.id;
+      createdWith.current = JSON.stringify(typed);
       setCreatedTrialId(trialId);
-      if (bView) {
-        try {
-          const savedB = await saveTrialBrief(trialId, bView.fileSha256, bSavedVersion);
-          setBSavedVersion(savedB.version);
-          setBReady(savedB.status === "ready");
-        } catch (saveError: any) {
-          setErr(`The trial was created, but its protocol brief could not be saved: ${
-            programErrorText(saveError, saveError?.message || "unknown error")}. Press Save again to retry.`);
-          return;
-        }
+      // Read again meanwhile: the new reading's draft knows the trial too.
+      if (createdTrialId) keepDraft({ trialId }, bView.fileSha256);
+      try {
+        const savedB = await saveTrialBrief(trialId, bView.fileSha256, bSavedVersion);
+        setBSavedVersion(savedB.version);
+        setBReady(savedB.status === "ready");
+        setApproved(savedB.approved ? approvedBy(savedB.approved) : "");
+      } catch (saveError: any) {
+        setErr(`The trial was created, but its visit schedule could not be saved: ${
+          programErrorText(saveError, saveError?.message || "unknown error")}. Press Approve and save again to retry.`);
+        return;
       }
       go("saved");
     } catch (error: any) {
@@ -361,7 +493,7 @@ export default function AddTrial() {
   const openTrial = () => createdTrialId && router.replace({ pathname: "/(app)/clinical/trial-summary", params: { id: createdTrialId } });
 
   return <>
-    {step === "id" && <FlowScreen title="Add trial" step={1} steps={5} onBack={() => router.back()} scrollRef={scrollRef}
+    {step === "id" && <FlowScreen title="Add trial" step={1} steps={steps} onBack={() => router.back()} scrollRef={scrollRef}
       eyebrow="Protocol" heading="Enter the protocol ID"
       sub="If we have it on record, the details fill in. If not, you upload the protocol PDF.">
       <Text style={[f.label, { marginTop: 32 }]}>Protocol ID</Text>
@@ -379,9 +511,24 @@ export default function AddTrial() {
       {resuming && <View style={{ flexDirection: "row", gap: 10, alignItems: "center", marginTop: 16 }}>
         <ActivityIndicator color={G.accent} /><Text style={f.hint}>Opening your unsaved trial…</Text></View>}
       {!!err && !showUpload && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
+      {canGoOn && <View style={{ marginTop: 24 }}>
+        <FlowButton testID="go-on" label={`Go on with ${uploadName || protocolId.trim() || "this protocol"}`} arrow onPress={goOn} />
+      </View>}
     </FlowScreen>}
 
-    {step === "analysing" && <FlowScreen title="Add trial" step={2} steps={5} scrollRef={scrollRef}
+    {step === "analysing" && !!refused && <FlowScreen title="Add trial" step={2} steps={steps} onBack={otherFile} scrollRef={scrollRef} heading="Reading the protocol"
+      footer={<FlowButton testID="choose-another-file" label="Choose another file" onPress={otherFile} />}>
+      <View style={s.refusedFile}>
+        <FileText size={22} color={G.muted} />
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={s.stageLabel} numberOfLines={2}>{uploadName}</Text>
+          {!!refused.pages && <Text style={f.hint}>{`${refused.pages} page${refused.pages === 1 ? "" : "s"}`}</Text>}
+        </View>
+      </View>
+      <View testID="not-a-protocol" style={s.refused}><Text style={s.refusedText}>{refused.message}</Text></View>
+    </FlowScreen>}
+
+    {step === "analysing" && !refused && <FlowScreen title="Add trial" step={2} steps={steps} scrollRef={scrollRef}
       eyebrow="Analysing" heading="Reading your protocol"
       sub={`${uploadName ? uploadName + " · " : ""}A long protocol can take 20 minutes or more.`}
       footer={<View style={s.analysingFooter}>
@@ -407,7 +554,7 @@ export default function AddTrial() {
       </View>
     </FlowScreen>}
 
-    {step === "details" && <FlowScreen title="Add trial" step={4} steps={5} onBack={() => go("id")} scrollRef={scrollRef}
+    {step === "details" && <FlowScreen title="Add trial" step={4} steps={steps} onBack={stepBack} scrollRef={scrollRef}
       eyebrow="Trial details" heading="Are these details right?"
       sub={source === "upload" ? "Read from the protocol. Fix anything that is wrong." : "Found on record. Fix anything that is wrong."}
       footer={<>
@@ -421,13 +568,17 @@ export default function AddTrial() {
           ["Phase", details.phase, true],
           ["Indication", indications.join(", "), true],
           ...(bView ? [["Version", untag(bView.protocol.version), false]] : []),
+          ...(bView?.protocol.versionDate ? [["Version date", longDay(bView.protocol.versionDate), false]] : []),
+          ...(user?.role === "cro" ? [["Sponsor", details.sponsor.trim(), false]] : []),
           ["Study drug", details.drug.trim(), false],
           ["Sample size", details.target_enrollment, false],
-          ...(details.ctri_number.trim() ? [["CTRI number", details.ctri_number.trim(), false]] : []),
+          ["Kind of trial", details.trial_kind === "academic" ? "Academic" : details.trial_kind ? "Regulatory" : "", false],
+          ...(details.cdsco_number ? [["CDSCO number", details.cdsco_number.trim(), false]] : []),
+          ["CTRI number", details.ctri_number.trim(), false],
         ].map(([label, value, required]) => <View key={String(label)} style={s.detailRow}>
           <Text style={s.detailLabel}>{label}</Text>
           <Text style={[s.detailValue, !value && { color: required ? G.error : G.amberText }]}>
-            {value || (required ? "Required" : source === "upload" ? "Not in the protocol" : "Not given")}
+            {value || (required ? "Required" : ["CTRI number", "Kind of trial"].includes(String(label)) ? "Not entered yet" : source === "upload" ? "Not in the protocol" : "Not given")}
           </Text>
         </View>)}
       </View>
@@ -438,39 +589,66 @@ export default function AddTrial() {
       {!!err && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
     </FlowScreen>}
 
-    {step === "questions" && bJob && <FlowScreen title="Add trial" step={3} steps={5} scrollRef={scrollRef}
+    {step === "questions" && bJob && bJob.status !== "questions" && <FlowScreen title="Add trial" step={3} steps={steps} onBack={stepBack} scrollRef={scrollRef}
+      eyebrow="Questions" heading="Your answers"
+      sub={stopped ? undefined : "These answers are in the schedule already."}
+      footer={stopped ? <>
+        <View testID="reading-stopped" style={s.stopped}>
+          <Text style={s.stoppedText}>The reading stopped. Your answers are kept.</Text>
+          {!!err && <Text style={[s.stoppedText, { fontFamily: fonts.regular }]}>{err}</Text>}
+        </View>
+        <FlowButton testID="read-again" label="Read again" loading={bBusy} onPress={() => void readAgain()} />
+        <FlowButton testID="upload-another" label="Upload another file" variant="secondary" disabled={bBusy} onPress={() => { go("id"); upload(); }} />
+      </> : <FlowButton testID="answers-continue" label="Continue" arrow onPress={() => go("details")} />}>
+      <BriefQuestions questions={asked} answers={Object.fromEntries(asked.map((q) => [q.id, q.answer]))} />
+    </FlowScreen>}
+
+    {step === "questions" && bJob?.status === "questions" && <FlowScreen title="Add trial" step={3} steps={steps} onBack={stepBack} scrollRef={scrollRef}
       eyebrow="Questions" heading="Answer what the protocol leaves open"
-      sub="Each answer changes visit dates, windows or which visits happen. The first option is what the brief assumed."
+      sub="Each answer changes visit dates, windows or which visits happen. The first option is what we recommend."
       footer={<>
         {!!err && <Text style={f.error}>{err}</Text>}
         <FlowButton testID="brief-answers-submit" loading={bBusy}
           label={`Use these answers (${answeredCount(bJob.questions ?? [], bAnswers)} of ${(bJob.questions ?? []).length})`}
-          disabled={!answeredCount(bJob.questions ?? [], bAnswers)} onPress={submitBriefAnswers} />
+          disabled={!answeredCount(bJob.questions ?? [], bAnswers)} onPress={() => submitBriefAnswers()} />
       </>}>
-      <BriefQuestions questions={bJob.questions ?? []} answers={bAnswers} onAnswers={setBAnswers} />
+      <BriefQuestions questions={bJob.questions ?? []} answers={bAnswers} onAnswers={changeAnswers} />
     </FlowScreen>}
 
-    {step === "schedule" && bView && <FlowScreen title="Add trial" step={5} steps={5} onBack={() => go("details")} scrollRef={scrollRef}
+    {step === "version" && bJob?.confirm && <WhichVersion key={bJob.job_id} confirm={bJob.confirm} busy={bBusy} error={err} onBack={stepBack}
+      onDone={(protocol) => answerJob((id) => confirmBriefProtocol(id, protocol), "version", "This could not be saved. Try again.")} />}
+
+    {step === "schedule" && bView && <FlowScreen title="Add trial" step={5} steps={steps} onBack={stepBack} scrollRef={scrollRef}
       eyebrow="Visit schedule" heading={scheduleHeading(bView)}
-      sub={`Check the schedule, then save. Dates count from ${anchorName(bView)}.`}
+      sub={!bView.template ? `We read the protocol. Dates count from ${anchorName(bView)}.` : bJob?.fromSaved ? "Your own copy of the saved schedule. Check it, then approve and save. Your changes stay in your organization."
+        : `Check the schedule, then approve and save. Dates count from ${anchorName(bView)}.`}
       footer={<>
         {!!err && <Text style={f.error}>{err}</Text>}
-        <FlowButton testID="add-trial-submit" label="Save trial" loading={saving} disabled={bBusy} onPress={() => save()} />
+        {!bView.template ? <UnfinishedSchedule onFinish={finish} busy={bBusy} failed={finishFailed} /> : asksTeam ? <FlowButton testID="schedule-continue" label="Continue" arrow disabled={bBusy} onPress={() => go("team")} />
+          : <FlowButton testID="add-trial-submit" label="Approve and save" loading={saving} disabled={bBusy} onPress={() => save()} />}
       </>}>
-      <BriefSchedule view={bView} onRewrite={saving ? undefined : rewriteBriefTemplate} rewriting={bBusy} />
+      <BriefSchedule view={bView} pagesOf={bJob ? { job: bJob.job_id } : undefined} />
     </FlowScreen>}
 
-    {step === "schedule" && !bView && <FlowScreen title="Add trial" step={5} steps={5} onBack={() => go("details")} scrollRef={scrollRef}
-      eyebrow="Visit schedule" heading="No visit schedule yet"
-      sub="Upload the protocol PDF to build the visit schedule, or save the trial without one."
+    {step === "team" && bView && <FlowScreen title="Add trial" step={6} steps={6} onBack={stepBack} scrollRef={scrollRef}
+      eyebrow="Trial team" heading="Who works on this trial?"
+      sub={people?.nobody_works_here ? undefined : "Choose at least one PI or coordinator. They can open the trial at once and add the others."}
       footer={<>
         {!!err && <Text style={f.error}>{err}</Text>}
-        <FlowButton testID="add-trial-submit" label="Save trial" loading={saving} onPress={() => save()} />
+        <FlowButton testID="add-trial-submit" label="Approve and save" loading={saving} disabled={bBusy || !chosen.length} onPress={() => save()} />
       </>}>
-      <View style={{ marginTop: 24 }}>
-        <FlowButton label="Upload protocol PDF" variant="secondary" onPress={() => { setPicked(null); setShowUpload(true); }} />
-      </View>
+      <ChooseTeam from={people} onLoaded={setPeople} picked={chosen} busy={saving}
+        onPicked={(ids) => { setTeam(ids); setErr(""); keepDraft({ team: ids }); }}
+        onInvite={() => router.push({ pathname: "/(app)/clinical/invite-member", params: { from: "add-trial" } })} />
     </FlowScreen>}
+
+    {step === "schedule" && !bView && <FlowScreen title="Add trial" step={5} steps={steps} onBack={stepBack} scrollRef={scrollRef}
+      eyebrow="Visit schedule" heading="No visit schedule yet"
+      sub="Upload the protocol PDF. We build the visit schedule from it, and then you can save the trial."
+      footer={<>
+        {!!err && !showUpload && <Text style={f.error}>{err}</Text>}
+        <FlowButton testID="schedule-upload" label="Upload protocol PDF" onPress={upload} />
+      </>} />}
 
     {step === "saved" && bView && <FlowScreen title="Add trial"
       footer={<>
@@ -482,25 +660,17 @@ export default function AddTrial() {
           pathname: "/(app)/sponsor/brief-review", params: { id: createdTrialId, trialName } })} />
       </>}>
       <View style={s.savedIcon}><Check size={30} color={G.accent} strokeWidth={2.5} /></View>
-      <Text style={s.savedEyebrow}>Saved</Text>
+      <Text style={s.savedEyebrow}>Approved and saved</Text>
       <Text style={s.savedHeading}>{bReady ? `${trialName} is ready for patients` : `${trialName} is saved`}</Text>
       <Text style={s.savedSub}>{bReady
         ? `${bView.visits.length} visits${spanText(bView) ? ` over ${spanText(bView)}` : ""}. Each patient gets their own dates from their start date.`
-        : "Generate the schedule template on the trial's visit schedule before enrolling patients."}</Text>
+        : "This schedule is not ready yet. No patients can be added."}</Text>
       <View style={s.savedCard}>
         {([["Protocol", [protocolId.trim(), details.phase].filter(Boolean).join(" · ")],
           ["Schedule starts at", anchorText(bView) || "Not stated"],
-          ["Asked per patient", askedPerPatient(bView)]] as const).map(([k, v], i) =>
-          <View key={k} style={[s.savedRow, i === 2 && { borderBottomWidth: 0 }]}><Text style={s.detailLabel}>{k}</Text>
+          ["Asked per patient", askedPerPatient(bView)], ["Approved by", approved]] as const).map(([k, v], i) =>
+          <View key={k} style={[s.savedRow, i === 3 && { borderBottomWidth: 0 }]}><Text style={s.detailLabel}>{k}</Text>
             <Text style={s.savedValue}>{v}</Text></View>)}
-      </View>
-    </FlowScreen>}
-
-    {step === "saved" && !bView && <FlowScreen title="Add trial" eyebrow="Saved"
-      heading={`${trialName} is saved`} sub="It has no visit schedule yet."
-      footer={<FlowButton label="Open trial" onPress={openTrial} />}>
-      <View style={s.savedCard}>
-        <View style={[s.savedRow, { borderBottomWidth: 0 }]}><Text style={s.detailLabel}>Protocol</Text><Text style={s.savedValue}>{[protocolId.trim(), details.phase].filter(Boolean).join(" · ")}</Text></View>
       </View>
     </FlowScreen>}
 
@@ -534,10 +704,14 @@ export default function AddTrial() {
             </Pressable>
           </View>
           <Text style={s.dialogTitle}>{source === null && protocolId.trim() ? `${protocolId.trim()} is not on record` : "Upload the protocol"}</Text>
+          {uploadBlocked ? <>
+            <View testID="reading-not-possible" style={[s.stopped, { marginTop: 14 }]}>
+              <Text style={s.stoppedText}>Reading protocols is not possible right now. Please try again later or write to support.</Text>
+            </View>
+            <View style={{ marginTop: 20 }}><FlowButton label="Close" variant="secondary" onPress={() => setShowUpload(false)} /></View>
+          </> : <>
           <Text style={[f.hint, { fontSize: 15, lineHeight: 22, marginTop: 8 }]}>Upload the protocol PDF. We read it and build the visit schedule for you to check.</Text>
           {!!err && <Text style={[f.error, { marginTop: 12 }]}>{err}</Text>}
-          {readiness.map((c) => <Text key={c.id} testID={`brief-readiness-${c.id}`}
-            style={[c.blocking ? f.error : f.hint, { marginTop: 10 }]}>{c.detail}</Text>)}
           <Pressable testID="upload-protocol" accessibilityRole="button" onPress={pick} style={s.dropZone}>
             <UploadCloud size={24} color={G.accent} />
             <Text style={s.dropTitle}>{picked ? "Choose a different file" : "Choose protocol PDF"}</Text>
@@ -548,8 +722,9 @@ export default function AddTrial() {
             <Text style={s.fileName} numberOfLines={1}>{picked.name}</Text>
           </View>}
           <View style={{ marginTop: 20 }}>
-            <FlowButton testID="analyse-protocol" label="Analyse protocol" disabled={!picked || uploadBlocked} onPress={analyse} />
+            <FlowButton testID="analyse-protocol" label="Analyse protocol" disabled={!picked} onPress={analyse} />
           </View>
+          </>}
         </View>
       </View>
     </Modal>
@@ -571,16 +746,17 @@ export default function AddTrial() {
           })}
         </View>
       </View>
-      <SheetField label="Indication" testID="trial-condition" value={details.indications.join(", ")} placeholder="e.g. Type 1 diabetes"
-        onChange={(value) => update({ indications: value.split(",").map((item) => item.trimStart()) })} />
+      <IndicationField value={details.indications} onChange={(value) => update({ indications: value })} />
+      {user?.role === "cro" && <SheetField label="Sponsor" testID="trial-sponsor" value={details.sponsor} placeholder="The company you run it for (optional)" onChange={(value) => update({ sponsor: value })} />}
       <SheetField label="Study drug" testID="trial-drug" value={details.drug} placeholder="Optional" onChange={(value) => update({ drug: value })} />
       <SheetField label="Duration" testID="trial-duration" value={details.duration} placeholder="e.g. 18 months (optional)" onChange={(value) => update({ duration: value })} />
       <View style={{ flexDirection: "row", gap: 12 }}>
         <View style={{ flex: 1 }}><SheetField label="Sample size" testID="trial-sample-size" value={details.target_enrollment} placeholder="Optional"
           numeric onChange={(value) => update({ target_enrollment: value.replace(/\D/g, "") })} /></View>
-        <View style={{ flex: 1 }}><SheetField label="CTRI number" testID="trial-ctri" value={details.ctri_number} placeholder="Optional"
+        <View style={{ flex: 1 }}><SheetField label="CTRI number *" testID="trial-ctri" value={details.ctri_number} placeholder="Can be added later"
           onChange={(value) => update({ ctri_number: value })} /></View>
       </View>
+      <KindOfTrial kind={details.trial_kind || ""} cdsco={details.cdsco_number || ""} onChange={(trial_kind, cdsco_number) => update({ trial_kind, cdsco_number })} />
       <View style={{ gap: 8 }}>
         <Text style={f.label}>Status</Text>
         <View style={f.chips}>
@@ -594,6 +770,10 @@ export default function AddTrial() {
       </View>
       <FlowButton label="Done" onPress={() => setShowEdit(false)} />
     </FlowSheet>
+
+    {step === "analysing" && (bJob?.status === "match" || bJob?.status === "different") && !!bJob.match && <SavedSchedulePrompt
+      match={bJob.match} other={bJob.status === "different"} busy={bBusy} error={err} onBack={cancelAnalysis}
+      onChoice={(choice) => answerJob((id) => chooseSavedSchedule(id, choice), "analysing", "This did not work. Try again.")} />}
 
     {same && <BlurCard testID="same-protocol" icon={Copy} tone={G.accent} title="You already have this trial" onBack={() => setSame(null)}
       message={same.id ? `Your organization already has ${same.protocol_id}: ${same.title}` : same.title}
@@ -616,9 +796,14 @@ function SheetField({ label, value, onChange, placeholder, testID, numeric }: {
 }
 
 const s = StyleSheet.create({
+  stopped: { padding: 14, borderRadius: 14, gap: 4, backgroundColor: "rgba(194,48,48,0.09)" },
+  stoppedText: { color: G.error, fontFamily: fonts.semibold, fontSize: 14, lineHeight: 20 },
   lookupRow: { flexDirection: "row", gap: 10, marginTop: 8 },
   lookupInput: { flex: 1, minHeight: 54, fontSize: 18, fontFamily: fonts.medium, letterSpacing: 1 },
   lookupButton: { width: 54, height: 54, borderRadius: 14, backgroundColor: G.accent, alignItems: "center", justifyContent: "center" },
+  refusedFile: { flexDirection: "row", alignItems: "center", gap: 12, marginTop: 24, padding: 14, borderRadius: 12, borderWidth: 1, borderColor: G.line },
+  refused: { marginTop: 14, padding: 14, borderRadius: 12, backgroundColor: G.redBg },
+  refusedText: { color: G.redInk, fontFamily: fonts.medium, fontSize: 15, lineHeight: 22 },
   analysingFooter: { flexDirection: "row", alignItems: "center", gap: 12 },
   stage: { flexDirection: "row", gap: 14 },
   stageRail: { width: 24, alignItems: "center" },

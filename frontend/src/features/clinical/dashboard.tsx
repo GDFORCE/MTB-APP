@@ -12,7 +12,7 @@ import {
 export type ClinicalDashboardTask = {
   id: string;
   type: "admin_task" | "overdue_visit" | "window_closes_today" | "visit_today" | "schedule_review" | "unread_messages"
-    | "brief_decision" | "trial_access_request" | "trial_access_allowed";
+    | "brief_decision" | "team_request" | "schedule_confirm";
   title: string;
   subtitle: string;
   due: string | null;
@@ -28,11 +28,21 @@ export type ClinicalDashboardTask = {
   trial_id?: string;
   visit_instance_id?: string;
   visit_name?: string;
+  /** Only on a hospital's or SMO's own list (/site/attention): the PI to ask. The trial's name also on a shared trial. */
+  pi_name?: string;
+  trial_name?: string;
   workflow_task_id?: string;
   workflow_task_kind?: "admin_tasks";
   schedule_review_id?: string;
   priority: "high" | "medium" | "low";
   count?: number;
+  /** A PI or coordinator asks the administrator to invite somebody (team_request). */
+  request_id?: string;
+  email?: string;
+  problem?: string;
+  /** The person to invite and who asked. */
+  name?: string;
+  asker?: string;
 };
 
 export type ClinicalDashboardVisit = {
@@ -42,6 +52,7 @@ export type ClinicalDashboardVisit = {
   trial_id?: string;
   name?: string;
   scheduled_date?: string;
+  window_end?: string | null;
   status?: string;
   patient_initials?: string;
   subject_label?: string;
@@ -73,8 +84,12 @@ export type ClinicalDashboard = {
   trials: any[];
   patients: any[];
   tasks: ClinicalDashboardTask[];
+  /** How many tasks were done today (a CRC's Home), whoever recorded them. */
+  tasks_done_today?: number | null;
+  access_tasks?: ClinicalDashboardTask[];
   today_visits: ClinicalDashboardVisit[];
   upcoming_visits: ClinicalDashboardVisit[];
+  day_counts?: Record<string, number>;
   team: any[];
   sites: string[];
   sponsors: string[];

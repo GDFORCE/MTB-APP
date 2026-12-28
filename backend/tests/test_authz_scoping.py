@@ -244,7 +244,7 @@ class TestVisitInstancePatchScoping:
                 assert still['status'] != 'completed'
                 r_own = await cli.patch(f'/api/visit-instances/{iid}',
                                         headers=world['pi_a'][1],
-                                        json={'status': 'completed', 'note': f'ok {RUN_ID}'})
+                                        json={'status': 'completed', 'note': f'ok {RUN_ID}', 'reason': 'came early'})
                 assert r_own.status_code == 200, r_own.text
                 assert r_own.json()['status'] == 'completed'
         run(flow())

@@ -33,6 +33,8 @@ export type RecruitmentFunnel = {
   dropout: number;
   follow_up: number;
   completed: number;
+  /** Left the study, without one of the reasons above being chosen. */
+  ended: number;
 };
 
 export type SponsorTrialSubject = {
@@ -163,9 +165,13 @@ export type SponsorSiteTrial = {
   status?: string;
   recruitmentStatus?: string;
   piName?: string;
+  /** The PI named for the trial there, then the others there who treat its patients. */
+  piNames?: string[];
   department?: string;
   /** The sponsor's administrator may change this hospital's PI in the trial, or take it out of the trial. */
   canChangeSite?: boolean;
+  /** When this hospital archived the trial for itself; empty when it did not. */
+  archivedBySiteAt?: string;
   /** The PI has not joined the app yet. */
   piInvited?: boolean;
   /** Patients of the hospital, and of its PI, in this trial. */
@@ -179,6 +185,11 @@ export type SponsorSitePi = {
   email?: string;
   phone?: string;
   department?: string;
+  /** active, invited, completed, terminated or archived, over their trials at this hospital. */
+  status?: string;
+  /** Not joined yet: when the invitation ends or ended, and whether the reader may send it again. */
+  inviteEndsAt?: string;
+  canSendAgain?: boolean;
 };
 
 export type SponsorSite = {
@@ -190,7 +201,6 @@ export type SponsorSite = {
   state?: string;
   department?: string;
   hospitalType?: string;
-  accessType?: "full" | "restricted" | "view_only";
   status: string;
   pi?: string;
   piId?: string;
@@ -198,10 +208,13 @@ export type SponsorSite = {
   piPhone?: string;
   pis?: SponsorSitePi[];
   crc?: string;
+  /** Every coordinator who treats patients there. */
+  crcs?: string[];
   enrolled: number;
   target: number;
   enrollmentPct: number;
-  performanceScore: number;
+  /** Missing while nothing is known about the site yet. */
+  performanceScore?: number;
   visitCompliance?: number;
   adherencePct?: number;
   overdueVisits?: number;
@@ -220,19 +233,21 @@ export type SponsorNotification = {
 
 export type SponsorDashboard = {
   portfolio: {
-    healthScore: number;
+    healthScore?: number;
     status: string;
     activeTrials: number;
     alerts: number;
     enrolled: number;
     target: number;
     enrollmentPct: number;
-    compliancePct: number;
-    adherencePct: number;
+    compliancePct?: number;
+    adherencePct?: number;
     recruitment: RecruitmentFunnel;
   };
   totals: { trials: number; sites: number; subjects: number; pis: number };
   trials: SponsorTrial[];
+  /** Given to this organization only to look at; not in any number. */
+  lookingTrials: SponsorTrial[];
   sites: SponsorSite[];
   recentNotifications: SponsorNotification[];
   capabilities: SponsorCapability;

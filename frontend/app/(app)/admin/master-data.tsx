@@ -10,24 +10,27 @@
 // (master_data_values); edit-and-approve sends an override value. Rejected
 // values stay private to the submitter. Nothing is fabricated — every row is a
 // real submission; the status filter runs client-side over the fetched list.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, Modal, Animated,
- KeyboardAvoidingView, Platform, StyleSheet,
+  View, ScrollView, Pressable, StatusBar, Text as RNText, KeyboardAvoidingView, Platform, StyleSheet,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, X, FileText, Check, Pencil, AlertCircle, Database, ChevronRight,
+  RefreshCcw, X, FileText, Check, Pencil, AlertCircle, Database, ChevronRight,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
-import { Loading, ErrorCard, EmptyCard, Toast, Input, SheetActions, st } from "./users";
+import { MenuButton } from "./_layout";
+import { Loading, ErrorCard, EmptyCard, Input, SheetActions, st } from "./users";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
 
 type Submission = {
-  id: string; fieldType?: string; value?: string; status?: string;
+  id: string; fieldType?: string; value?: string; typed?: string; status?: string;
   submittedBy?: string; org?: string; dateSubmitted?: string;
   actionBy?: string; actioned_at?: string; rejectReason?: string;
 };
@@ -55,7 +58,6 @@ function fmtDate(iso?: string): string {
 function cap(s?: string): string { return s ? s.charAt(0).toUpperCase() + s.slice(1) : "—"; }
 
 export default function AdminMasterData() {
-  const { open } = useAdminDrawer();
   const [tab, setTab] = useState<"submissions" | "values">("submissions");
   const [subs, setSubs] = useState<Submission[]>([]);
   const [values, setValues] = useState<MasterValue[]>([]);
@@ -67,20 +69,6 @@ export default function AdminMasterData() {
 
   const [editItem, setEditItem] = useState<Submission | null>(null);
   const [rejectItem, setRejectItem] = useState<Submission | null>(null);
-
-  // Toast
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   const load = useCallback(async () => {
     setError(null);
@@ -96,6 +84,7 @@ export default function AdminMasterData() {
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   const filtered = useMemo(() => (
@@ -124,11 +113,11 @@ export default function AdminMasterData() {
     try {
       const { data } = await api.post(`/admin/master-data/submissions/${item.id}/approve`, value ? { value } : {});
       const name = data?.value || value || item.value;
-      showToast(data?.already_listed ? `"${name}" is already in the list. No duplicate added` : `"${name}" approved to the global list`);
+      say(data?.already_listed ? `"${name}" is already in the list. No duplicate added` : `"${name}" approved to the global list`);
       setEditItem(null);
       await load();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't approve submission"));
+      refused(errMsg(e, "Couldn't approve submission"));
     } finally { setBusy(false); }
   };
 
@@ -136,11 +125,11 @@ export default function AdminMasterData() {
     setBusy(true);
     try {
       await api.post(`/admin/master-data/submissions/${item.id}/reject`, { reason });
-      showToast(`"${item.value}" rejected`);
+      say(`"${item.value}" rejected`);
       setRejectItem(null);
       await load();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't reject submission"));
+      refused(errMsg(e, "Couldn't reject submission"));
     } finally { setBusy(false); }
   };
 
@@ -153,7 +142,7 @@ export default function AdminMasterData() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} />
+        <Hero onRefresh={onRefresh} />
         {loading ? (
           <Loading label="Loading master data…" />
         ) : error ? (
@@ -210,6 +199,7 @@ export default function AdminMasterData() {
                             <FileText size={16} color={C.mutedFg} style={{ marginTop: 2 }} />
                             <RNText style={md.value}>{item.value || "—"}</RNText>
                           </View>
+                          {!!item.typed && item.typed !== item.value && <RNText style={md.meta}>They typed: <RNText style={{ color: C.foreground }}>{item.typed}</RNText></RNText>}
                           <RNText style={md.meta}>
                             Submitted by <RNText style={{ color: C.foreground }}>{item.submittedBy || "—"}</RNText>
                             {item.org ? ` · ${item.org}` : ""}
@@ -278,17 +268,16 @@ export default function AdminMasterData() {
 
       <EditApproveSheet item={editItem} busy={busy} onClose={() => setEditItem(null)} onConfirm={approve} />
       <RejectSheet item={rejectItem} busy={busy} onClose={() => setRejectItem(null)} onConfirm={reject} />
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
 
-function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void }) {
+function Hero({ onRefresh }: { onRefresh: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Master data</RNText>
@@ -333,6 +322,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
           </View>
         </KeyboardAvoidingView>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }

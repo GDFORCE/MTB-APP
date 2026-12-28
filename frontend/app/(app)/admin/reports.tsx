@@ -7,21 +7,26 @@
 //
 // Five report types are generated server-side to CSV and stored; the recent
 // list is real (db.admin_reports). Only login-activity honours the date range.
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, TextInput,
-  ActivityIndicator, Animated, Platform, Linking,
+  ActivityIndicator, Platform, Linking,
 } from "react-native";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, AlertTriangle, BarChart3, Users, Building2, ShieldCheck,
+  RefreshCcw, AlertTriangle, BarChart3, Users, Building2, ShieldCheck,
   LogIn, FlaskConical, Download, FileText, Clock, FileSpreadsheet,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
+import { MenuButton } from "./_layout";
+import { useRouter, type Href } from "expo-router";
+import { WhyCard } from "@/src/features/downloads/WhatFor";
+import type { Why } from "@/src/features/downloads/why";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
@@ -42,6 +47,8 @@ const REPORT_TYPES: { key: ReportType; label: string; sub: string; icon: any; us
   { key: "trial-summary", label: "Trial summary", sub: "Enrollment & visit aggregates", icon: FlaskConical, usesRange: false },
 ];
 const TYPE_LABEL: Record<string, string> = Object.fromEntries(REPORT_TYPES.map((t) => [t.key, t.label]));
+/** These hold patients (as numbers), so they ask what the file is for. */
+const OF_PATIENTS: ReportType[] = ["users", "login-activity"];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function fmtDateTime(iso?: string): string {
@@ -73,7 +80,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 export default function AdminReports() {
-  const { open } = useAdminDrawer();
+  const router = useRouter();
   const [selected, setSelected] = useState<ReportType>("users");
   const [format, setFormat] = useState<ReportFormat>("pdf");
   const [from, setFrom] = useState("");
@@ -87,7 +94,6 @@ export default function AdminReports() {
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
 
-  const { toast, toastAnim, showToast } = useToast();
 
   const load = useCallback(async () => {
     setError(null);
@@ -101,20 +107,23 @@ export default function AdminReports() {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   const usesRange = REPORT_TYPES.find((t) => t.key === selected)?.usesRange;
   const rangeValid = (!from || DATE_RE.test(from)) && (!to || DATE_RE.test(to));
 
-  const generate = async () => {
+  const [asking, setAsking] = useState(false);
+  const generate = async (why?: Why) => {
     if (!rangeValid) { setGenErr("Dates must be in YYYY-MM-DD format"); return; }
-    setGenerating(true); setGenErr(null);
+    if (OF_PATIENTS.includes(selected) && !why) { setAsking(true); return; }
+    setAsking(false); setGenerating(true); setGenErr(null);
     try {
-      const body: Record<string, string> = { type: selected, format };
+      const body: Record<string, unknown> = { type: selected, format, ...(why ? { why } : {}) };
       if (usesRange && from) body.from = from;
       if (usesRange && to) body.to = to;
       const res = await api.post("/admin/reports/generate", body);
-      showToast(`Generated ${TYPE_LABEL[selected]} report · ${res.data?.rows ?? 0} rows`);
+      say(`Generated ${TYPE_LABEL[selected]} report · ${res.data?.rows ?? 0} rows`);
       await load();
     } catch (e) {
       setGenErr(errMsg(e, "Couldn't generate report"));
@@ -142,9 +151,9 @@ export default function AdminReports() {
         if (!await Linking.canOpenURL(uri)) throw new Error("No app can open this report format.");
         await Linking.openURL(uri);
       }
-      showToast(`Downloaded ${filename}`);
+      say(`Downloaded ${filename}`);
     } catch (e) {
-      showToast(errMsg(e, "Download failed"));
+      refused(errMsg(e, "Download failed"));
     } finally { setDownloading(null); }
   };
 
@@ -157,7 +166,7 @@ export default function AdminReports() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} />
+        <Hero onRefresh={onRefresh} />
 
         <View style={{ marginTop: -20, paddingHorizontal: 16 }}>
           <View style={st.card}>
@@ -216,12 +225,17 @@ export default function AdminReports() {
             {!usesRange && <RNText style={st.hint}>Date range applies to the Login activity report only.</RNText>}
             {genErr && <RNText style={[st.errText, { marginTop: 10 }]}>{genErr}</RNText>}
 
-            <Pressable testID="report-generate" onPress={generating ? undefined : generate} style={[st.generateBtn, generating && { opacity: 0.6 }]}>
+            <Pressable testID="report-generate" onPress={generating ? undefined : () => void generate()} style={[st.generateBtn, generating && { opacity: 0.6 }]}>
               {generating ? <ActivityIndicator color={C.primaryFg} size="small" /> : (
                 <><BarChart3 size={16} color={C.primaryFg} /><RNText style={st.generateTxt}>Generate {TYPE_LABEL[selected]} · {format === "pdf" ? "PDF" : "Excel"}</RNText></>
               )}
             </Pressable>
           </View>
+
+          <Pressable testID="open-downloads" accessibilityRole="button" onPress={() => router.push("/(app)/admin/downloads" as Href)} style={[st.row, { marginTop: 14 }]}>
+            <View style={st.rowIcon}><Download size={18} color={C.primary} /></View>
+            <View style={{ flex: 1, minWidth: 0 }}><RNText style={st.rowName}>Downloads</RNText><RNText style={st.rowSub}>Who took a file with patients, and what for</RNText></View>
+          </Pressable>
 
           <RNText style={st.recentHeader}>Recent reports</RNText>
           {loading ? (
@@ -254,18 +268,18 @@ export default function AdminReports() {
           )}
         </View>
       </ScrollView>
-
-      <Toast text={toast} anim={toastAnim} />
+      {asking && <WhyCard title={`Download “${TYPE_LABEL[selected]}”`} onClose={() => setAsking(false)}
+        actions={[{ label: format === "pdf" ? "PDF" : "Excel", go: (why) => void generate(why) }]} />}
     </View>
   );
 }
 
-function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void }) {
+function Hero({ onRefresh }: { onRefresh: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Reports</RNText>
@@ -279,21 +293,6 @@ function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void
 }
 
 // ── Shared primitives (kept in-file: this screen owns only its own module) ────
-function useToast() {
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-  return { toast, toastAnim, showToast };
-}
 function Loading({ label }: { label: string }) {
   return <View style={{ paddingTop: 40, alignItems: "center" }}><ActivityIndicator color={C.primary} /><RNText style={st.loadingTxt}>{label}</RNText></View>;
 }
@@ -312,14 +311,6 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
 }
 function EmptyCard({ message }: { message: string }) {
   return <View style={[st.card, { marginTop: 4 }]}><RNText style={st.emptyText}>{message}</RNText></View>;
-}
-function Toast({ text, anim }: { text: string; anim: Animated.Value }) {
-  if (text === "") return null;
-  return (
-    <Animated.View pointerEvents="none" style={[st.toast, { opacity: anim, transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] }]}>
-      <RNText style={st.toastTxt}>{text}</RNText>
-    </Animated.View>
-  );
 }
 
 const st = StyleSheet.create({
@@ -365,6 +356,4 @@ const st = StyleSheet.create({
   errIcon: { width: 40, height: 40, borderRadius: 12, backgroundColor: "rgba(194,48,48,0.12)", alignItems: "center", justifyContent: "center" },
   retryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 12, paddingVertical: 10, borderRadius: 999, backgroundColor: C.surface },
 
-  toast: { position: "absolute", left: 16, right: 16, bottom: 28, backgroundColor: C.foreground, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 16 },
-  toastTxt: { color: C.primaryFg, fontFamily: fonts.medium, fontSize: 13, textAlign: "center" },
 });

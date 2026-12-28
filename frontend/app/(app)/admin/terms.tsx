@@ -2,41 +2,45 @@
 //
 // Live, admin-gated endpoints (backend/admin_routes.py · TERMS):
 //   versions ....... GET   /admin/terms/versions        (?type=ToS|Privacy)
-//   publish ........ POST  /admin/terms/versions        {type, version, content, effectiveDate?, changeSummary?, forceReacceptance}
+//   publish ........ POST  /admin/terms/versions        {type, version, content, effectiveDate?, changeSummary?}
 //   edit ........... PATCH /admin/terms/versions/{id}    {content?, changeSummary?}
 //   acceptances .... GET   /admin/terms/acceptances
 //
 // A new version must be strictly greater than the current one of its type; the
-// server supersedes the previous active version and (optionally) clears every
-// user's acceptance so the app re-prompts on next login.
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// server supersedes the previous active version. Everyone is asked to accept the new one the next time they open the
+// app (NewTermsPopup); what they accepted before stays in the history. "Edit content" asks nobody.
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, TextInput,
-  ActivityIndicator, Modal, Animated, Switch, Platform, KeyboardAvoidingView,
+  ActivityIndicator, Platform, KeyboardAvoidingView,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, X, AlertTriangle, FileText, ShieldCheck, Plus, Pencil,
+  RefreshCcw, X, AlertTriangle, FileText, ShieldCheck, Plus, Pencil,
   CheckCircle2, History, Calendar,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
+import { MenuButton } from "./_layout";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { say } from "@/src/lib/messages";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
 
 type TermsVersion = {
   id: string; type: "ToS" | "Privacy"; version: string; status?: string; content?: string;
-  effectiveDate?: string; changeSummary?: string; forceReacceptance?: boolean;
+  effectiveDate?: string; changeSummary?: string;
   createdAt?: string; activatedAt?: string; acceptedBy?: number;
 };
-type Acceptance = { user_id: string; name?: string; email?: string; role?: string; accepted_at?: string };
+type Acceptance = { user_id: string; name?: string; email?: string; role?: string; type?: string; version?: string; accepted_at?: string };
 const EMPTY_TERMS_FORM = {
   type: "ToS" as "ToS" | "Privacy", version: "", effectiveDate: "",
-  changeSummary: "", content: "", forceReacceptance: false,
+  changeSummary: "", content: "",
 };
 
 const TYPE_LABEL: Record<string, string> = { ToS: "Terms of Service", Privacy: "Privacy Policy" };
@@ -59,7 +63,6 @@ function vGreater(a: string, b: string): boolean {
 }
 
 export default function AdminTerms() {
-  const { open } = useAdminDrawer();
   const [tab, setTab] = useState<"versions" | "acceptances">("versions");
   const [typeFilter, setTypeFilter] = useState<"all" | "ToS" | "Privacy">("all");
   const [versions, setVersions] = useState<TermsVersion[]>([]);
@@ -72,7 +75,6 @@ export default function AdminTerms() {
   const [publishOpen, setPublishOpen] = useState(false);
   const [editing, setEditing] = useState<TermsVersion | null>(null);
 
-  const { toast, toastAnim, showToast } = useToast();
 
   const load = useCallback(async () => {
     setError(null);
@@ -90,6 +92,7 @@ export default function AdminTerms() {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   const activeByType = useMemo(() => {
@@ -119,7 +122,7 @@ export default function AdminTerms() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} onPublish={() => setPublishOpen(true)} />
+        <Hero onRefresh={onRefresh} onPublish={() => setPublishOpen(true)} />
 
         {loading ? (
           <Loading label="Loading terms…" />
@@ -183,11 +186,12 @@ export default function AdminTerms() {
                 ) : (
                   <View style={{ gap: 10 }}>
                     {acceptances.map((a) => (
-                      <View key={a.user_id} style={st.row}>
+                      <View key={`${a.user_id}:${a.type}:${a.version}`} style={st.row}>
                         <View style={st.rowIcon}><ShieldCheck size={18} color={C.success} /></View>
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <RNText style={st.rowName} numberOfLines={1}>{a.name || "—"}</RNText>
                           <RNText style={st.rowSub} numberOfLines={1}>{a.email || "—"} · {a.role || "—"}</RNText>
+                          <RNText style={st.rowSub} numberOfLines={1}>{TYPE_LABEL[a.type || "ToS"]}{a.version ? ` v${a.version}` : ""}</RNText>
                         </View>
                         <RNText style={st.rowMeta}>{fmtDate(a.accepted_at)}</RNText>
                       </View>
@@ -210,16 +214,15 @@ export default function AdminTerms() {
         open={publishOpen}
         activeByType={activeByType}
         onClose={() => setPublishOpen(false)}
-        onDone={(msg) => { setPublishOpen(false); showToast(msg); load(); }}
+        onDone={(msg) => { setPublishOpen(false); say(msg); load(); }}
       />
 
       <EditSheet
         version={editing}
         onClose={() => setEditing(null)}
-        onDone={(msg) => { setEditing(null); showToast(msg); load(); }}
+        onDone={(msg) => { setEditing(null); say(msg); load(); }}
       />
 
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
@@ -236,12 +239,12 @@ function StatusBadge({ status }: { status?: string }) {
   );
 }
 
-function Hero({ onMenu, onRefresh, onPublish }: { onMenu: () => void; onRefresh: () => void; onPublish: () => void }) {
+function Hero({ onRefresh, onPublish }: { onRefresh: () => void; onPublish: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Terms & Privacy</RNText>
@@ -274,12 +277,6 @@ function VersionSheet({ version, onClose, onEdit }: { version: TermsVersion | nu
           <InfoRow icon={Calendar} label="Effective date" value={fmtDate(version.effectiveDate)} />
           <InfoRow icon={History} label="Created" value={fmtDate(version.createdAt)} />
           <InfoRow icon={ShieldCheck} label="Accepted by" value={`${version.acceptedBy ?? 0} users`} />
-          {version.forceReacceptance && (
-            <View style={st.warnBanner}>
-              <AlertTriangle size={15} color={C.warning} />
-              <RNText style={st.warnBannerTxt}>Re-acceptance was forced for this version.</RNText>
-            </View>
-          )}
           {!!version.changeSummary && (
             <View style={st.block}>
               <RNText style={st.blockLabel}>Change summary</RNText>
@@ -316,13 +313,12 @@ function PublishSheet({ open, activeByType, onClose, onDone }: {
     if (!valid) { setErr(current && !versionOk ? `Version must be greater than the current ${current}` : "A numeric version and content are required"); return; }
     setSaving(true); setErr(null);
     try {
-      const res = await api.post("/admin/terms/versions", {
+      await api.post("/admin/terms/versions", {
         type: form.type, version: form.version.trim(), content: form.content,
         effectiveDate: form.effectiveDate.trim() || undefined,
-        changeSummary: form.changeSummary.trim(), forceReacceptance: form.forceReacceptance,
+        changeSummary: form.changeSummary.trim(),
       });
-      const n = res.data?.reacceptance_required ?? 0;
-      onDone(`Published ${form.type} v${form.version.trim()}${form.forceReacceptance ? ` · ${n} must re-accept` : ""}`);
+      onDone(`Published ${TYPE_LABEL[form.type]} v${form.version.trim()}. Everyone will be asked to accept it.`);
     } catch (e) {
       setErr(errMsg(e, "Couldn't publish version"));
     } finally { setSaving(false); }
@@ -352,10 +348,9 @@ function PublishSheet({ open, activeByType, onClose, onDone }: {
         <FormField label="Content">
           <Input value={form.content} onChangeText={(v) => setForm({ ...form, content: v })} placeholder="Full document text…" multiline style={{ height: 140 }} />
         </FormField>
-        <Pressable onPress={() => setForm({ ...form, forceReacceptance: !form.forceReacceptance })} style={st.switchRow}>
-          <RNText style={st.switchLabel}>Force re-acceptance for all users</RNText>
-          <Switch value={form.forceReacceptance} onValueChange={(v) => setForm({ ...form, forceReacceptance: v })} trackColor={{ true: C.primary, false: C.border }} thumbColor={C.white} />
-        </Pressable>
+        <View testID="terms-everyone" style={st.everyone}>
+          <RNText style={st.everyoneTxt}>Everyone will be asked to accept this version the next time they open the app.</RNText>
+        </View>
         {err && <RNText style={st.errText}>{err}</RNText>}
         <SheetActions cancelLabel="Cancel" onCancel={onClose} confirmLabel="Publish" onConfirm={submit} disabled={!valid} loading={saving} />
       </View>
@@ -402,21 +397,6 @@ function EditSheet({ version, onClose, onDone }: { version: TermsVersion | null;
 }
 
 // ── Shared primitives (kept in-file: this screen owns only its own module) ────
-function useToast() {
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-  return { toast, toastAnim, showToast };
-}
 function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode }) {
   return (
     <Modal visible={open} transparent animationType="slide" onRequestClose={onClose}>
@@ -434,6 +414,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
           </View>
         </KeyboardAvoidingView>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }
@@ -494,14 +475,6 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
 function EmptyCard({ message }: { message: string }) {
   return <View style={[st.card, { marginTop: 8 }]}><RNText style={st.emptyText}>{message}</RNText></View>;
 }
-function Toast({ text, anim }: { text: string; anim: Animated.Value }) {
-  if (text === "") return null;
-  return (
-    <Animated.View pointerEvents="none" style={[st.toast, { opacity: anim, transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] }]}>
-      <RNText style={st.toastTxt}>{text}</RNText>
-    </Animated.View>
-  );
-}
 
 const st = StyleSheet.create({
   hero: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 40, borderBottomLeftRadius: 24, borderBottomRightRadius: 24 },
@@ -553,13 +526,11 @@ const st = StyleSheet.create({
   block: { backgroundColor: C.surface, borderRadius: 12, padding: 12, gap: 4 },
   blockLabel: { fontFamily: fonts.semibold, fontSize: 11, color: C.mutedFg, textTransform: "uppercase", letterSpacing: 0.6 },
   blockBody: { fontFamily: fonts.regular, fontSize: 13, color: C.foreground, lineHeight: 19 },
-  warnBanner: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: "rgba(178,106,0,0.10)", borderRadius: 12, padding: 12, borderWidth: 1, borderColor: "rgba(178,106,0,0.25)" },
-  warnBannerTxt: { flex: 1, fontFamily: fonts.regular, fontSize: 12, color: C.foreground },
 
   fieldLabel: { fontFamily: fonts.semibold, fontSize: 12, color: C.foreground },
   input: { backgroundColor: C.card, borderRadius: 12, borderWidth: 1, borderColor: C.border, paddingHorizontal: 14, paddingVertical: 12, fontFamily: fonts.regular, fontSize: 14, color: C.foreground },
-  switchRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: C.surface, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10 },
-  switchLabel: { flex: 1, fontFamily: fonts.medium, fontSize: 13, color: C.foreground },
+  everyone: { backgroundColor: C.secondary, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12 },
+  everyoneTxt: { fontFamily: fonts.medium, fontSize: 13, lineHeight: 19, color: C.foreground },
   errText: { fontFamily: fonts.medium, fontSize: 12, color: C.destructive },
 
   chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
@@ -576,6 +547,4 @@ const st = StyleSheet.create({
   confirmBtn: { paddingVertical: 14, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   confirmBtnTxt: { fontFamily: fonts.bold, fontSize: 15, color: C.primaryFg },
 
-  toast: { position: "absolute", left: 16, right: 16, bottom: 28, backgroundColor: C.foreground, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 16 },
-  toastTxt: { color: C.primaryFg, fontFamily: fonts.medium, fontSize: 13, textAlign: "center" },
 });

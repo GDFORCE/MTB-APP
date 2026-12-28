@@ -25,7 +25,7 @@ import os
 from datetime import date, timedelta
 from typing import Any, Iterable, Optional
 
-from brief_service import attention
+from brief_service import attention, specs
 
 VISIT_WEEK_DAYS = int(os.getenv("NOTIFY_VISIT_WEEK_DAYS", "7"))
 EVENING_HOUR = int(os.getenv("NOTIFY_EVENING_HOUR", "18"))
@@ -66,6 +66,11 @@ def visit_label(v: dict) -> str:
     return f"{name} (#{n})" if n > 1 and f"#{n}" not in name else name
 
 
+def patient_label(v: dict) -> str:
+    """The visit's simple name when the trial has one (``visit_words.py``), else the protocol's."""
+    return visit_label({**v, "name": v["plain"]}) if v.get("plain") else visit_label(v)
+
+
 def subject(patient: dict) -> str:
     sid = str(patient.get("subject_id") or "").strip()
     return f"Subject {sid}" if sid else "A patient"
@@ -95,10 +100,11 @@ def _staff_route(patient: dict) -> tuple[str, dict]:
 
 def notice(to: str, kind: str, key: str, title: str, body: str, *, push_title: Optional[str] = None,
            push_body: Optional[str] = None, push: bool = True, urgent: bool = False,
-           route: Optional[str] = None, params: Optional[dict] = None) -> dict:
+           route: Optional[str] = None, params: Optional[dict] = None, visit: str = "", day: Any = "") -> dict:
+    """``visit`` and ``day``: what a visit reminder is about and its last useful day (``notice_tries.py``)."""
     return {"to": to, "kind": kind, "key": key, "title": title, "body": body,
             "push_title": push_title or title, "push_body": push_body or body, "push": push, "urgent": urgent,
-            "route": route, "params": params or {}}
+            "route": route, "params": params or {}, "visit": visit, "day": str(day)}
 
 
 # ------------------------------------------------------------------------------------------------
@@ -133,7 +139,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
             if not prev:
                 continue
             was = _d(prev.get("date"))
-            label = visit_label(v)
+            label = patient_label(v)
             route, params = _visit_route(v)
             if (prev.get("status") == "planned" and v.get("status") == "planned" and was and now_day
                     and was != now_day and now_day >= today):
@@ -152,9 +158,19 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
         if ended and not state.get("ended"):
             follow = sorted((_d(v.get("date")), v) for v in visits if v.get("status") == "planned" and _d(v.get("date"))
                             and _d(v.get("date")) >= today)
-            extra = f" Your {visit_label(follow[0][1])} is on {day_label(follow[0][0])}." if follow else ""
+            extra = f" Your {patient_label(follow[0][1])} is on {day_label(follow[0][0])}." if follow else ""
             out.append(notice("patient", "P14", f"P14:{(ended or {}).get('date') or 'ended'}", "Study participation ended",
                               f"Thank you for taking part.{extra}", route="/(app)/patient/my-trial"))
+        elif state.get("ended") and not ended:
+            # The end was undone (2026-12-27): sent only to somebody who was told of it (the server's pass checks).
+            coming = sorted((_d(v.get("date")), patient_label(v)) for v in visits
+                            if v.get("status") == "planned" and _d(v.get("date")) and _d(v.get("date")) >= today)
+            extra = f" Your {coming[0][1]} is on {day_label(coming[0][0])}." if coming else ""
+            out.append(notice("patient", "P14", f"P14:back:r{int(patient.get('brief_revision') or 0)}", "You are still in the study",
+                              "An earlier message said that your participation had ended. This has been corrected: "
+                              f"your study visits continue.{extra}",
+                              push_body="An earlier message has been corrected: your study visits continue.",
+                              route="/(app)/patient/my-trial"))
 
     early = remind_days if isinstance(remind_days, int) and 2 <= remind_days <= 14 else VISIT_WEEK_DAYS
     # ---- every live visit
@@ -163,7 +179,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
         status, day = v.get("status"), _d(v.get("date"))
         first, last = _d(v.get("earliest")), _d(v.get("latest"))
         close = last or day
-        key, label = visit_key(v), visit_label(v)
+        key, label, staff_label = visit_key(v), patient_label(v), visit_label(v)
         mode = modes.get(v["visit"], "")
         call = mode in CALL_MODES
         route, params = _visit_route(v)
@@ -194,7 +210,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
             out.append(notice("patient", "P2", f"P2:{key}:{day}", title, body,
                               push_body=(f"Your study team will contact you on {day_label(day)}." if call
                                          else f"Study visit on {day_label(day)}. Open the app for details."),
-                              route=route, params=params))
+                              route=route, params=params, visit=label, day=day))
         # P3 / P5 (+ P11 preparation): the day before, from the evening
         if days_to == 1 and patient_hour >= EVENING_HOUR:
             title = "Study call tomorrow" if call else "Visit tomorrow"
@@ -202,7 +218,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
             out.append(notice("patient", "P5" if call else "P3", f"P3:{key}:{day}", title,
                               body + (f" {prep}." if prep else ""),
                               push_body=body.split(":")[0] + "." + (" Open the app to see how to prepare." if prep else ""),
-                              route=route, params=params))
+                              route=route, params=params, visit=label, day=day))
             if prep:
                 out.append(notice("patient", "P11", f"P11:{key}:{day}", "Prepare for your visit", prep + ".",
                                   push=False, route=route, params=params))
@@ -211,7 +227,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
             out.append(notice("patient", "P4", f"P4:{key}:{day}", "Study call today" if call else "Visit today",
                               "Your study team will contact you today." if call else f"Study visit today: {label}.",
                               push_body="Your study team will contact you today." if call else "Study visit today.",
-                              route=route, params=params))
+                              route=route, params=params, visit=label, day=day))
         # P6: a window that opens before the target day
         if first and close and first < close and first == today and first != day:
             out.append(notice("patient", "P6", f"P6:{key}:{first}", "Visit window open",
@@ -223,15 +239,15 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
             out.append(notice("patient", "P7", f"P7:{key}:{close}", "Last day for your visit",
                               f"Today is the last day for your {label}. Contact your study team.",
                               push_body="Today is the last day for a study visit. Contact your study team.",
-                              route=route, params=params))
+                              route=route, params=params, visit=label, day=close))
         if close and close == today:
             out.append(notice("crc", "S3", f"S3:{patient['id']}:{key}:{close}", "Window closes today",
-                              f"{staff_name(patient)}: last day for {label}.",
+                              f"{staff_name(patient)}: last day for {staff_label}.",
                               push_body=f"{who}: last day for a visit window.", route=staff_route[0], params=staff_route[1]))
         # S4: the visit day has passed, its window is still open, nothing recorded
         if day < today and close and close >= today:
             out.append(notice("crc", "S4", f"S4:{patient['id']}:{key}:{day}", "Record visit outcome",
-                              f"{staff_name(patient)}: record {label} ({day_label(day)}) as done or missed.",
+                              f"{staff_name(patient)}: record {staff_label} ({day_label(day)}): completed, missed, or left the study.",
                               push=False, route=staff_route[0], params=staff_route[1]))
         # P8 + S2 (+ P16 two days later): the window closed with nothing recorded
         if close and close < today and (today - close).days <= RECENT_DAYS:
@@ -240,7 +256,7 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
                               push=False, route=route, params=params))
             for to in ("pi", "crc"):
                 out.append(notice(to, "S2", f"S2:{patient['id']}:{key}:{close}", "Visit overdue",
-                                  f"{staff_name(patient)}: {label} window ended {day_label(close)}.",
+                                  f"{staff_name(patient)}: {staff_label} window ended {day_label(close)}.",
                                   push_body=f"{who}: a visit window ended {day_label(close)}.",
                                   route=staff_route[0], params=staff_route[1]))
             if (today - close).days >= FOLLOW_UP_DAYS:
@@ -279,6 +295,11 @@ def plan_patient(brief: dict, result: dict, patient: dict, *, today: date, patie
 DATED = ("P2", "P3", "P4", "P5", "P6", "P7", "P8", "P11", "P16")
 
 
+def is_back(n: dict) -> bool:
+    """The notice that a patient is still in the study: a stored row (``dedupe_key``) or a new notice (``key``)."""
+    return str(n.get("dedupe_key") or n.get("key") or "").partition(":")[2].startswith("back:")
+
+
 def outdated(result: dict, notices: Iterable[dict]) -> list[str]:
     """Ids of a patient's notices whose day is no longer the visit's: "Visit today" after the visit was moved, or for a
     visit that was cancelled (2026-12-24). ``notices``: stored rows with id, code and dedupe_key."""
@@ -288,6 +309,10 @@ def outdated(result: dict, notices: Iterable[dict]) -> list[str]:
             if v.get("status") not in ("cancelled", "not_applicable") else set() for v in result.get("visits") or []}
     out = []
     for n in notices:
+        if n.get("code") == "P14":      # "ended" after the end was undone, or "still in the study" after a new end
+            if bool(result.get("ended")) == is_back(n):
+                out.append(n["id"])
+            continue
         key, _, day = str(n.get("dedupe_key") or "").partition(":")[2].rpartition(":")
         # A visit recorded as done or missed keeps the day it was recorded on, so its earlier notice stays history.
         done = next((v for v in result.get("visits") or [] if visit_key(v) == key and v.get("status") in ("done", "missed")), None)
@@ -338,6 +363,19 @@ def logged_events(brief: dict, old: dict, new: dict) -> list[dict]:
     return out
 
 
+def new_answers(brief: dict, old: dict, new: dict) -> list[str]:
+    """'"Eligible" answered "No"' for every question whose answer this save changed; events and dates left out."""
+    last = lambda rec, i: ((rec.get("inputs") or {}).get(i) or [{}])[-1].get("value")  # noqa: E731
+    out = []
+    for i, spec in specs(brief)["inputs"].items():
+        value = last(new, i)
+        if spec.get("event") or spec["type"] == "date" or value is None or value == last(old, i):
+            continue
+        said = {"yes": "Yes", "no": "No", "true": "Yes", "false": "No"}.get(str(value).lower(), str(value))
+        out.append(f'"{spec["name"]}" answered "{said}"')
+    return out
+
+
 def schedule_changes(before: dict, after: dict, today: date) -> dict:
     """Upcoming visits added, cancelled or moved between two worked-out schedules (today on, not other arms')."""
     def live(result):
@@ -365,22 +403,49 @@ def record_saved_notices(brief: dict, patient: dict, old: dict, new: dict, befor
                          today: date, actor: dict) -> list[dict]:
     out = []
     who, route = subject(patient), _staff_route(patient)
+    again = {(x["event"], x["date"]) for x in after.get("again") or []} - {(x["event"], x["date"]) for x in before.get("again") or []}
     by = str(actor.get("full_name") or actor.get("role") or "staff").strip()
     events = logged_events(brief, old, new)
+    names = {"screen_fail": "Screen failure", "withdrawn": "Withdrawal", "dropout": "Dropout"}
+    said = lambda x: x and (x["how"], x["date"], x.get("event"))  # noqa: E731 - not what the undo needs (``before``)
+    was, left = old.get("left"), new.get("left")
+    if left and said(left) != said(was) and not any(ev["id"] == left.get("event") for ev in events):
+        # Screen failure, Withdrawn or Dropout in a protocol that has no event for it: the PI hears of it as of any event.
+        events.append({"id": "left", "name": names[left["how"]], "day": left["date"]})
+    # The record's revision keeps two saves apart: the same day marked, undone and marked again is news each time
+    # (2026-12-27; before this the PI was told only the first time), while a retry of one save is still told once.
+    save = f"r{int(patient.get('brief_revision') or 0)}"
+    if was and not left and not again:
+        out.append(notice("pi", "S10", f"S10:{patient['id']}:back:{save}", "Patient is back in the study",
+                          f"{names[was['how']]} on {day_label(was['date'])} was undone for {staff_name(patient)} by {by}.",
+                          push_body=f"{who} is back in the study.", urgent=True, route=route[0], params=route[1]))
     for ev in events:
-        out.append(notice("pi", "S10", f"S10:{patient['id']}:{ev['id']}:{ev['day']}", "Event to review",
+        out.append(notice("pi", "S10", f"S10:{patient['id']}:{ev['id']}:{ev['day']}:{save}", "Event to review",
                           f"{ev['name']} on {day_label(ev['day'])} logged for {staff_name(patient)} by {by}.",
                           push_body=f"{who}: an event was logged that needs your review.", urgent=True,
                           route=route[0], params=route[1]))
     if not before.get("error") and not after.get("error"):
+        # An answer alone can end the study ("Eligible: No"), with no event and no choice of how the patient left: before
+        # 2026-12-27 the PI read only that visits were cancelled.
+        ended, answers = after.get("ended"), new_answers(brief, old, new)
+        if ended and not before.get("ended") and not after.get("finished") and answers and not events:
+            day = f" on {day_label(_d(ended['date']))}" if isinstance(ended, dict) and _d(ended.get("date")) else ""
+            out.append(notice("pi", "S10", f"S10:{patient['id']}:ended:{save}", "Patient's participation ended",
+                              f"{staff_name(patient)}: participation ended{day}, after {' and '.join(answers[:2])}. Saved by {by}.",
+                              push_body=f"{who}: participation in the study ended.", urgent=True, route=route[0], params=route[1]))
+        elif before.get("ended") and not before.get("finished") and not ended and (again or not was and not left):
+            out.append(notice("pi", "S10", f"S10:{patient['id']}:back:{save}", "Patient is back in the study",
+                              f"{staff_name(patient)}: " + (f"screened again on {day_label(_d(max(d for _, d in again)))}. Saved by {by}." if again
+                                                            else f"participation had ended, and {by} corrected the record."),
+                              push_body=f"{who} is back in the study.", urgent=True, route=route[0], params=route[1]))
         ch = schedule_changes(before, after, today)
         parts = [f"{len(ch[k])} visit{'s' if len(ch[k]) != 1 else ''} {k}" for k in ("added", "cancelled", "moved") if ch[k]]
         if parts:
-            cause = f" after {events[-1]['name']}" if events else ""
+            cause = f" after {events[-1]['name']}" if events else f" after {names[was['how']]} was undone" if was and not left else ""
             detail = "; ".join(f"{k}: " + ", ".join(visit_label(v) for v in ch[k][:6]) for k in ("added", "cancelled", "moved") if ch[k])
             stamp = "|".join(sorted(visit_key(v) + str(v.get("date")) for k in ch for v in ch[k]))
             for to in ("pi", "crc"):
-                out.append(notice(to, "S11", f"S11:{patient['id']}:{hashlib.sha1(stamp.encode()).hexdigest()[:16]}", "Schedule changed",
+                out.append(notice(to, "S11", f"S11:{patient['id']}:{save}:{hashlib.sha1(stamp.encode()).hexdigest()[:16]}", "Schedule changed",
                                   f"{staff_name(patient)}: {', '.join(parts)}{cause}. {detail}.",
                                   push=False, route=route[0], params=route[1]))
     return out

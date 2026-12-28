@@ -5,6 +5,7 @@ import { api } from "@/src/api/client";
 import { deviceToday, type MyProgram, type ProgramPatient } from "@/src/features/brief/recordApi";
 import type { ProgramEnrolment, ProgramRecord, ProgramResult } from "@/src/features/brief/record";
 import type { BOutline } from "./timeline";
+import { briefJobStopped } from "./versionWords";
 
 export type BriefQuestion = {
   id: string; question: string; issue?: string; allow_custom: boolean;
@@ -12,6 +13,13 @@ export type BriefQuestion = {
   side_a: { pages: number[]; summary: string; protocol_text: string } | null;
   side_b: { pages: number[]; summary: string; protocol_text: string } | null;
 };
+/** What could not be read clearly in the uploaded file (job status "confirm"). */
+export type BriefConfirm = { protocolId: string; sponsor: string; version: string; versionDate: string;
+  ask: string[]; dateSays: string; dateOptions: string[] };
+export type BriefProtocol = { protocolId: string; sponsor: string; version: string; versionDate: string; none: string[] };
+/** This protocol is saved already ("match"), or another version of it is ("different"). The version is the uploaded file's. */
+export type BriefMatch = { protocolId: string; title?: string; version: string; versionDate: string;
+  different?: { what: string; yours: string; saved: string }[] };
 export type BriefVisit = {
   id: string; name: string; period: string; week: string | null; day: number | null; day_from: number | null;
   day_to: number | null; window_before: number | null; window_after: number | null; mode: string; note: string | null;
@@ -22,20 +30,9 @@ export type BriefEvent = {
   id: string; name: string; trigger: string; changes_dates: boolean; effects: { case: string; effect: string }[]; pages: number[];
 };
 export type BriefDecision = { id: string; what: string; at: string; values: string[]; changes_dates: boolean; effect: string };
-/** The template check: every protocol rule must take effect for some example patient and be shown at every visit it
- * concerns. Informational: it never blocks using the template. */
-export type RuleCheck = { passed: boolean | null; report: string[];
-  rules: { total?: number; acting?: number; notActing?: string[]; atVisits?: number; unshown?: Record<string, string[]>;
-    /** Where the template follows the text over the brief's JSON, each with its protocol quote (2026-12-09). */
-    disagreements?: BriefDisagreement[];
-    /** Logic the brief's JSON fields could not hold, kept in full (records' `more`). */
-    more?: { kind: string; id: string; what?: string | null; text?: string | null; pages?: number[] }[] } };
-export type BriefDisagreement = { item?: string | null; json_says?: unknown; text_says?: unknown; page?: number | string | null;
-  quote?: string | null; used?: string | null; quote_found?: boolean | null };
-export type TemplateMetadata = { notes?: string | null; check?: RuleCheck };
 export type BriefView = {
-  ready: boolean; fileSha256: string; warnings: string[];
-  protocol: { id: string; title: string; version?: string | null; sponsor?: string | null; design?: string | null; max_duration_weeks?: number | null };
+  ready: boolean; fileSha256: string;
+  protocol: { id: string; title: string; version?: string | null; versionDate?: string | null; sponsor?: string | null; design?: string | null; max_duration_weeks?: number | null };
   timeConvention: { anchor_visit: string; day_zero_exists: boolean; week_to_day: string; target_date: string; targets_from: string };
   schedules: { id: string; name: string; who: string; selected_by: string | null }[];
   periods: { id: string; name: string; from_visit: string; to_visit: string }[];
@@ -44,22 +41,40 @@ export type BriefView = {
   inputs: BriefInput[]; events: BriefEvent[]; decisions: BriefDecision[];
   conflicts: { id: string; question: string; assumption: string; needs_human: boolean; answer: string | null }[];
   dropped: { id: string; reason: string }[];
-  report: string; openErrors: number; template: TemplateMetadata | null; cost?: number | null;
+  /** The protocol's own words behind a visit or event, by its id. */
+  words?: Record<string, { page: number; text: string; table?: boolean }[]>;
+  /** Where the protocol says two things, and what the schedule uses. */
+  differences?: BriefDifference[];
+  /** null: the protocol was read, but the schedule itself was never written. */
+  template: { written: boolean } | null;
 };
+export type BriefDifference = { id: string; title: string; sides: { text: string; pages: number[] }[]; used: string };
+/** Simple visit names for patients, by visit id. */
+export type VisitWords = Record<string, { name: string; what: string }>;
+export type ScheduleChanges = { trial: string; version: number; before: number; saved: boolean; patients: string; /** The reader is a PI who has not confirmed this version yet. */ confirm?: boolean;
+  rows: { kind: "changed" | "added" | "removed"; name: string; text: string }[] };
 /** One step of the analysis as the Add Trial screen shows it. */
 export type BriefStage = { id: string; label: string; status: "wait" | "run" | "done"; detail: string };
 export type BriefJob = {
-  job_id: string; status: "running" | "questions" | "done" | "failed"; stages: BriefStage[]; file_name: string;
-  fileSha256: string; questions?: BriefQuestion[]; result?: BriefView; error?: { code: string; message: string };
+  job_id: string; status: "running" | "confirm" | "match" | "different" | "questions" | "done" | "failed"; stages: BriefStage[]; file_name: string;
+  fileSha256: string; questions?: BriefQuestion[]; /** Questions answered already, with the answers given. */ asked?: (BriefQuestion & { answer: BriefAnswer })[]; confirm?: BriefConfirm; match?: BriefMatch; /** Copied from a saved schedule. */ fromSaved?: boolean; result?: BriefView; error?: { code: string; message: string };
 };
 export type SavedBrief = {
   version: number; status: "ready" | "template_missing"; fileSha256: string; savedAt: string; view: BriefView;
-  briefMd: string; template: TemplateMetadata | null;
+  /** Who approved this version by saving it, and when. */
+  approved?: { name: string; at: string };
+  /** A schedule from before approvals: only who saved it. */
+  saved?: { name: string; at: string };
   /** false when the trial is only shared with the reader (view only). */
   canEdit?: boolean;
+  /** A schedule that was never written can be finished only by the person who uploaded the protocol. */
+  canFinish?: boolean;
+  /** The sponsor whose trial this is, when only they change its schedule. */
+  onlyChangedBy?: string;
+  visitWords?: VisitWords;
 };
 export type BriefAnswer = { option?: number; text?: string };
-export type BriefEnrolment = ProgramEnrolment & { brief?: BOutline | null };
+export type BriefEnrolment = ProgramEnrolment & { brief?: BOutline | null; blinded?: boolean };
 
 export class BriefAnalysisError extends Error {
   constructor(message: string, readonly code: string) { super(message); }
@@ -96,8 +111,8 @@ export async function waitForBriefJob(jobId: string, onUpdate?: (job: BriefJob) 
       continue;
     }
     onUpdate?.(job);
-    if (job.status === "failed") throw new BriefAnalysisError(job.error?.message || "The protocol brief could not be built.", job.error?.code || "internal");
-    if (job.status === "questions" || (job.status === "done" && job.result)) return job;
+    if (job.status === "failed") throw new BriefAnalysisError(job.error?.message || "The protocol could not be read.", job.error?.code || "internal");
+    if (briefJobStopped(job)) return job;
     await new Promise((resolve) => setTimeout(resolve, intervalMs));
   }
 }
@@ -106,36 +121,67 @@ export async function answerBriefQuestions(jobId: string, answers: Record<string
   return (await api.post(`/brief/jobs/${jobId}/answers`, { answers }, { timeout: 120000 })).data;
 }
 
-export async function rewriteTemplate(jobId: string): Promise<BriefJob> {
+/** A reading that stopped goes on where it stopped; one that still runs (the connection was lost) is only followed. Paid: only on a press. */
+export async function readBriefAgain(jobId: string): Promise<BriefJob> {
+  const now = await getBriefJob(jobId);
+  return now.status === "failed" ? (await api.post(`/brief/jobs/${jobId}/again`)).data : now;
+}
+
+export async function confirmBriefProtocol(jobId: string, protocol: BriefProtocol): Promise<BriefJob> {
+  return (await api.post(`/brief/jobs/${jobId}/protocol`, protocol)).data;
+}
+
+export async function chooseSavedSchedule(jobId: string, choice: "saved" | "again" | "read"): Promise<BriefJob> {
+  return (await api.post(`/brief/jobs/${jobId}/choice`, { choice }, { timeout: 120000 })).data;
+}
+
+/** Finish a schedule that was never written. It starts a paid reading: only ever on a press. */
+export async function finishSchedule(jobId: string): Promise<BriefJob> {
   return (await api.post(`/brief/jobs/${jobId}/template`)).data;
 }
 
-export async function rewriteTemplateForFile(sha: string): Promise<BriefJob> {
+export async function finishScheduleOfFile(sha: string): Promise<BriefJob> {
   return (await api.post(`/brief/analyses/${sha}/template`)).data;
 }
 
+/** Only from the button "Approve and save": who presses it approves the schedule by name. */
 export async function saveTrialBrief(trialId: string, fileSha256: string, expectedVersion: number): Promise<SavedBrief> {
-  return (await api.put(`/trials/${trialId}/brief`, { fileSha256, expectedVersion })).data;
+  return (await api.put(`/trials/${trialId}/brief`, { fileSha256, expectedVersion, approved: true })).data;
 }
 
 export async function getTrialBrief(trialId: string): Promise<SavedBrief> {
   return (await api.get(`/trials/${trialId}/brief`)).data;
 }
 
+/** What the newest version changed, or what `file` (a reading not saved yet) would change. */
+export async function getScheduleChanges(trialId: string, file?: string): Promise<ScheduleChanges> {
+  return (await api.get(`/trials/${trialId}/brief/changes`, { params: file ? { file } : {} })).data;
+}
+
+export async function confirmSchedule(trialId: string, version: number): Promise<void> {
+  await api.post(`/trials/${trialId}/brief/confirm`, { version });
+}
+
+export async function saveVisitWords(trialId: string, body: { visit: string; name: string; what: string }): Promise<VisitWords> {
+  return (await api.put(`/trials/${trialId}/visit-words`, body)).data.visitWords;
+}
+
 export async function getBriefEnrolment(trialId: string): Promise<BriefEnrolment> {
   return (await api.get(`/trials/${trialId}/brief/enrolment`)).data;
 }
 
-export async function previewBrief(trialId: string, record: ProgramRecord): Promise<{ version: number; schedule: ProgramResult }> {
-  return (await api.post(`/trials/${trialId}/brief/preview`, { record, asOf: deviceToday() })).data;
+/** `patientId`: whose record it is; in a blinded trial the server adds the group, which the page does not have. */
+export async function previewBrief(trialId: string, record: ProgramRecord, patientId?: string): Promise<{ version: number; schedule: ProgramResult }> {
+  return (await api.post(`/trials/${trialId}/brief/preview`, { record, asOf: deviceToday(), patientId })).data;
 }
 
 export async function getPatientBrief(patientId: string): Promise<ProgramPatient & { brief?: BOutline | null }> {
   return (await api.get(`/patients/${patientId}/brief`, { params: { asOf: deviceToday() } })).data;
 }
 
-export async function savePatientBrief(patientId: string, record: ProgramRecord, revision: number): Promise<ProgramPatient & { brief?: BOutline | null }> {
-  return (await api.put(`/patients/${patientId}/brief`, { record, revision }, { params: { asOf: deviceToday() } })).data;
+/** `reason`: why something saved is changed, outside its days or missed; "" first, then the words (useReason). */
+export async function savePatientBrief(patientId: string, record: ProgramRecord, revision: number, reason: string): Promise<ProgramPatient & { brief?: BOutline | null }> {
+  return (await api.put(`/patients/${patientId}/brief`, { record, revision, reason }, { params: { asOf: deviceToday() } })).data;
 }
 
 export async function getMyBrief(): Promise<MyProgram> {
@@ -146,13 +192,19 @@ export async function getMyBrief(): Promise<MyProgram> {
 export type TrialDraft = {
   fileSha256: string; jobId: string | null; fileName: string; title: string; protocolId: string;
   status: "questions" | "done" | string; details: Record<string, any> | null; source: string | null; updatedAt: string;
+  /** The trial already made from it that still waits for its schedule. */
+  trialId?: string | null;
+  /** The PIs and coordinators chosen for it (hospital and SMO administrators). */
+  team?: string[];
+  /** Picked or typed under the open questions, and not sent yet. */
+  answers?: Record<string, BriefAnswer>;
 };
 
 export async function listTrialDrafts(): Promise<TrialDraft[]> {
   return (await api.get("/brief/drafts")).data?.drafts ?? [];
 }
 
-export async function updateTrialDraft(sha: string, body: { details?: Record<string, any>; protocolId?: string; source?: string }): Promise<void> {
+export async function updateTrialDraft(sha: string, body: { details?: Record<string, any>; protocolId?: string; source?: string; trialId?: string; team?: string[]; answers?: Record<string, BriefAnswer> }): Promise<void> {
   await api.put(`/brief/drafts/${sha}`, body);
 }
 

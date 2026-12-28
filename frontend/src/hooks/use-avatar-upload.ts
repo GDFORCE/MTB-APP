@@ -2,6 +2,7 @@ import { useState } from "react";
 import * as ImagePicker from "expo-image-picker";
 import { api } from "@/src/api/client";
 import { uploadFile, fetchFileUri } from "@/src/lib/upload";
+import { NotSent, photoName, whyNotSent } from "@/src/lib/uploadRules";
 
 type Options = {
   onUploaded?: (uri: string) => void | Promise<void>;
@@ -21,19 +22,19 @@ export function useAvatarUpload(options: Options = {}) {
   const closeSheet = () => setSheetOpen(false);
 
   const uploadAsset = async (asset: ImagePicker.ImagePickerAsset) => {
-    const name = asset.fileName || `avatar.${(asset.uri.split(".").pop() || "jpg").split("?")[0]}`;
+    const name = photoName(asset.fileName, asset.mimeType);
     setAvatarBusy(true);
     setAvatarErr("");
     try {
       const uploaded = await uploadFile(
-        { uri: asset.uri, name, mimeType: asset.mimeType || "image/jpeg", file: (asset as any).file },
+        { uri: asset.uri, name, mimeType: asset.mimeType || "image/jpeg", file: (asset as any).file, size: asset.fileSize },
         { scopeType: "user" },
       );
       await api.patch("/auth/me", { avatar_file_id: uploaded.id });
       const uri = await fetchFileUri(uploaded.id);
       await options.onUploaded?.(uri);
     } catch (e: any) {
-      setAvatarErr(e?.response?.data?.detail || "Couldn't update your photo. Please try again.");
+      setAvatarErr(e instanceof NotSent || e?.isAxiosError ? whyNotSent(e) : "Couldn't update your photo. Please try again.");
     } finally {
       setAvatarBusy(false);
     }

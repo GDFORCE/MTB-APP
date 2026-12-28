@@ -1,9 +1,11 @@
 import React from "react";
 import {
-  ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View,
+  ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ArrowLeft, ArrowRight, X } from "lucide-react-native";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { fonts } from "@/src/theme/tokens";
 import { FOCUS as G } from "./focus";
 
@@ -23,6 +25,7 @@ export function FlowScreen({ title, step, steps, eyebrow, heading, sub, onBack, 
         <ArrowLeft size={22} color={G.muted} />
       </Pressable>
       <Text style={s.title} numberOfLines={1}>{title}</Text>
+      <OfflineSign size={30} style={{ marginHorizontal: 6 }} />
       <View style={[s.side, right ? s.sideRight : null]}>{right}</View>
     </View>
     <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === "ios" ? "padding" : undefined}>

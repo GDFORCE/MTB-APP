@@ -1,4 +1,5 @@
 // The bell's list: cards by day; a tap opens the whole message over the blurred list and marks it read.
+import { errorText } from "@/src/api/errorText";
 import React, { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -12,17 +13,18 @@ import { grouped, shortWhen, targetOf, type Notice } from "@/src/notifications/n
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
 import { showNoticeTrial } from "@/src/features/patient/myTrials";
+import { refused } from "@/src/lib/messages";
 
 export default function Notifications() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, refresh } = useAuth();
   const [items, setItems] = useState<Notice[] | null>(null);
-  const [failed, setFailed] = useState(false), [refreshing, setRefreshing] = useState(false), [clearing, setClearing] = useState(false), [notCleared, setNotCleared] = useState(false);
+  const [failed, setFailed] = useState(""), [refreshing, setRefreshing] = useState(false), [clearing, setClearing] = useState(false);
   const [open, setOpen] = useState<Notice | null>(null);
 
   const load = useCallback(async () => {
-    try { const r = await api.get("/notifications"); setItems(r.data); setFailed(false); }
-    catch { setFailed(true); }
+    try { const r = await api.get("/notifications"); setItems(r.data); setFailed(""); }
+    catch (e) { setFailed(errorText(e, "Couldn’t load your notifications. Try again in a moment.")); }
   }, []);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   useReconnect(load);
@@ -30,13 +32,14 @@ export default function Notifications() {
   const read = (which: (n: Notice) => boolean) => setItems((now) => (now ?? []).map((n) => which(n) ? { ...n, read: true } : n));
   const show = (n: Notice) => {
     setOpen(n);
+    if (n.kind === "ownership_transfer") void refresh();      // who is administrator may have changed
     if (n.read) return;
     read((x) => x.id === n.id);
     api.post(`/notifications/${n.id}/read`).then(load).catch(() => undefined);      // not saved: it is unread again at the next load
   };
   const readAll = async () => {
-    setClearing(true); setNotCleared(false);
-    try { await api.post("/notifications/read-all"); read(() => true); void load(); } catch { setNotCleared(true); } finally { setClearing(false); }
+    setClearing(true);
+    try { await api.post("/notifications/read-all"); read(() => true); void load(); } catch { refused("Couldn’t mark them as read. Check your internet and try again."); } finally { setClearing(false); }
   };
   const close = useCallback(() => setOpen(null), []);
   const target = open ? targetOf(open, user?.role) : null;
@@ -48,10 +51,9 @@ export default function Notifications() {
           {clearing ? <ActivityIndicator size="small" color={colors.white} /> : <Small weight="700" color={colors.white}>Read all</Small>}</Pressable>) : undefined} />
       <ScrollView testID="notif-list" style={s.page} contentContainerStyle={s.body}
         refreshControl={<RefreshControl refreshing={refreshing} tintColor={colors.primary} onRefresh={async () => { setRefreshing(true); await load(); setRefreshing(false); }} />}>
-        {notCleared ? <Small color={colors.destructive} style={{ paddingHorizontal: 6, paddingTop: 14 }}>Couldn’t mark them as read. Check your internet and try again.</Small> : null}
         {!items ? failed
-          ? <View testID="notif-error" style={s.middle}><Small style={{ textAlign: "center" }}>Couldn’t load your notifications. Check your internet and try again.</Small>
-            <Pressable testID="notif-retry" accessibilityRole="button" onPress={() => { setFailed(false); void load(); }} style={s.retry}><Body weight="700" color={colors.white}>Try again</Body></Pressable></View>
+          ? <View testID="notif-error" style={s.middle}><Small style={{ textAlign: "center" }}>{failed}</Small>
+            <Pressable testID="notif-retry" accessibilityRole="button" onPress={() => { setFailed(""); void load(); }} style={s.retry}><Body weight="700" color={colors.white}>Try again</Body></Pressable></View>
           : <ActivityIndicator color={colors.primary} style={{ marginTop: 40 }} />
           : !items.length ? <View style={s.middle}><Small>No notifications yet</Small></View>
             : grouped(items).map(({ group, items: rows }) => (

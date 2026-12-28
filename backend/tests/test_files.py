@@ -246,22 +246,39 @@ class TestScopeDenial:
                 owner = await cli.get(f'/api/files/{fid}', headers=headers)
                 rival = await cli.get(f'/api/files/{fid}', headers=foreign)
             assert owner.status_code == 200        # owning-org sponsor
-            assert rival.status_code == 403        # foreign org → 403
+            assert rival.status_code == 404        # foreign org: as if it were not there (2026-12-28)
         run(flow())
 
-    def test_admin_can_download_any_scope(self, patient, admin):
-        _, headers = patient
+    def test_admin_opens_staff_files_but_no_patient_file_or_chat(self, patient, admin):
+        me, headers = patient
         async def flow():
-            r = await _upload(headers, PDF_BYTES, 'a.pdf', 'application/pdf')
-            async with make_client() as cli:
-                d = await cli.get(f"/api/files/{r.json()['id']}", headers=admin)
-            assert d.status_code == 200
+            staff, staff_h = await _register('pi', ORG_SITE)
+            chat = {'id': str(uuid.uuid4()), 'participant_ids': [me['id'], staff['id']], 'is_group': True, 'created_at': server.now()}
+            await server.db.conversations.insert_one(dict(chat))
+            try:
+                own = (await _upload(headers, PDF_BYTES, 'a.pdf', 'application/pdf')).json()['id']
+                work = (await _upload(staff_h, PDF_BYTES, 'b.pdf', 'application/pdf')).json()['id']
+                sent = await _upload(staff_h, PDF_BYTES, 'c.pdf', 'application/pdf', scope_type='conversation', scope_id=chat['id'])
+                assert sent.status_code == 200, sent.text
+                sent = sent.json()['id']
+                async with make_client() as cli:
+                    assert (await cli.get(f'/api/files/{work}', headers=admin)).status_code == 200
+                    for scope, sid in (('conversation', chat['id']), ('user', me['id'])):
+                        r = await cli.get('/api/files', headers=admin, params={'scope_type': scope, 'scope_id': sid})
+                        assert r.status_code == 403, scope
+                    for fid in (own, sent):
+                        assert (await cli.get(f'/api/files/{fid}', headers=admin)).status_code == 403
+                        assert (await cli.delete(f'/api/files/{fid}', headers=admin)).status_code == 403
+                    assert (await cli.get(f'/api/files/{sent}', headers=headers)).status_code == 200    # the patient still can
+            finally:
+                await server.db.conversations.delete_one({'id': chat['id']})
         run(flow())
 
 
 # ── Validation: size + type/extension ────────────────────────────────────────
 class TestValidation:
-    def test_oversize_rejected(self, patient):
+    def test_oversize_rejected(self, patient, monkeypatch):
+        monkeypatch.setattr(server, 'FILE_MAX_BYTES', 10 * 1024 * 1024)
         _, headers = patient
         async def flow():
             big = b'%PDF-1.4\n' + b'0' * (10 * 1024 * 1024 + 1)
@@ -319,9 +336,9 @@ class TestDelete:
             assert row is not None, 'delete not audited'
         run(flow())
 
-    def test_admin_can_delete(self, patient, admin):
-        _, headers = patient
+    def test_admin_can_delete(self, admin):
         async def flow():
+            _, headers = await _register('pi', ORG_SITE)
             r = await _upload(headers, PDF_BYTES, 'adel.pdf', 'application/pdf')
             fid = r.json()['id']
             async with make_client() as cli:

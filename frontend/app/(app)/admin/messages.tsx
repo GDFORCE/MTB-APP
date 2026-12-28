@@ -11,22 +11,25 @@
 // sees exactly how many users a target expression reaches. Targets are built as
 // "all" | "<kind>:<value>" (role/entity/org/site/trial/user) — the same grammar
 // the backend resolves.
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, Modal, Animated,
- StyleSheet, ActivityIndicator, Switch,
+  View, ScrollView, Pressable, StatusBar, Text as RNText, StyleSheet, ActivityIndicator, Switch,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, Send, Users, AlertTriangle,
+  RefreshCcw, Send, Users, AlertTriangle,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { BlurCard } from "@/src/components/BlurCard";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
-import { Loading, ErrorCard, EmptyCard, Toast, Input, st } from "./users";
+import { MenuButton } from "./_layout";
+import { Loading, ErrorCard, EmptyCard, Input, st } from "./users";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
 
 const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
 
@@ -66,6 +69,7 @@ function typeMeta(t?: string): { fg: string; bg: string } {
 function statusMeta(s?: string): { fg: string; bg: string } {
   switch (s) {
     case "scheduled": return { fg: C.info, bg: "rgba(45,108,181,0.12)" };
+    case "failed": return { fg: C.destructive, bg: "rgba(194,48,48,0.12)" };
     case "sent": return { fg: C.success, bg: "rgba(30,122,70,0.15)" };
     default: return { fg: C.mutedFg, bg: C.surface };
   }
@@ -77,21 +81,7 @@ function fmtDateTime(iso?: string | null): string {
 }
 
 export default function AdminMessages() {
-  const { open } = useAdminDrawer();
   const [tab, setTab] = useState<"compose" | "sent">("compose");
-
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   const [stopping, setStopping] = useState<Broadcast | null>(null);
   const [stopBusy, setStopBusy] = useState(false);
@@ -110,12 +100,13 @@ export default function AdminMessages() {
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { loadSent(); }, [loadSent]);
+  useReconnect(loadSent);
   const onRefresh = async () => { setRefreshing(true); await loadSent(); setRefreshing(false); };
 
   const stop = async (m: Broadcast) => {
     setStopBusy(true);
-    try { await api.post(`/admin/messages/${m.id}/cancel`); showToast("Message cancelled. Nobody will get it."); }
-    catch (e) { showToast(errMsg(e, "Couldn't cancel this message")); }
+    try { await api.post(`/admin/messages/${m.id}/cancel`); say("Message cancelled. Nobody will get it."); }
+    catch (e) { refused(errMsg(e, "Couldn't cancel this message")); }
     finally { setStopBusy(false); setStopping(null); void loadSent(); }
   };
 
@@ -128,7 +119,7 @@ export default function AdminMessages() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} />
+        <Hero onRefresh={onRefresh} />
 
         <View style={{ marginTop: -20, paddingHorizontal: 16 }}>
           <View style={mg.tabs}>
@@ -139,7 +130,7 @@ export default function AdminMessages() {
             ))}
           </View>
 
-          {tab === "compose" && <Compose showToast={showToast} onSent={() => { setTab("sent"); loadSent(); }} />}
+          {tab === "compose" && <Compose onSent={() => { setTab("sent"); loadSent(); }} />}
 
           {tab === "sent" && (
             loading ? <Loading label="Loading sent messages…" />
@@ -154,12 +145,12 @@ export default function AdminMessages() {
                       <View key={m.id} style={st.card}>
                         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
                           <View style={[mg.pill, { backgroundColor: tm.bg }]}><RNText style={[mg.pillTxt, { color: tm.fg }]}>{m.type || "general"}</RNText></View>
-                          <View style={[mg.pill, { backgroundColor: sm.bg }]}><RNText style={[mg.pillTxt, { color: sm.fg }]}>{m.status || "sent"}</RNText></View>
+                          <View style={[mg.pill, { backgroundColor: sm.bg }]}><RNText style={[mg.pillTxt, { color: sm.fg }]}>{m.status === "failed" ? "not sent" : m.status || "sent"}</RNText></View>
                         </View>
                         <RNText style={mg.sentSubject}>{m.subject}</RNText>
                         <RNText style={mg.sentMeta}>{targetWords(m)} · {total} recipient{total === 1 ? "" : "s"} · {fmtDateTime(m.sent_at || m.scheduleAt)}</RNText>
                         <View style={mg.sentFooter}>
-                          <RNText style={mg.sentStat}>{m.status === "scheduled" ? "Waiting for its time" : m.status === "cancelled" ? "Not sent" : `Read ${m.read_count || 0}/${total}`}</RNText>
+                          <RNText style={mg.sentStat}>{m.status === "scheduled" ? "Waiting for its time" : m.status === "cancelled" ? "Not sent" : m.status === "failed" ? "Nobody was left to send it to" : `Read ${m.read_count || 0}/${total}`}</RNText>
                           {m.status === "scheduled" && <Pressable testID={`cancel-message-${m.id}`} hitSlop={8} onPress={() => setStopping(m)}><RNText style={[mg.sentStat, { color: C.destructive, fontFamily: fonts.semibold }]}>Cancel message</RNText></Pressable>}
                         </View>
                       </View>
@@ -175,7 +166,6 @@ export default function AdminMessages() {
       {stopping ? <BlurCard testID="ask-cancel-message" icon={AlertTriangle} tone={C.destructive} title="Cancel this message?" busy={stopBusy} onBack={() => setStopping(null)}
         message={`“${stopping.subject}” will not be sent to ${stopping.recipients_count === 1 ? "its 1 person" : `its ${stopping.recipients_count || 0} people`}.`}
         actions={[{ label: "Yes, cancel it", tone: C.destructive, go: () => void stop(stopping) }, { label: "Keep it", go: () => setStopping(null) }]} /> : null}
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
@@ -233,7 +223,7 @@ function laterTime(text: string): Date | null {
   return d && !isNaN(d.getTime()) && d.getTime() > Date.now() ? d : null;
 }
 
-function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent: () => void }) {
+function Compose({ onSent }: { onSent: () => void }) {
   const [type, setType] = useState("general");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
@@ -277,12 +267,12 @@ function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent
       if (at) payload.scheduleAt = at.toISOString();
       const res = await api.post("/admin/messages", payload);
       setConfirmOpen(false);
-      showToast(res.data?.status === "scheduled" ? "Broadcast scheduled" : `Broadcast sent to ${res.data?.recipients_count ?? count ?? 0} users`);
+      say(res.data?.status === "scheduled" ? "Broadcast scheduled" : `Broadcast sent to ${res.data?.recipients_count ?? count ?? 0} users`);
       setSubject(""); setBody(""); setValue(""); setPicked(null); setKind("all"); setScheduled(false); setScheduleAt("");
       onSent();
     } catch (e) {
       setConfirmOpen(false);
-      showToast(errMsg(e, "Couldn't send broadcast"));
+      refused(errMsg(e, "Couldn't send broadcast"));
     } finally { setSending(false); }
   };
 
@@ -377,17 +367,18 @@ function Compose({ showToast, onSent }: { showToast: (m: string) => void; onSent
             </View>
           </View>
         </View>
+        <MessageLayer inWindow />
       </Modal>
     </View>
   );
 }
 
-function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void }) {
+function Hero({ onRefresh }: { onRefresh: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Messages</RNText>

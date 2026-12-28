@@ -34,7 +34,7 @@ export function ValueField({ spec, value, onChange }: { spec: InputSpec; value: 
   if (kind === "choice" || kind === "yes_no") {
     const options = kind === "yes_no" ? ["yes", "no"] : (spec.choices ?? []);
     return <View style={s.row}>{options.map((o) => <Chip key={o} label={kind === "yes_no" ? (o === "yes" ? "Yes" : "No") : o}
-      on={value === o} onPress={() => onChange(o)} testID={`program-choice-${spec.id}-${o}`} />)}</View>;
+      on={value === o} onPress={() => onChange(value === o ? "" : o)} testID={`program-choice-${spec.id}-${o}`} />)}</View>;
   }
   return <TextInput value={value} onChangeText={onChange} keyboardType={kind === "number" ? "decimal-pad" : "default"}
     placeholder={kind === "number" ? `Number${spec.unit ? ` (${spec.unit})` : ""}` : "Value"} placeholderTextColor={G.muted}
@@ -60,7 +60,7 @@ export function EnrolInput({ spec, saved, onAnswer }: {
   return <View style={s.card} testID={`program-input-${spec.id}`}>
     <Text style={s.title}>{spec.name || spec.id}</Text>
     {!!spec.by && <Text style={s.meta}>Entered by: {spec.by}</Text>}
-    <ValueField spec={spec} value={value} onChange={(v) => enter(v, day)} />
+    <ValueField spec={spec} value={value} onChange={(v) => enter(v, v || kind === "number" || kind === "text" ? day : "")} />
     {kind !== "date" && <DateField label="The day it happened or was decided" value={day} onChange={(v) => enter(value, v)} />}
     {!!saved && <Text style={[s.meta, { color: G.accent }]} testID={`program-saved-${spec.id}`}>{`✓ ${answerText(saved.value, saved.date)}`}</Text>}
     {!saved && kind !== "date" && !!value.trim() && !day && <Text style={s.error}>Enter the day too. Without it this answer is not saved.</Text>}
@@ -85,7 +85,7 @@ export function ScheduleList({ result, limit }: { result: ProgramResult; limit?:
           {(e.name || e.visit) + ((e.n ?? 1) > 1 ? ` (${e.n})` : "")}
         </Text>
         {!!e.because && <Text style={s.meta}>{e.because}</Text>}
-        {!!e.activities?.length && <Text style={s.meta}>{e.activities.join(" · ")}</Text>}
+        {!!(e.tests ?? e.activities)?.length && <Text style={s.meta}>{(e.tests ?? e.activities)!.join(" · ")}</Text>}
       </View>
       <View style={{ alignItems: "flex-end", maxWidth: "48%" }}>
         <Text style={s.lineValue}>{whenText(e) || "—"}</Text>

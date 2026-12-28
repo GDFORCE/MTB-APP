@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { UnsavedTrialPrompt } from "@/src/features/brief/UnsavedTrialPrompt";
 import {
@@ -23,6 +24,7 @@ import {
   ArrowUpRight,
   Bell,
   Building2,
+  CalendarClock,
   ChevronRight,
   FileText,
   FlaskConical,
@@ -35,7 +37,10 @@ import {
   Users,
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
+import { greetName } from "@/src/features/clinical/greeting";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { ReviewCard } from "@/src/features/org-admin/ReviewCard";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { colors as C, dawnGradient, fonts } from "@/src/theme/tokens";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
@@ -77,10 +82,12 @@ const EMPTY: SponsorDashboardData = {
       dropout: 0,
       follow_up: 0,
       completed: 0,
+      ended: 0,
     },
   },
   totals: { trials: 0, sites: 0, subjects: 0, pis: 0 },
   trials: [],
+  lookingTrials: [],
   sites: [],
   recentNotifications: [],
   capabilities: { canAddTrial: true, canAddSite: false, canShareSchedule: true },
@@ -105,7 +112,7 @@ function useReducedMotion() {
   return reduced;
 }
 
-function healthLabel(score: number, status?: string) {
+function healthLabel(score = 0, status?: string) {
   if (status) {
     const normalized = status.replace(/_/g, " ").trim();
     return normalized.charAt(0).toUpperCase() + normalized.slice(1);
@@ -156,14 +163,15 @@ export default function SponsorDashboard() {
   const unread = useUnreadCount();
   const reducedMotion = useReducedMotion();
   const [dashboard, setDashboard] = useState<SponsorDashboardData>(EMPTY);
+  const [loaded, setLoaded] = useState(false);      // nothing is shown as 0 before an answer came
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setError(null);
     try {
       setDashboard(await getSponsorDashboard());
+      setLoaded(true); setError(null);
     } catch (requestError: any) {
       setError(requestError?.response?.data?.detail || "We couldn't load your portfolio. Pull down or tap retry.");
     } finally {
@@ -171,9 +179,7 @@ export default function SponsorDashboard() {
     }
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useLive(load, 0);
   useReconnect(load);
 
   const refresh = async () => {
@@ -183,7 +189,7 @@ export default function SponsorDashboard() {
   };
 
   const fullName = user?.full_name || "";
-  const firstName = fullName.trim().split(/\s+/)[0] || "";
+  const firstName = greetName(fullName);
   const initials = user?.avatar_initials || fullName.split(/\s+/).filter(Boolean).map((word) => word[0]).slice(0, 2).join("").toUpperCase() || "?";
   const roleLabel = user?.role === "cro" ? "CRO" : "Sponsor";
   const organization = user?.organization || "";
@@ -223,11 +229,12 @@ export default function SponsorDashboard() {
                   <Sun size={19} color={W.w80} />
                 </View>
               </View>
+              <OfflineSign />
               <Pressable testID="sponsor-bell" onPress={() => router.push("/(app)/sponsor/notifications")} style={styles.iconButton}>
                 <Bell size={19} color={C.primaryFg} />
                 {(unread ?? dashboard.recentNotifications.filter((item) => item.unread).length) > 0 && (
                   <View style={styles.badge}>
-                    <Text style={styles.badgeText}>{Math.min(9, unread ?? dashboard.recentNotifications.filter((item) => item.unread).length)}</Text>
+                    <Text style={styles.badgeText}>{unread ?? dashboard.recentNotifications.filter((item) => item.unread).length}</Text>
                   </View>
                 )}
               </Pressable>
@@ -237,26 +244,26 @@ export default function SponsorDashboard() {
             </View>
 
             <View style={styles.portfolioDeck}>
-              <ProgressRing value={dashboard.portfolio.healthScore / 100} reducedMotion={reducedMotion}>
+              <ProgressRing value={loaded ? (dashboard.portfolio.healthScore ?? 0) / 100 : 0} reducedMotion={reducedMotion}>
                 <Text style={styles.ringValue}>
-                  {loading ? "–" : <><CountUp value={dashboard.portfolio.healthScore} reducedMotion={reducedMotion} />%</>}
+                  {!loaded || dashboard.portfolio.healthScore === undefined ? "–" : <><CountUp value={dashboard.portfolio.healthScore} reducedMotion={reducedMotion} />%</>}
                 </Text>
                 <Text style={styles.ringLabel}>HEALTH</Text>
               </ProgressRing>
               <View style={styles.portfolioCopy}>
                 <Text style={styles.heroEyebrow}>PORTFOLIO HEALTH</Text>
-                <Text style={styles.portfolioTitle}>{loading ? "Loading…" : healthLabel(dashboard.portfolio.healthScore, dashboard.portfolio.status)}</Text>
+                <Text style={styles.portfolioTitle}>{loading ? "Loading…" : !loaded ? "Not loaded yet" : healthLabel(dashboard.portfolio.healthScore, dashboard.portfolio.status)}</Text>
                 <View style={styles.heroChips}>
-                  <HeroChip icon={FlaskConical} label={`${loading ? "–" : dashboard.portfolio.activeTrials} active`} />
+                  <HeroChip icon={FlaskConical} label={`${!loaded ? "–" : dashboard.portfolio.activeTrials} active`} />
                   <HeroChip
                     icon={Users}
-                    label={loading
+                    label={!loaded
                       ? "– enrolled"
                       : dashboard.portfolio.target > 0
                         ? `${dashboard.portfolio.enrolled}/${dashboard.portfolio.target} enrolled`
                         : `${dashboard.portfolio.enrolled} enrolled`}
                   />
-                  <HeroChip icon={Bell} label={`${loading ? "–" : dashboard.portfolio.alerts} alerts`} danger={dashboard.portfolio.alerts > 0} />
+                  <HeroChip icon={CalendarClock} label={`${!loaded ? "–" : dashboard.portfolio.alerts} overdue visit${dashboard.portfolio.alerts === 1 ? "" : "s"}`} danger={dashboard.portfolio.alerts > 0} />
                 </View>
               </View>
             </View>
@@ -266,14 +273,15 @@ export default function SponsorDashboard() {
         <View style={styles.body}>
           <MotionItem index={0} reducedMotion={reducedMotion}>
             <View style={styles.statRow}>
-              <StatTile icon={FlaskConical} color={C.info} tint="rgba(45,108,181,0.12)" value={dashboard.totals.trials} label="Total Trials" loading={loading} reducedMotion={reducedMotion} onPress={() => router.push("/(app)/sponsor/trials")} />
-              <StatTile icon={MapPin} color={C.accent} tint="rgba(11,128,116,0.15)" value={dashboard.totals.sites} label="Total Sites" loading={loading} reducedMotion={reducedMotion} onPress={openSites} />
-              <StatTile icon={Users} color={C.violet} tint="rgba(94,77,178,0.12)" value={dashboard.totals.subjects} label="Total Patients" loading={loading} reducedMotion={reducedMotion} onPress={() => router.push("/(app)/sponsor/patients")} />
-              <StatTile icon={UserCheck} color={C.success} tint="rgba(30,122,70,0.12)" value={dashboard.totals.pis} label="Total PIs" loading={loading} reducedMotion={reducedMotion} onPress={() => router.push("/(app)/sponsor/principal-investigators")} />
+              <StatTile icon={FlaskConical} color={C.info} tint="rgba(45,108,181,0.12)" value={dashboard.totals.trials} label="Total Trials" loading={!loaded} reducedMotion={reducedMotion} onPress={() => router.push("/(app)/sponsor/trials")} />
+              <StatTile icon={MapPin} color={C.accent} tint="rgba(11,128,116,0.15)" value={dashboard.totals.sites} label="Total Sites" loading={!loaded} reducedMotion={reducedMotion} onPress={openSites} />
+              <StatTile icon={Users} color={C.violet} tint="rgba(94,77,178,0.12)" value={dashboard.totals.subjects} label="Total Patients" loading={!loaded} reducedMotion={reducedMotion} onPress={() => router.push("/(app)/sponsor/patients")} />
+              <StatTile icon={UserCheck} color={C.success} tint="rgba(30,122,70,0.12)" value={dashboard.totals.pis} label="Total PIs" loading={!loaded} reducedMotion={reducedMotion} onPress={() => router.push("/(app)/sponsor/principal-investigators")} />
             </View>
           </MotionItem>
 
           {error ? <ErrorCard text={error} onRetry={load} /> : null}
+          <ReviewCard />
           <MotionItem index={1} reducedMotion={reducedMotion}>
             <SectionLabel label="QUICK ACTIONS" />
             <View style={styles.actionRow}>
@@ -281,15 +289,8 @@ export default function SponsorDashboard() {
               {dashboard.capabilities.canAddSite ? (
                 <QuickAction icon={MapPin} gradient label="Add Site" onPress={openAddSite} />
               ) : null}
-              {/* Doc 9 - schedule review now runs entirely through the
-                  canonical engine (submit/approve/reject live on
-                  Protocol & Schedule Versions), which needs a trial picked
-                  first - there is no standalone "share" step to jump into
-                  directly the way the legacy flow had. */}
-              <QuickAction icon={FileText} color={C.accent} iconColor={C.accentFg} label="Submit Schedule" disabled={!dashboard.capabilities.canShareSchedule} onPress={() => router.push("/(app)/sponsor/trials")} />
-              {/* Protocol schedules are reviewed per trial on the protocol brief screen (trial -> Visit schedule).
-                  The old identity-review queue belonged to the removed extraction and is always empty now. */}
-              <QuickAction icon={FileText} color={C.info} label="Protocol Review" onPress={() => router.push("/(app)/sponsor/trials")} />
+              {/* A schedule belongs to a trial: the list opens, and a trial there opens its visit schedule. */}
+              <QuickAction icon={FileText} color={C.accent} iconColor={C.accentFg} label="Visit schedules" onPress={() => router.push({ pathname: "/(app)/sponsor/trials", params: { open: "schedule" } })} />
             </View>
           </MotionItem>
 
@@ -300,7 +301,7 @@ export default function SponsorDashboard() {
           />
           {loading ? (
             <LoadingCard label="Loading trials…" />
-          ) : visibleTrials.length === 0 ? (
+          ) : !loaded ? null : visibleTrials.length === 0 ? (
             <EmptyCard icon={FlaskConical} title="No active trials" description="Your active studies will appear here." />
           ) : (
             <View style={styles.sectionStack}>
@@ -319,7 +320,7 @@ export default function SponsorDashboard() {
           <SectionLabel label="SITE PERFORMANCE" actionLabel="View all" onAction={openSites} />
           {loading ? (
             <LoadingCard label="Loading sites…" />
-          ) : dashboard.sites.length === 0 ? (
+          ) : !loaded ? null : dashboard.sites.length === 0 ? (
             <EmptyCard icon={Building2} title="No site data yet" description="Site performance appears after sites are assigned to a trial." />
           ) : (
             <View style={styles.performanceCard}>
@@ -345,7 +346,7 @@ export default function SponsorDashboard() {
           />
           {loading ? (
             <LoadingCard label="Loading updates…" />
-          ) : dashboard.recentNotifications.length === 0 ? (
+          ) : !loaded ? null : dashboard.recentNotifications.length === 0 ? (
             <EmptyCard icon={Bell} title="You're all caught up" description="New portfolio updates will appear here." />
           ) : (
             <View style={styles.sectionStack}>
@@ -588,7 +589,7 @@ function TrialCard({
   onPress: () => void;
   reducedMotion: boolean;
 }) {
-  const numerator = trial.randomized;
+  const numerator = trial.enrolled;
   const percentage = trial.target > 0 ? Math.min(100, Math.round((numerator / trial.target) * 100)) : 0;
   const metadataTags = [
     trial.phase?.trim(),
@@ -615,12 +616,12 @@ function TrialCard({
         </View>
       ) : null}
       <View style={styles.progressMeta}>
-        <Text style={styles.progressLabel}>Randomized</Text>
-        <Text style={styles.progressValue}>{trial.target > 0 ? `${numerator}/${trial.target} · ${percentage}%` : `${numerator} randomized`}</Text>
+        <Text style={styles.progressLabel}>Enrolled</Text>
+        <Text style={styles.progressValue}>{trial.target > 0 ? `${numerator}/${trial.target} · ${percentage}%` : numerator}</Text>
       </View>
-      <View style={styles.progressTrack}>
-        {trial.target > 0 ? <AnimatedProgress value={percentage} reducedMotion={reducedMotion} style={styles.progressFill} /> : null}
-      </View>
+      {trial.target > 0 ? <View style={styles.progressTrack}>
+        <AnimatedProgress value={percentage} reducedMotion={reducedMotion} style={styles.progressFill} />
+      </View> : null}
       <View style={styles.trialAttribution}>
         <View style={styles.trialAttributionIcon}>
           <UserCheck size={14} color={C.primary} />
@@ -657,17 +658,17 @@ function SitePerformance({
         <View style={styles.siteTitleWrap}>
           <Text style={styles.siteName} numberOfLines={1}>{site.name}</Text>
           <Text style={styles.siteSubscore} numberOfLines={1}>
-            {[`Enrollment ${site.enrollmentPct}%`, site.visitCompliance === undefined ? "No visits due yet" : `Compliance ${site.visitCompliance}%`,
+            {[site.target > 0 ? `Enrollment ${site.enrollmentPct}%` : "", site.visitCompliance === undefined ? "No visits due yet" : `Compliance ${site.visitCompliance}%`,
               site.adherencePct === undefined ? "" : `Adherence ${site.adherencePct}%`].filter(Boolean).join(" · ")}
           </Text>
         </View>
         <View style={styles.siteScoreWrap}>
-          <Text style={styles.siteScore}>{score}%</Text>
+          <Text style={styles.siteScore}>{score === undefined ? "–" : `${score}%`}</Text>
           <ChevronRight size={14} color={C.mutedFg} />
         </View>
       </View>
       <View style={styles.siteTrack}>
-        <AnimatedProgress value={score} reducedMotion={reducedMotion} style={styles.siteFill} />
+        <AnimatedProgress value={score ?? 0} reducedMotion={reducedMotion} style={styles.siteFill} />
       </View>
     </Pressable>
   );

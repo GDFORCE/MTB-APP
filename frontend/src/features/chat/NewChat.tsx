@@ -1,5 +1,6 @@
 // New chat: a person, a group, or one private message to many patients. A page of its own, not a Modal, so the pop-ups
 // can blur it (see BlurCard). Patients only pick a person: groups are made by the study team.
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StatusBar, StyleSheet, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -8,9 +9,10 @@ import { api } from "@/src/api/client";
 import { BlurCard } from "@/src/components/BlurCard";
 import { Body, Small } from "@/src/components/ui";
 import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
+import { NAME_MOST, roleLine, roleName, tooLong } from "./roleNames";
 import { notReached, patientCount, PATIENTS_TOGETHER, patientsWillSeeEachOther } from "./groups";
 
-type Person = { id: string; full_name: string; role: string; organization?: string; avatar_initials?: string; is_online?: boolean };
+type Person = { id: string; full_name: string; role: string; org_admin?: boolean; organization?: string; avatar_initials?: string; is_online?: boolean };
 type Trial = { trial_id: string; protocol_id: string; name: string; patients: number; no_app: number; left: number };
 const said = (e: any, otherwise: string): string => typeof e?.response?.data?.detail === "string" ? e.response.data.detail : otherwise;
 
@@ -51,6 +53,7 @@ export function NewChat({ role, onClose, onPerson, onGroup }: {
     api.get("/messaging/recipients").then(({ data }) => setPeople(data)).catch(() => setFailed(true));
   }, []);
   useEffect(load, [load]);
+  useReconnect(load);
 
   const back = useRef(onClose);
   back.current = onClose;
@@ -74,8 +77,9 @@ export function NewChat({ role, onClose, onPerson, onGroup }: {
       setBusy(false);
     }
   };
+  const nameLong = tooLong("name", title);
   const q = query.trim().toLowerCase();
-  const shown = (people || []).filter((person) => !q || [person.full_name, person.role, person.organization].some((v) => String(v || "").toLowerCase().includes(q)));
+  const shown = (people || []).filter((person) => !q || [person.full_name, roleName(person), person.organization].some((v) => String(v || "").toLowerCase().includes(q)));
 
   return (
     <SafeAreaView style={s.page} edges={["top", "bottom"]}>
@@ -119,7 +123,7 @@ export function NewChat({ role, onClose, onPerson, onGroup }: {
                 <View style={s.avatar}><Small weight="700" color={colors.primary}>{person.avatar_initials}</Small></View>
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Body weight="600" numberOfLines={1}>{person.full_name}</Body>
-                  <Small numberOfLines={1}>{[person.role.toUpperCase(), person.organization].filter(Boolean).join(" · ")}</Small>
+                  <Small numberOfLines={1}>{roleLine(person)}</Small>
                 </View>
                 {groupMode
                   ? <View style={[s.checkbox, ticked && s.checkboxOn]}>{ticked && <Check size={13} color={colors.primaryFg} />}</View>
@@ -138,11 +142,12 @@ export function NewChat({ role, onClose, onPerson, onGroup }: {
         {groupMode && picked.length > 0 && (
           <View style={s.foot}>
             {!!error && !confirm && <Small color={colors.destructive} style={{ marginBottom: 8 }}>{error}</Small>}
-            <TextInput testID="compose-group-title" value={title} onChangeText={setTitle} placeholder="Group name (e.g. Apollo Mumbai, site team)" maxLength={80}
-              placeholderTextColor={colors.mutedFg + "99"} style={[s.search, s.titleInput]} />
-            <Pressable testID="compose-create-group" accessibilityRole="button" disabled={busy || !title.trim()}
+            <TextInput testID="compose-group-title" value={title} onChangeText={setTitle} placeholder="Group name (e.g. Apollo Mumbai, site team)" maxLength={NAME_MOST * 5}
+              placeholderTextColor={colors.mutedFg + "99"} style={[s.search, s.titleInput, !!nameLong && { borderColor: colors.destructive }]} />
+            {!!nameLong && <Small testID="compose-name-long" color={colors.destructive} style={{ marginTop: -4, marginBottom: 8 }}>{nameLong}</Small>}
+            <Pressable testID="compose-create-group" accessibilityRole="button" disabled={busy || !title.trim() || !!nameLong}
               onPress={() => patientsWillSeeEachOther(chosen) ? (setError(""), setConfirm(true)) : void create(false)}
-              style={[s.create, (busy || !title.trim()) && { opacity: 0.5 }]}>
+              style={[s.create, (busy || !title.trim() || !!nameLong) && { opacity: 0.5 }]}>
               {busy && !confirm ? <ActivityIndicator size="small" color={colors.primary} />
                 : <Small weight="700" color={colors.primary}>Create group ({picked.length} member{picked.length === 1 ? "" : "s"})</Small>}
             </Pressable>
@@ -183,6 +188,7 @@ function WriteToPatients({ patientIds, onBack, onDone }: { patientIds?: string[]
     }).catch(() => setFailed(true));
   }, [patientIds]);
   useEffect(load, [load]);
+  useReconnect(load);
 
   const leave = useRef(onBack);
   leave.current = busy ? () => {} : result ? onDone : onBack;

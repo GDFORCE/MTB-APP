@@ -1,3 +1,4 @@
+import { ContactMark } from "@/src/features/account/ContactMark";
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -25,13 +26,18 @@ import {
   ScrollText,
   ShieldCheck,
   UserPen,
-  KeyRound,
   Users,
+  Info,
+  MonitorSmartphone,
 } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "@/src/api/client";
+import { FingerprintSwitch } from "@/src/features/account/FingerprintSwitch";
+import { SignOutPopup } from "@/src/features/account/SignOutPopup";
 import { useAuth } from "@/src/auth/AuthContext";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { useAvatarUpload } from "@/src/hooks/use-avatar-upload";
 import { AvatarPickerSheet } from "@/src/components/AvatarPickerSheet";
 import { fetchFileUri } from "@/src/lib/upload";
@@ -47,10 +53,11 @@ type MenuRow = {
 
 export default function SponsorProfile() {
   const router = useRouter();
-  const { user, signOut, refresh } = useAuth();
+  const { user, refresh } = useAuth();
   const unread = useUnreadCount();
   const [organization, setOrganization] = useState<Organization>({});
   const [loading, setLoading] = useState(true);
+  const [askSignOut, setAskSignOut] = useState(false);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const avatar = useAvatarUpload({
     onUploaded: async (uri) => { setAvatarUri(uri); await refresh(); },
@@ -85,7 +92,7 @@ export default function SponsorProfile() {
   const designation = user.org_admin
     ? `${entityLabel} Admin`
     : user.role === "cro"
-      ? "Clinical Research Organization"
+      ? "CRO Representative"
       : "Sponsor Representative";
   const initials = user.avatar_initials
     || user.full_name.split(/\s+/).filter(Boolean).map((part) => part[0]).slice(0, 2).join("").toUpperCase()
@@ -99,6 +106,7 @@ export default function SponsorProfile() {
         { icon: UserPen, label: "Edit Profile", route: "/(app)/clinical/profile/edit" },
         { icon: Building2, label: "Organization Details", route: "/(app)/clinical/profile/entity-change" },
         { icon: Lock, label: "Change Password", route: "/(app)/clinical/profile/change-password" },
+        { icon: MonitorSmartphone, label: "Signed-in devices", route: "/(app)/devices" },
         { icon: Bell, label: "Notification Preferences", route: "/(app)/clinical/profile/notifications" },
       ],
     },
@@ -108,7 +116,6 @@ export default function SponsorProfile() {
         { icon: FlaskConical, label: "My Trials", route: "/(app)/sponsor/trials" },
         { icon: MapPin, label: "My Sites", route: "/(app)/sponsor/sites" },
         { icon: Users, label: "Organization Members", route: "/(app)/clinical/team" },
-        ...(user.org_admin ? [{ icon: KeyRound, label: "Trial Access", route: "/(app)/org-admin/trial-access-requests" }] : []),
       ],
     },
     {
@@ -118,14 +125,10 @@ export default function SponsorProfile() {
         { icon: ScrollText, label: "Audit Trail", route: "/(app)/audit-trail" },
         { icon: FileText, label: "Terms & Privacy", route: "/(app)/clinical/profile/tnc" },
         { icon: HelpCircle, label: "Help & Support", route: "/(app)/clinical/profile/help" },
+        { icon: Info, label: "About and security", route: "/(app)/about" },
       ],
     },
   ];
-
-  const logout = async () => {
-    await signOut();
-    router.replace("/(auth)/welcome" as never);
-  };
 
   return (
     <View style={s.page}>
@@ -137,6 +140,7 @@ export default function SponsorProfile() {
           </Text>
           <Text style={s.headerTitle}>Profile</Text>
         </View>
+        <OfflineSign />
         <Pressable
           accessibilityLabel="Open notifications"
           onPress={() => router.push("/(app)/sponsor/notifications")}
@@ -144,11 +148,12 @@ export default function SponsorProfile() {
         >
           <Bell size={19} color={colors.white} />
           {!!unread && unread > 0 && (
-            <View style={s.badge}><Text style={s.badgeText}>{unread > 9 ? "9+" : unread}</Text></View>
+            <View style={s.badge}><Text style={s.badgeText}>{unread}</Text></View>
           )}
         </Pressable>
         <View style={s.headerButton}><Text style={s.headerAvatarText}>{initials}</Text></View>
       </SafeAreaView>
+      <MessageAnchor />
 
       <ScrollView
         style={s.scroll}
@@ -184,8 +189,8 @@ export default function SponsorProfile() {
           {loading ? (
             <ActivityIndicator style={s.loader} color={colors.primary} />
           ) : [
-            { label: "Phone Number", value: user.phone || "—", verified: true },
-            { label: "Email ID", value: user.email, verified: true },
+            { label: "Phone Number", value: user.phone || "—", mark: "phone" as const },
+            { label: "Email ID", value: user.email, mark: "email" as const },
             { label: "Entity Type", value: entityLabel },
             { label: "Org. Name", value: user.organization || "—" },
             { label: "Org. Address", value: organization.address || "—" },
@@ -193,7 +198,7 @@ export default function SponsorProfile() {
             <View key={row.label} style={[s.detailRow, index > 0 && s.detailBorder]}>
               <View style={s.detailLabelRow}>
                 <Text style={s.detailLabel}>{row.label}</Text>
-                {row.verified ? <ShieldCheck size={12} color={colors.warning} /> : null}
+                {"mark" in row && row.mark ? <ContactMark field={row.mark} /> : null}
               </View>
               <Text style={s.detailValue}>{row.value}</Text>
             </View>
@@ -203,7 +208,7 @@ export default function SponsorProfile() {
         <View style={s.verificationNote}>
           <ShieldCheck size={17} color={colors.warning} />
           <Text style={s.verificationText}>
-            Changing your <Text style={s.verificationStrong}>Phone Number</Text> or <Text style={s.verificationStrong}>Email ID</Text> requires OTP verification. All active trials will be notified of the change.
+            Changing your phone number or email needs a code that we send you.
           </Text>
         </View>
 
@@ -227,16 +232,19 @@ export default function SponsorProfile() {
                 );
               })}
             </View>
+            {section.title === "ACCOUNT" && <FingerprintSwitch />}
           </View>
         ))}
 
         <View style={s.logoutCard}>
-          <Pressable onPress={logout} style={({ pressed }) => [s.logout, pressed && s.menuPressed]}>
+          <Pressable testID="sign-out" accessibilityRole="button" onPress={() => setAskSignOut(true)} style={({ pressed }) => [s.logout, pressed && s.menuPressed]}>
             <LogOut size={17} color={colors.destructive} />
             <Text style={s.logoutText}>Sign Out</Text>
           </Pressable>
         </View>
       </ScrollView>
+
+      <SignOutPopup visible={askSignOut} onClose={() => setAskSignOut(false)} />
 
       <SponsorBottomNav active="me" unread={unread ?? 0} />
 
@@ -334,7 +342,6 @@ const s = StyleSheet.create({
     borderColor: "rgba(214,150,54,0.20)",
   },
   verificationText: { flex: 1, color: colors.warning, fontFamily: fonts.regular, fontSize: 10, lineHeight: 15 },
-  verificationStrong: { fontFamily: fonts.semibold },
   section: { marginBottom: 16 },
   sectionTitle: { marginBottom: 8, color: colors.mutedFg, fontFamily: fonts.semibold, fontSize: 9, letterSpacing: 1.1 },
   menu: { overflow: "hidden", borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, ...shadows.sm },

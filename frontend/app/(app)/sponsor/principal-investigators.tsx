@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -11,13 +11,19 @@ import {
 } from "react-native";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { useRouter } from "expo-router";
+import { useLive } from "@/src/hooks/use-live";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { AlertTriangle, Bell, Search, UserRoundCheck } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
+import { NothingYet } from "@/src/features/sponsor/components/NothingYet";
+import { archivedLast } from "@/src/features/sponsor/siteWords";
+import { stateTone } from "@/src/features/sponsor/stateTone";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
-import type { SponsorSite } from "@/src/features/sponsor/types";
+import type { SponsorSite, SponsorSitePi } from "@/src/features/sponsor/types";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { colors, fonts, shadows } from "@/src/theme/tokens";
 
 type Investigator = {
@@ -31,30 +37,33 @@ type Investigator = {
 };
 
 function investigatorsFromSites(sites: SponsorSite[]): Investigator[] {
+  // Every PI of every hospital, not only the first one (2026-12-27); a PI at two hospitals once, with both named.
   const unique = new Map<string, Investigator>();
   for (const site of sites) {
-    if (!site.pi && !site.piEmail && !site.piId) continue;
-    const key = site.piId || site.piEmail?.toLowerCase() || `${site.pi}-${site.id}`;
-    if (unique.has(key)) continue;
-    unique.set(key, {
-      id: key,
-      name: site.pi || "Unnamed investigator",
-      email: site.piEmail || "Email not provided",
-      site: site.name || site.hospital || "Site not assigned",
-      siteId: site.id,
-      department: site.department || "Not provided",
-      status: site.status || "Active",
-    });
+    const place = site.name || site.hospital || "Site not assigned";
+    const named: (Partial<SponsorSitePi> & { name?: string })[] = site.pis?.length ? site.pis
+      : site.pi || site.piEmail || site.piId ? [{ id: site.piId, name: site.pi, email: site.piEmail, department: site.department }] : [];
+    for (const pi of named) {
+      const key = pi.id || pi.email?.toLowerCase() || `${pi.name}-${site.id}`;
+      const known = unique.get(key);
+      const status = pi.status || (pi.id ? site.status : "invited");
+      if (known) {
+        known.site = `${known.site}, ${place}`;
+        if (status.toLowerCase() === "active") known.status = status;      // active somewhere is active
+        continue;
+      }
+      unique.set(key, {
+        id: key,
+        name: pi.name || "Unnamed investigator",
+        email: pi.email || "Email not provided",
+        site: place,
+        siteId: site.id,
+        department: pi.department || (pi.id && pi.id === site.piId ? site.department : "") || "Not provided",
+        status,
+      });
+    }
   }
-  return [...unique.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function statusTone(value: string) {
-  const status = value.toLowerCase();
-  if (status === "terminated") {
-    return { backgroundColor: colors.destructive + "18", borderColor: colors.destructive + "55", color: colors.destructive };
-  }
-  return { backgroundColor: colors.success + "18", borderColor: colors.success + "45", color: colors.success };
+  return archivedLast([...unique.values()].sort((a, b) => a.name.localeCompare(b.name)));
 }
 
 export default function PrincipalInvestigatorsScreen() {
@@ -66,12 +75,14 @@ export default function PrincipalInvestigatorsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [hasTrials, setHasTrials] = useState(true);
 
   const load = useCallback(async () => {
     setError("");
     try {
       const dashboard = await getSponsorDashboard();
       setInvestigators(investigatorsFromSites(dashboard.sites));
+      setHasTrials(dashboard.trials.length > 0);
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Couldn't load principal investigators.");
     } finally {
@@ -80,7 +91,8 @@ export default function PrincipalInvestigatorsScreen() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useLive(load, 0);
+  useReconnect(load);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -109,9 +121,10 @@ export default function PrincipalInvestigatorsScreen() {
           </Text>
           <Text style={s.headerTitle}>Principal Investigators</Text>
         </View>
+        <OfflineSign />
         <Pressable onPress={() => router.push("/(app)/sponsor/notifications" as never)} style={s.iconButton} accessibilityLabel="Open notifications">
           <Bell size={18} color={colors.white} />
-          {!!unread && <View style={s.badge}><Text style={s.badgeText}>{unread > 9 ? "9+" : unread}</Text></View>}
+          {!!unread && <View style={s.badge}><Text style={s.badgeText}>{unread}</Text></View>}
         </Pressable>
         <Pressable onPress={() => router.push("/(app)/sponsor/profile" as never)} style={s.avatar} accessibilityLabel="Open profile">
           <Text style={s.avatarText}>{initials}</Text>
@@ -144,9 +157,9 @@ export default function PrincipalInvestigatorsScreen() {
           showsVerticalScrollIndicator={false}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.primary} />}
         >
-          <Text style={s.count}>{filtered.length} principal investigator{filtered.length === 1 ? "" : "s"}</Text>
+          {!!investigators.length && <Text style={s.count}>{filtered.length} principal investigator{filtered.length === 1 ? "" : "s"}</Text>}
           {filtered.map((investigator) => {
-            const tone = statusTone(investigator.status);
+            const tone = stateTone(investigator.status);
             return (
               <Pressable
                 key={investigator.id}
@@ -158,9 +171,9 @@ export default function PrincipalInvestigatorsScreen() {
                     <Text numberOfLines={1} style={s.name}>{investigator.name}</Text>
                     <Text numberOfLines={1} style={s.email}>{investigator.email}</Text>
                   </View>
-                  <View style={[s.status, { backgroundColor: tone.backgroundColor, borderColor: tone.borderColor }]}>
-                    <View style={[s.statusDot, { backgroundColor: tone.color }]} />
-                    <Text style={[s.statusText, { color: tone.color }]}>{investigator.status}</Text>
+                  <View style={[s.status, { backgroundColor: tone.bg, borderColor: tone.bg }]}>
+                    <View style={[s.statusDot, { backgroundColor: tone.fg }]} />
+                    <Text style={[s.statusText, { color: tone.fg }]}>{investigator.status}</Text>
                   </View>
                 </View>
                 <View style={s.divider} />
@@ -177,7 +190,13 @@ export default function PrincipalInvestigatorsScreen() {
               </Pressable>
             );
           })}
-          {!filtered.length && (
+          {!investigators.length ? (
+            <NothingYet title="No principal investigators yet"
+              text={hasTrials ? user?.org_admin ? "A PI is added together with their hospital." : "Your administrator adds a PI together with their hospital."
+                : "Add a trial first, then the hospitals that run it."}
+              button={!hasTrials ? "Add Trial" : user?.org_admin ? "Add Site" : undefined}
+              onPress={() => (hasTrials ? router.push({ pathname: "/(app)/sponsor/sites", params: { add: "1" } }) : router.push("/(app)/sponsor/add-trial" as never))} />
+          ) : !filtered.length && (
             <View style={s.empty}>
               <View style={s.emptyIcon}><UserRoundCheck size={24} color={colors.primary} /></View>
               <Text style={s.emptyTitle}>No investigators found</Text>

@@ -3,32 +3,35 @@
 // Every number here is derived from LIVE admin endpoints (all under /api/admin,
 // all role=admin gated). No aggregate is fabricated: where the backend exposes
 // no single "dashboard summary" route, we compose the tiles from the list /
-// stats endpoints and count client-side. If a feed is empty we say so; if the
-// whole load fails we show a retry.
+// stats endpoints and count client-side. If a feed is empty we say so; if one
+// fails its number is a dash (owner, 2026-12-28, no. 179), if all fail we show a retry.
 //
 //   users .................. GET /admin/users/count      (total / active / inactive / locked + role split)
 //   trials ................. GET /admin/trials/count
 //   master-data (pending) .. GET /admin/master-data/submissions?status=pending
-//   org name requests ...... GET /admin/organizations/name-requests?status=pending
 //   org duplicates ......... GET /admin/organizations/duplicates
 //   tickets ................ GET /admin/tickets          (open / in-progress)
-//   alerts ................. GET /admin/alerts           (unresolved)
+//   alerts ................. the shared number of src/features/admin/alertCount.ts
 //   notif stats ............ GET /admin/notifications/stats  (failures_24h, total)
 //   activity feed .......... GET /admin/audit-logs?limit=8
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useState } from "react";
 import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, ActivityIndicator } from "react-native";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, type Href } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, Users, FlaskConical, CheckCircle2, AlertTriangle, BellRing,
+  RefreshCcw, Users, FlaskConical, CheckCircle2, AlertTriangle, BellRing,
   Building2, ScrollText, ShieldAlert, KeyRound, ChevronRight, Clock, type LucideIcon,
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { bypassApiCache } from "@/src/api/cache";
 import { colors as C, dawnGradient, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { useLive } from "@/src/hooks/use-live";
+import { refreshAlertCount, useAlertCount } from "@/src/features/admin/alertCount";
+import { MenuButton } from "./_layout";
 
 const W = { w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)", w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)" };
 type Urgency = "red" | "amber" | "green" | "blue";
@@ -48,28 +51,28 @@ const ROLE_LABELS: { key: string; label: string; color: string }[] = [
   { key: "pi", label: "PI", color: C.success },
   { key: "crc", label: "CRC", color: C.warning },
   { key: "patient", label: "Patient", color: C.mutedFg },
+  { key: "admin", label: "MTB admin", color: C.destructive },
 ];
 
 type UserCount = { total: number; roles: Record<string, number>; statuses: Record<string, number> };
 type AuditRow = { id?: string; created_at?: string; user_name?: string; action?: string; detail?: string; category?: string; status?: string };
 
+/** null: this number was not read; the others stay. */
 type Metrics = {
-  users: UserCount;
-  trialsCount: number;
-  mdPending: number;
-  nameReqPending: number;
-  duplicates: number;
-  openTickets: number;
-  openAlerts: number;
-  notifFailures24h: number;
+  users: UserCount | null;
+  trialsCount: number | null;
+  mdPending: number | null;
+  duplicates: number | null;
+  openTickets: number | null;
+  notifFailures24h: number | null;
   notifTotal: number;
-  activity: AuditRow[];
+  activity: AuditRow[] | null;
 };
 
 const EMPTY: Metrics = {
-  users: { total: 0, roles: {}, statuses: {} }, trialsCount: 0, mdPending: 0, nameReqPending: 0, duplicates: 0,
-  openTickets: 0, openAlerts: 0, notifFailures24h: 0, notifTotal: 0, activity: [],
+  users: null, trialsCount: null, mdPending: null, duplicates: null, openTickets: null, notifFailures24h: null, notifTotal: 0, activity: null,
 };
+const NOT_LOADED = "Not loaded. Tap refresh.";
 
 function relTime(iso?: string): string {
   if (!iso) return "";
@@ -89,7 +92,7 @@ const arr = (v: any): any[] => (Array.isArray(v) ? v : []);
 export default function AdminDashboard() {
   const router = useRouter();
   const { user } = useAuth();
-  const { open } = useAdminDrawer();
+  const openAlerts = useAlertCount();
   const [m, setM] = useState<Metrics>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -101,10 +104,8 @@ export default function AdminDashboard() {
       api.get("/admin/users/count"),
       api.get("/admin/trials/count"),
       api.get("/admin/master-data/submissions", { params: { status: "pending" } }),
-      api.get("/admin/organizations/name-requests", { params: { status: "pending" } }),
       api.get("/admin/organizations/duplicates"),
       api.get("/admin/tickets"),
-      api.get("/admin/alerts"),
       api.get("/admin/notifications/stats"),
       api.get("/admin/audit-logs", { params: { limit: 8 } }),
     ];
@@ -118,57 +119,51 @@ export default function AdminDashboard() {
     }
     const data = (i: number): any => (res[i].status === "fulfilled" ? (res[i] as PromiseFulfilledResult<any>).value.data : undefined);
 
-    const users: UserCount = { ...EMPTY.users, ...(data(0) || {}) };
-    const tickets = arr(data(5));
-    const alerts = arr(data(6));
-    const stats = data(7) || {};
+    const read = <T,>(i: number, of: (answer: any) => T): T | null => (data(i) === undefined ? null : of(data(i)));
     setM({
-      users,
-      trialsCount: Number(data(1)?.total) || 0,
-      mdPending: arr(data(2)).length,
-      nameReqPending: arr(data(3)).length,
-      duplicates: arr(data(4)).length,
-      openTickets: tickets.filter((t: any) => ["Open", "In Progress"].includes(t?.status)).length,
-      openAlerts: alerts.filter((a: any) => (a?.status || "open") !== "resolved").length,
-      notifFailures24h: Number(stats?.failures_24h) || 0,
-      notifTotal: Number(stats?.total) || 0,
-      activity: arr(data(8)) as AuditRow[],
+      users: read(0, (d) => ({ total: Number(d?.total) || 0, roles: d?.roles || {}, statuses: d?.statuses || {} })),
+      trialsCount: read(1, (d) => Number(d?.total) || 0),
+      mdPending: read(2, (d) => arr(d).length),
+      duplicates: read(3, (d) => arr(d).length),
+      openTickets: read(4, (d) => arr(d).filter((t: any) => ["Open", "In Progress"].includes(t?.status)).length),
+      notifFailures24h: read(5, (d) => Number(d?.failures_24h) || 0),
+      notifTotal: Number(data(5)?.total) || 0,
+      activity: read(6, (d) => arr(d) as AuditRow[]),
     });
     setLoading(false);
   }, []);
 
-  useEffect(() => { load(); }, [load]);
-  const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
+  useLive(load, 0);
+  useReconnect(load);
+  const onRefresh = async () => { setRefreshing(true); bypassApiCache(); await Promise.all([load(), refreshAlertCount()]); setRefreshing(false); };
 
   // ── Derived counts (all from live rows) ──────────────────────────────────
-  const totalUsers = m.users.total;
-  const activeUsers = m.users.statuses.Active || 0;
-  const lockedUsers = m.users.statuses.Locked || 0;
-  const inactiveUsers = totalUsers - activeUsers - lockedUsers;
-  const pendingApprovals = m.mdPending + m.nameReqPending;
+  const totalUsers = m.users?.total ?? 0;
+  const activeUsers = m.users?.statuses.Active || 0;
+  const lockedUsers = m.users ? m.users.statuses.Locked || 0 : null;
+  const inactiveUsers = totalUsers - activeUsers - (lockedUsers ?? 0);
 
-  const distribution = ROLE_LABELS.map((r) => ({ ...r, count: m.users.roles[r.key] || 0 })).filter((r) => r.count > 0);
+  const distribution = ROLE_LABELS.map((r) => ({ ...r, count: m.users?.roles[r.key] || 0 })).filter((r) => r.count > 0);
   const distTotal = distribution.reduce((s, d) => s + d.count, 0);
 
   const initials = user?.avatar_initials || (user?.full_name || "A").split(" ").map((w) => w[0]).slice(0, 2).join("").toUpperCase();
 
   const push = (href: string) => router.push(href as Href);
 
-  const tiles: { key: string; label: string; icon: LucideIcon; value: number; sub: string; urgency: Urgency; href: string }[] = [
-    { key: "users", label: "Total users", icon: Users, value: totalUsers, sub: `Active ${activeUsers} · Inactive ${inactiveUsers} · Locked ${lockedUsers}`, urgency: "blue", href: "/(app)/admin/users" },
+  const tiles: { key: string; label: string; icon: LucideIcon; value: number | null; sub: string; urgency: Urgency; href: string }[] = [
+    { key: "users", label: "Total users", icon: Users, value: m.users && totalUsers, sub: `Active ${activeUsers} · Inactive ${inactiveUsers} · Locked ${lockedUsers}`, urgency: "blue", href: "/(app)/admin/users" },
     { key: "trials", label: "Total trials", icon: FlaskConical, value: m.trialsCount, sub: "Monitoring aggregates", urgency: "green", href: "/(app)/admin/trials" },
-    { key: "approvals", label: "Pending approvals", icon: CheckCircle2, value: pendingApprovals, sub: `${m.mdPending} values · ${m.nameReqPending} name reqs`, urgency: "amber", href: "/(app)/admin/master-data" },
-    { key: "issues", label: "Open issues", icon: AlertTriangle, value: m.openTickets, sub: `${m.openAlerts} system alerts open`, urgency: "red", href: "/(app)/admin/tickets" },
-    { key: "notif", label: "Notif failures (24h)", icon: BellRing, value: m.notifFailures24h, sub: `${m.notifTotal} sent total`, urgency: m.notifFailures24h > 0 ? "red" : "green", href: "/(app)/admin/notification-monitoring" },
+    { key: "approvals", label: "Pending approvals", icon: CheckCircle2, value: m.mdPending, sub: `${m.mdPending} ${m.mdPending === 1 ? "value" : "values"} to check`, urgency: "amber", href: "/(app)/admin/master-data" },
+    { key: "issues", label: "Open issues", icon: AlertTriangle, value: m.openTickets, sub: openAlerts === null ? "System alerts not loaded" : `${openAlerts} system ${openAlerts === 1 ? "alert" : "alerts"} open`, urgency: "red", href: "/(app)/admin/tickets" },
+    { key: "notif", label: "Notif failures (24h)", icon: BellRing, value: m.notifFailures24h, sub: `${m.notifTotal} sent total`, urgency: (m.notifFailures24h ?? 0) > 0 ? "red" : "green", href: "/(app)/admin/notification-monitoring" },
   ];
 
-  const pending: { label: string; sub: string; count: number; urgency: Urgency; href: string }[] = [
+  const pending: { label: string; sub: string; count: number | null; urgency: Urgency; href: string }[] = [
     { label: "Master data approvals", sub: "Custom values awaiting review", count: m.mdPending, urgency: "red", href: "/(app)/admin/master-data" },
-    { label: "Org merge reviews", sub: "Possible duplicate organizations", count: m.duplicates, urgency: "amber", href: "/(app)/admin/organizations" },
+    { label: "Org merge reviews", sub: "Opens the “Duplicates” list", count: m.duplicates, urgency: "amber", href: "/(app)/admin/organizations?tab=duplicates" },
     { label: "Locked accounts", sub: "Users locked after failed logins", count: lockedUsers, urgency: "red", href: "/(app)/admin/users?status=Locked" },
-    { label: "System alerts", sub: "Background process failures", count: m.openAlerts, urgency: "amber", href: "/(app)/admin/alerts" },
+    { label: "System alerts", sub: "Background process failures", count: openAlerts, urgency: "amber", href: "/(app)/admin/alerts" },
     { label: "Open support issues", sub: "User-reported tickets", count: m.openTickets, urgency: "red", href: "/(app)/admin/tickets" },
-    { label: "Org name corrections", sub: "Submitted from profiles", count: m.nameReqPending, urgency: "blue", href: "/(app)/admin/organizations" },
   ];
 
   const quick: { label: string; icon: LucideIcon; href: string }[] = [
@@ -190,9 +185,7 @@ export default function AdminDashboard() {
         <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
           <SafeAreaView edges={["top"]}>
             <View style={st.heroTop}>
-              <Pressable testID="admin-menu" onPress={open} style={st.iconBtn} hitSlop={8}>
-                <Menu size={20} color={C.primaryFg} />
-              </Pressable>
+              <MenuButton />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
                 <RNText style={st.heroTitle} numberOfLines={1}>Platform overview</RNText>
@@ -243,9 +236,9 @@ export default function AdminDashboard() {
                       </View>
                       <ChevronRight size={16} color="rgba(85,98,117,0.4)" />
                     </View>
-                    <RNText style={st.tileValue}>{t.value}</RNText>
+                    <RNText style={st.tileValue}>{t.value ?? "–"}</RNText>
                     <RNText style={st.tileLabel}>{t.label}</RNText>
-                    <RNText style={st.tileSub} numberOfLines={2}>{t.sub}</RNText>
+                    <RNText style={st.tileSub} numberOfLines={2}>{t.value === null ? NOT_LOADED : t.sub}</RNText>
                   </Pressable>
                 );
               })}
@@ -271,7 +264,7 @@ export default function AdminDashboard() {
             <SectionLabel label="USER DISTRIBUTION BY ENTITY" />
             <View style={st.card}>
               {distTotal === 0 ? (
-                <RNText style={st.emptyText}>No users yet.</RNText>
+                <RNText style={st.emptyText}>{m.users ? "No users yet." : NOT_LOADED}</RNText>
               ) : (
                 <>
                   <View style={st.distBar}>
@@ -306,10 +299,10 @@ export default function AdminDashboard() {
                   >
                     <View style={{ flex: 1, minWidth: 0 }}>
                       <RNText style={st.pendingLabel}>{p.label}</RNText>
-                      <RNText style={st.pendingSub} numberOfLines={1}>{p.sub}</RNText>
+                      <RNText style={st.pendingSub} numberOfLines={1}>{p.count === null ? NOT_LOADED : p.sub}</RNText>
                     </View>
                     <View style={[st.badge, { backgroundColor: u.bg }]}>
-                      <RNText style={{ color: u.fg, fontFamily: fonts.bold, fontSize: 12 }}>{p.count}</RNText>
+                      <RNText style={{ color: u.fg, fontFamily: fonts.bold, fontSize: 12 }}>{p.count ?? "–"}</RNText>
                     </View>
                     <ChevronRight size={16} color="rgba(85,98,117,0.4)" />
                   </Pressable>
@@ -320,15 +313,15 @@ export default function AdminDashboard() {
             {/* ── Recent activity ── */}
             <SectionLabel label="RECENT PLATFORM ACTIVITY" />
             <View style={st.card}>
-              {m.activity.length === 0 ? (
-                <RNText style={st.emptyText}>No recent activity in the audit trail.</RNText>
+              {!m.activity?.length ? (
+                <RNText style={st.emptyText}>{m.activity ? "No recent activity in the audit trail." : NOT_LOADED}</RNText>
               ) : (
-                m.activity.map((ev, i) => (
+                m.activity.map((ev, i, all) => (
                   <Pressable
                     key={ev.id || i}
                     testID={`activity-${i}`}
                     onPress={() => push("/(app)/admin/audit-logs")}
-                    style={[st.activityRow, i < m.activity.length - 1 && { borderBottomWidth: 1, borderBottomColor: C.border }]}
+                    style={[st.activityRow, i < all.length - 1 && { borderBottomWidth: 1, borderBottomColor: C.border }]}
                   >
                     <View style={[st.dot, { backgroundColor: ev.status === "failure" ? C.destructive : C.info }]} />
                     <View style={{ flex: 1, minWidth: 0 }}>

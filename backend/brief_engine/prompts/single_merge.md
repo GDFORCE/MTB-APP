@@ -36,6 +36,10 @@ WHAT YOU WRITE (each fact in exactly one place):
 - events: only unplanned events that change which visits happen or when, dosing, or participation. trigger, inputs,
   cases (e.g. ["before_rerandomization", "after_rerandomization"] or ["default"]), changes_dates, note. Reporting-only
   events (SAE/SUSAR reporting, AE grading) are left out and listed in dropped with the reason.
+  screen_again: null, except for an event that lets a patient who did NOT pass screening be screened or tested again
+  (rescreening, a repeated screening test). Then after_days = the fixed number of days from the failed screening or test
+  to the new one (weeks as 7 days) and times = how often it is allowed; -1 for whatever the protocol does not state.
+  A limit such as "within 28 days" is not after_days. An event that a protocol allows this way must be in the list.
 - relations: every date dependency (what is counted from what, allowed gaps, e.g. "day1_date in [screening_date+1,
   screening_date+28]", "ET = last_dose_date + 28d"). Date dependencies live here only.
 - logic: THE SCHEDULING RULES. One item per rule the programmer must implement:

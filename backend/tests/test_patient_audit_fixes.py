@@ -132,7 +132,7 @@ def test_the_phone_gets_dates_not_protocol_rules():
     assert brief_service.for_patient(result) == {
         'asOf': '2026-12-24', 'notes': [], 'ended': {'date': '2026-12-24'},
         'visits': [{'visit': 'V1', 'n': 1, 'name': 'Visit 1', 'status': 'planned', 'date': '2026-12-30', 'earliest': None,
-                    'latest': None, 'activities': ['vital signs']}]}
+                    'latest': None, 'activities': ['vital signs'], 'mode': None, 'plain': None, 'what': None}]}
     broken = brief_service.for_patient({'asOf': 'x', 'visits': [], 'error': 'KeyError: arm_a'})
     assert 'arm_a' not in str(broken) and broken['error']
 
@@ -192,14 +192,14 @@ def test_an_administrator_follows_staff_not_patients_on_the_old_addresses(codes)
             await server.write_audit(w['pi'], 'trial.update', 'Changed the phase', trial_id=w['trial']['id'],
                                      diff=[{'what': 'Phase', 'from': '2', 'to': '3'}])
             org = await server.db.organizations.find_one({'name': w['org']})
-            for path in ('/api/audit-logs', f"/api/org/{org['id']}/audit-trail"):
+            for path in (f"/api/org/{org['id']}/audit-trail",):
                 r = await cli.get(path, headers=w['boss']['h'])
                 assert r.status_code == 200, r.text
                 assert name not in r.text and secret not in r.text and w['pt']['id'] not in r.text, path
                 assert {'patient.brief_record', 'invitation.create', 'trial.update'} <= {row['action'] for row in r.json()}
                 assert 'Changed the phase' in r.text
             # the people who treat the patient still read it
-            assert secret in (await cli.get('/api/audit-logs', headers=w['crc']['h'])).text
+            assert secret in (await cli.get(f"/api/audit/patients/{w['patient']['id']}", headers=w['crc']['h'])).text
     run(flow())
 
 

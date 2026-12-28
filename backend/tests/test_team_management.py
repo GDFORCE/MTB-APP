@@ -142,7 +142,7 @@ def test_team_capabilities_patch_remove_and_scope():
             row = next(r for r in (await cli.get("/api/team", headers=headers(admin))).json() if r["id"] == crc["id"])
             assert not {"reset_otp_hash", "reset_recovery_id", "profile"} & set(row)
             assert row["designation"] == "Senior CRC"
-            assert (await cli.get("/api/users", headers=headers(pi))).status_code == 403
+            assert (await cli.get("/api/users", headers=headers(pi))).status_code == 404  # removed: it listed patients
 
             last_pi = await cli.delete(
                 f"/api/team/{pi['id']}", headers=headers(admin))
@@ -159,10 +159,10 @@ def test_team_capabilities_patch_remove_and_scope():
         assert await server.db.audit_logs.count_documents({
             "target_id": crc["id"],
             "action": {"$in": ["team.member_update", "team.member_remove"]},
-        }) == 4
+        }) == 3        # saving the same number again is not a change
         assert await server.db.notifications.count_documents({
             "user_id": crc["id"], "type": "team",
-        }) == 4
+        }) == 3
 
     try:
         run(flow())

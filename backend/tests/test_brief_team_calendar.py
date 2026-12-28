@@ -23,8 +23,10 @@ def test_team_calendar_uses_pinned_brief_and_keeps_legacy_visits(monkeypatch):
     database = SimpleNamespace(
         patients=Mock(find=Mock(return_value=SimpleNamespace(to_list=AsyncMock(return_value=[legacy, brief])))),
         visit_instances=Mock(find=Mock(return_value=instance_cursor)),
-        users=Mock(find=Mock(side_effect=lambda *_: empty_cursor())),
-        trials=Mock(find=Mock(side_effect=lambda *_: empty_cursor())),
+        users=Mock(find=Mock(side_effect=lambda *_: Cursor())),
+        trials=Mock(find=Mock(side_effect=lambda *_: Cursor())),
+        organizations=Mock(find_one=AsyncMock(return_value=None)),
+        trial_archives=Mock(find=Mock(side_effect=lambda *_: Cursor())),
     )
     schedule = AsyncMock(return_value=({}, {'visits': [
         {'visit': 'V2', 'n': 3, 'name': 'Follow-up', 'date': '2026-12-21', 'status': 'planned'},
@@ -46,6 +48,11 @@ def test_team_calendar_uses_pinned_brief_and_keeps_legacy_visits(monkeypatch):
     schedule.assert_awaited_once_with(database, brief, '2026-12-21')
 
 
-async def empty_cursor():
-    for row in ():
-        yield row
+class Cursor:
+    """A query that finds nothing."""
+    async def to_list(self, _length):
+        return []
+
+    async def __aiter__(self):
+        for row in ():
+            yield row

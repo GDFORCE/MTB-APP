@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { ArrowUpDown, ArrowUpRight, Bell, FlaskConical, Plus, Search, SlidersHorizontal } from "lucide-react-native";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { colors, fonts, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small, Card, Button } from "@/src/components/ui";
@@ -9,15 +10,18 @@ import { ScreenContainer } from "@/src/components/ScreenHeader";
 import { Rise } from "@/src/components/Rise";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { TrialFilterSheet } from "@/src/features/clinical/components/TrialFilterSheet";
-import { activeCount, filterTrials, NO_FILTERS, optionsFor, type TrialFilters, type TrialSort } from "@/src/features/clinical/trialFilters";
+import { activeCount, filterTrials, NO_FILTERS, onlyLooking, optionsFor, trialStatus, type TrialFilters, type TrialSort } from "@/src/features/clinical/trialFilters";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 
 type Trial = {
   id: string; protocol_id?: string; title?: string; phase?: string; condition?: string; drug?: string;
-  status?: string; recruitment_status?: string; archived?: boolean; site_names?: string[]; sponsor_name?: string;
+  status?: string; recruitment_status?: string; archived?: boolean; site_names?: string[]; sponsor_name?: string; /** Set for a trial a CRO added. */ cro_name?: string;
   pi_name?: string; site_name?: string; department?: string; created_by_name?: string; created_by_role?: string; created_at?: string | null;
+  access?: string; shared_by?: string | null;
 };
 
 export default function MyTrials() {
@@ -25,7 +29,8 @@ export default function MyTrials() {
   const { user } = useAuth();
   const navRole = user?.role === "site" ? "site" : user?.role === "smo" ? "smo" : user?.role === "crc" ? "crc" : "pi";
   const unread = useUnreadCount();
-  const [trials, setTrials] = useState<Trial[]>([]);
+  const [all, setTrials] = useState<Trial[]>([]);
+  const trials = useMemo(() => all.filter(trial => !onlyLooking(trial)), [all]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -33,20 +38,21 @@ export default function MyTrials() {
   const [sort, setSort] = useState<TrialSort>("newest");
   const [sheetOpen, setSheetOpen] = useState(false);
   const load = useCallback(async () => {
-    setLoading(true); setError("");
-    try { const response = await api.get("/trials"); setTrials(Array.isArray(response.data) ? response.data : []); }
-    catch (e: any) { setError(e?.response?.data?.detail || "Couldn't load your trials."); }
+    // What it said stays until there is an answer: asking again in the background never shows "No trials assigned".
+    try { const response = await api.get("/trials"); setTrials(Array.isArray(response.data) ? response.data : []); setError(""); }
+    catch (e) { setError(errorText(e, "Couldn't load your trials.")); }
     finally { setLoading(false); }
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useLive(load, 0);
   useReconnect(load);
   const filtered = useMemo(() => filterTrials(trials, filters, query, sort), [trials, filters, query, sort]);
+  const looking = useMemo(() => filterTrials(all.filter(onlyLooking), filters, query, sort), [all, filters, query, sort]);
   const statusOptions = useMemo(() => optionsFor(trials, "status", filters, query), [trials, filters, query]);
   const anyStatus = statusOptions.reduce((sum, option) => sum + option.count, 0);
   const active = activeCount(filters);
-  const canAdd = user?.role === "sponsor" || user?.role === "cro" || user?.role === "pi";
+  const canAdd = user?.role === "sponsor" || user?.role === "cro" || user?.role === "pi" || Boolean(user?.org_admin);
   return <ScreenContainer>
-    <View style={s.piHeader}><View><Text style={s.piEyebrow}>{user?.role === "smo" ? "SMO" : user?.role === "site" ? "SITE" : user?.role === "crc" ? "RESEARCH TEAM" : "PRINCIPAL INVESTIGATOR"}</Text><Text style={s.piTitle}>My Trials</Text></View><View style={s.headerActions}><Pressable testID="pi-trials-bell" onPress={() => router.push("/(app)/notifications")} style={s.bell}><Bell size={18} color={colors.primaryFg} />{(unread ?? 0) > 0 && <View style={s.unread}><Text style={s.unreadText}>{Math.min(unread ?? 0, 9)}</Text></View>}</Pressable><View style={s.headerAvatar}><Text style={s.headerAvatarText}>{user?.avatar_initials || (user?.full_name || "PI").split(" ").map(x => x[0]).join("").slice(0, 2)}</Text></View></View></View>
+    <View style={s.piHeader}><View><Text style={s.piEyebrow}>{user?.role === "smo" ? "SMO" : user?.role === "site" ? "SITE" : user?.role === "crc" ? "RESEARCH TEAM" : "PRINCIPAL INVESTIGATOR"}</Text><Text style={s.piTitle}>My Trials</Text></View><View style={s.headerActions}><OfflineSign /><Pressable testID="pi-trials-bell" onPress={() => router.push("/(app)/notifications")} style={s.bell}><Bell size={18} color={colors.primaryFg} />{(unread ?? 0) > 0 && <View style={s.unread}><Text style={s.unreadText}>{unread}</Text></View>}</Pressable><View style={s.headerAvatar}><Text style={s.headerAvatarText}>{user?.avatar_initials || (user?.full_name || "PI").split(" ").map(x => x[0]).join("").slice(0, 2)}</Text></View></View></View>
     <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
       <Rise><View style={s.controlRow}><View style={s.search}><Search size={18} color={colors.mutedFg} /><TextInput testID="trial-search" value={query} onChangeText={setQuery} placeholder="Search trials" placeholderTextColor={colors.mutedFg} style={s.searchInput} /></View><Pressable testID="trial-filter" accessibilityRole="button" accessibilityLabel={active ? `Filters, ${active} on` : "Filters"} onPress={() => setSheetOpen(true)} style={[s.filterIcon, active > 0 && s.filterIconActive]}><SlidersHorizontal size={18} color={active ? colors.primaryFg : colors.foreground} />{active > 0 && <View style={s.filterBadge}><Text style={s.filterBadgeText}>{active}</Text></View>}</Pressable>{canAdd && <Pressable testID="add-trial" accessibilityRole="button" accessibilityLabel="Add trial" onPress={() => router.push("/(app)/sponsor/add-trial")} style={s.addTrial}><Plus size={15} color={colors.primaryFg} /><Text style={s.addTrialText}>Add</Text></Pressable>}</View></Rise>
       {trials.length > 0 && <Rise delay={60}>
@@ -59,7 +65,8 @@ export default function MyTrials() {
           <Pressable testID="trial-sort" accessibilityRole="button" accessibilityLabel={`Sorted: ${sort === "newest" ? "newest first" : "name A to Z"}. Tap to change`} hitSlop={12} onPress={() => setSort(sort === "newest" ? "name" : "newest")} style={s.sort}><Text style={s.sortText}>{sort === "newest" ? "Newest first" : "Name A–Z"}</Text><ArrowUpDown size={14} color={colors.primary} /></Pressable>
         </View>
       </Rise>}
-      {loading ? <View style={s.state}><ActivityIndicator color={colors.primary} /><Small>Loading your trials...</Small></View> : error ? <Card style={s.stateCard}><Small color={colors.destructive} weight="700">{error}</Small><Button variant="secondary" style={{ marginTop: spacing.md }} onPress={() => load()}><Small color={colors.primary} weight="700">Retry</Small></Button></Card> : filtered.length === 0 ? <Card style={s.stateCard}><FlaskConical size={28} color={colors.mutedFg + "88"} /><Body weight="700" style={{ marginTop: spacing.sm }}>{trials.length ? "No matching trials" : "No trials assigned"}</Body><Small style={{ marginTop: 4, textAlign: "center" }}>{trials.length ? "Try changing your search or filters." : "Assigned studies will appear here."}</Small>{trials.length > 0 && <Pressable testID="trial-clear" accessibilityRole="button" hitSlop={10} onPress={() => { setFilters(NO_FILTERS); setQuery(""); }} style={{ marginTop: 12 }}><Text style={s.sortText}>Clear search and filters</Text></Pressable>}</Card> : filtered.map((trial, index) => <Rise key={trial.id} delay={140 + Math.min(index, 8) * 55}><TrialCard trial={trial} onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } })} /></Rise>)}
+      {loading ? <View style={s.state}><ActivityIndicator color={colors.primary} /><Small>Loading your trials...</Small></View> : error ? <Card style={s.stateCard}><Small color={colors.destructive} weight="700">{error}</Small><Button variant="secondary" style={{ marginTop: spacing.md }} onPress={() => { setLoading(true); void load(); }}><Small color={colors.primary} weight="700">Retry</Small></Button></Card> : !filtered.length && !looking.length ? <Card style={s.stateCard}><FlaskConical size={28} color={colors.mutedFg + "88"} /><Body weight="700" style={{ marginTop: spacing.sm }}>{trials.length ? "No matching trials" : "No trials assigned"}</Body><Small style={{ marginTop: 4, textAlign: "center" }}>{trials.length ? "Try changing your search or filters." : "Assigned studies will appear here."}</Small>{trials.length > 0 && <Pressable testID="trial-clear" accessibilityRole="button" hitSlop={10} onPress={() => { setFilters(NO_FILTERS); setQuery(""); }} style={{ marginTop: 12 }}><Text style={s.sortText}>Clear search and filters</Text></Pressable>}</Card> : filtered.map((trial, index) => <Rise key={trial.id} delay={140 + Math.min(index, 8) * 55}><TrialCard trial={trial} onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } })} /></Rise>)}
+      {!loading && !error && looking.map((trial) => <Rise key={trial.id} delay={300}><TrialCard trial={trial} looking onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } })} /></Rise>)}
     </ScrollView>
     {sheetOpen && <TrialFilterSheet trials={trials} filters={filters} query={query} shown={filtered.length} onChange={setFilters} onClose={() => setSheetOpen(false)} />}
     <PiBottomNav active="trials" calendarRole={navRole} role={navRole} />
@@ -70,10 +77,10 @@ function StatusChip({ label, count, on, onPress, testID }: { label: string; coun
   return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ selected: on }} onPress={onPress} hitSlop={{ top: 4, bottom: 4 }} style={[s.filterChip, on && s.filterChipActive]}><Text style={[s.chipText, on && { color: colors.primaryFg }]}>{label} {count}</Text></Pressable>;
 }
 
-function TrialCard({ trial, onPress }: { trial: Trial; onPress: () => void }) {
-  const state = trial.archived ? "Archived" : trial.recruitment_status || trial.status || "Active";
-  const statusColor = trial.archived ? colors.mutedFg : state.toLowerCase().includes("complete") ? colors.success : state.toLowerCase().includes("terminat") || state.toLowerCase().includes("withdraw") ? colors.destructive : colors.accent;
-  const details = [{ label: "SPONSOR", value: trial.sponsor_name || (["sponsor", "cro"].includes(trial.created_by_role || "") && trial.created_by_name) || "Not given" }, { label: "PI", value: trial.pi_name || "Not assigned" }, { label: "SITE", value: trial.site_name || trial.site_names?.[0] || "Not assigned" }, { label: "DEPARTMENT", value: trial.department || "Not assigned" }];
+function TrialCard({ trial, looking, onPress }: { trial: Trial; looking?: boolean; onPress: () => void }) {
+  const state = looking ? "Only looking" : trialStatus(trial);
+  const statusColor = looking ? colors.warning : trial.archived ? colors.mutedFg : state.toLowerCase().includes("complete") ? colors.success : state.toLowerCase().includes("terminat") || state.toLowerCase().includes("withdraw") ? colors.destructive : colors.accent;
+  const details = [...(trial.cro_name && !trial.sponsor_name ? [] : [{ label: "SPONSOR", value: trial.sponsor_name || (trial.created_by_role === "sponsor" && trial.created_by_name) || "Not given" }]), ...(trial.cro_name ? [{ label: "CRO", value: trial.cro_name }] : []), { label: "PI", value: trial.pi_name || "Not assigned" }, { label: "SITE", value: trial.site_name || trial.site_names?.[0] || "Not assigned" }, { label: "DEPARTMENT", value: trial.department || "Not assigned" }];
   const tags = [trial.phase, trial.condition, trial.drug].filter(Boolean) as string[];
   return <Pressable testID={`trial-card-${trial.id}`} onPress={onPress} style={({ pressed }) => [s.trialCard, pressed && s.trialCardPressed]}><View style={s.trialStripe} /><View style={s.trialContent}><View style={s.trialTop}><Small color={colors.primary} weight="700" style={s.protocol}>{trial.protocol_id || "NO PROTOCOL"}</Small><View style={s.stateAction}><View style={[s.statusPill, { backgroundColor: statusColor + "20" }]}><Small color={statusColor} weight="700">{state}</Small></View><View style={s.arrow}><ArrowUpRight size={15} color={colors.mutedFg} /></View></View></View><Body weight="700" numberOfLines={2} style={s.trialTitle}>{trial.title || "Untitled trial"}</Body>{tags.length > 0 && <View style={s.tags}>{tags.map(tag => <View key={tag} style={s.tag}><Small numberOfLines={1}>{tag}</Small></View>)}</View>}<View style={s.detailGrid}>{details.map(detail => <View key={detail.label} style={s.detailItem}><Eyebrow style={s.detailLabel}>{detail.label}</Eyebrow><Small numberOfLines={1} weight="700" style={s.detailValue}>{detail.value}</Small></View>)}</View></View></Pressable>;
 }

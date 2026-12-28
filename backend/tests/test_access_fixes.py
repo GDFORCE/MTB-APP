@@ -91,8 +91,18 @@ def test_a_removed_member_is_signed_out_and_can_be_invited_back(codes, mail):
             assert back.status_code == 403
             again = await invite(cli, boss, email)
             assert again.status_code == 200, again.text
+            # the sign-up form's own check lets them on with the invitation, and only with it
+            old = await server.db.users.find_one({'id': member['user']['id']})
+
+            async def free(**more):
+                r = await cli.post('/api/auth/register/check-availability', json={'email': email, 'phone': old['phone'], **more})
+                return [r.json()[k]['available'] for k in ('email', 'phone')]
+            assert await free() == [False, False] == await free(invite_token='NOT-A-CODE')
+            assert await free(invite_token=again.json()['token']) == [True, True]
+            assert await free(invite_token=again.json()['token'], phone=boss['user']['phone']) == [True, False]
             returned = await join(cli, codes, again.json()['token'], email=email)
             assert returned['user']['organization'] == org['name']
+            assert (await free(invite_token=again.json()['token']))[0] is False      # used
     run(flow())
 
 

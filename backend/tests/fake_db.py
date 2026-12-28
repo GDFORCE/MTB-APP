@@ -10,8 +10,19 @@ from fastapi import Header, HTTPException
 
 def _match(doc, flt):
     for key, want in flt.items():
+        if "." in key:                       # one level down: "scope.id"
+            first, rest = key.split(".", 1)
+            if not _match(doc.get(first) or {}, {rest: want}):
+                return False
+            continue
         if isinstance(want, dict) and "$exists" in want:
             if (key in doc) != want["$exists"]:
+                return False
+        elif isinstance(want, dict) and "$nin" in want:
+            if doc.get(key) in want["$nin"]:
+                return False
+        elif isinstance(want, dict) and "$in" in want:
+            if doc.get(key) not in want["$in"]:
                 return False
         elif doc.get(key) != want:
             return False
@@ -53,6 +64,12 @@ class Coll:
             return hits if length is None else hits[:length]
         return SimpleNamespace(to_list=to_list)
 
+    async def distinct(self, key, flt=None):
+        return list({d[key]: None for d in self.docs if _match(d, flt or {}) and d.get(key) is not None})
+
+    async def insert_one(self, doc):
+        self.docs.append(copy.deepcopy(doc))
+
     async def delete_one(self, flt):
         for i, d in enumerate(self.docs):
             if _match(d, flt):
@@ -64,7 +81,8 @@ class Coll:
 class DB:
     def __init__(self):
         for name in ("trial_programs", "trial_flowmaps", "trial_kit_models", "patients", "trials",
-                     "trial_briefs", "trial_brief_history", "patient_brief_revisions", "trial_drafts"):
+                     "trial_briefs", "trial_brief_history", "patient_brief_revisions", "trial_drafts",
+                     "users", "organizations", "protocol_originals", "files", "trial_archives", "visit_reasons", "visit_words", "trial_blinding", "treatment_groups", "unblinded_people", "blinding_opened"):
             setattr(self, name, Coll())
 
     def __getitem__(self, name):

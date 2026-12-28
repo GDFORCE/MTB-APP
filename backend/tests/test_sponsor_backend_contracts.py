@@ -415,23 +415,11 @@ def test_schedule_can_be_shared_with_any_site_in_sponsor_portfolio():
         IDS["sites"].append(network_site["id"])
 
         async with client() as cli:
-            directory = await cli.get(
-                "/api/sponsor/share-site-directory",
-                params={"trial_id": trial["id"]},
-                headers=headers(sponsor_a),
-            )
-            assert directory.status_code == 200, directory.text
-            directory_site = next(
-                row for row in directory.json()
-                if row["organization_id"] == directory_org["id"])
-            assert directory_site["pi_id"] == directory_pi["id"]
-            assert directory_site["pi_count"] == 2
-            assert [pi["id"] for pi in directory_site["pis"]] == [
-                directory_pi["id"], directory_pi_two["id"],
-            ]
-            assert directory_site["in_network"] is False
-            assert directory_site["assigned_to_trial"] is False
-            assert directory_site["can_receive_schedule"] is True
+            # The list of every hospital's PIs with their email and phone is gone; nothing in the app read it.
+            for who in (sponsor_a,):
+                gone = await cli.get("/api/sponsor/share-site-directory", headers=headers(who))
+                assert gone.status_code == 404, gone.text
+            directory_site = {"id": f"directory:{directory_org['id']}", "name": directory_org["name"]}
 
             dashboard = await cli.get(
                 "/api/sponsor/dashboard", headers=headers(sponsor_a))
@@ -439,9 +427,8 @@ def test_schedule_can_be_shared_with_any_site_in_sponsor_portfolio():
             dashboard_site = next(
                 row for row in dashboard.json()["sites"]
                 if row["id"] == network_site["id"])
-            assert {pi["id"] for pi in dashboard_site["pis"]} == {
-                network_pi["id"], network_pi_two["id"],
-            }
+            # Another PI of the same hospital who has nothing to do with these trials is not shown (2026-12-27).
+            assert [pi["id"] for pi in dashboard_site["pis"]] == [network_pi["id"]]
 
             shared = await cli.post(
                 "/api/shares",

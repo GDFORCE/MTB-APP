@@ -6,7 +6,13 @@ import { ArrowLeft, FileText, Image as ImageIcon, Mic, AlertTriangle, RefreshCcw
 import { colors, spacing, radii } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Card } from "@/src/components/ui";
 import { api } from "@/src/api/client";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { downloadFile } from "@/src/lib/upload";
+import { errorText } from "@/src/api/errorText";
+import { GoneChatCard, goneChat, type GoneChat } from "@/src/features/chat/GoneChat";
+import { MessageAnchor } from "@/src/components/MessageLayer";
+import { refused } from "@/src/lib/messages";
+import { whyNotOpened } from "@/src/lib/uploadRules";
 
 function formatSize(bytes?: number): string {
   if (!bytes) return "";
@@ -27,29 +33,32 @@ export default function ConversationFiles() {
   const [rows, setRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [gone, setGone] = useState<GoneChat | null>(null);
   const [openingId, setOpeningId] = useState<string | null>(null);
 
   const load = async () => {
-    setLoading(true); setError("");
+    setLoading(true); setError(""); setGone(null);
     try {
       const r = await api.get(`/conversations/${id}/files`);
       setRows(r.data);
-    } catch {
-      setError("Couldn't load shared files. Check your connection and retry.");
+    } catch (e) {
+      setGone(goneChat(e));
+      setError(errorText(e, "Couldn't load the shared files. Try again in a moment."));
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, [id]);
+  useReconnect(load);
 
   const open = async (row: any) => {
     if (!row.file_id) return;
     setOpeningId(row.message_id);
     try {
       await downloadFile({ id: row.file_id, name: row.name, content_type: row.content_type });
-    } catch {
-      setError("Couldn't open this file on your device.");
+    } catch (e) {
+      refused("Couldn't open this file.", { detail: whyNotOpened(e) });
     } finally {
       setOpeningId(null);
     }
@@ -64,12 +73,13 @@ export default function ConversationFiles() {
           <H1>Shared files & media</H1>
         </View>
       </View>
+      <MessageAnchor />
       {loading ? (
         <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10 }}>
           <ActivityIndicator color={colors.primary} />
           <Small color={colors.mutedFg}>Loading shared files…</Small>
         </View>
-      ) : error ? (
+      ) : gone ? null : error ? (
         <View style={{ padding: spacing.md }}>
           <Card>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -106,6 +116,7 @@ export default function ConversationFiles() {
           })}
         </ScrollView>
       )}
+      {gone && <GoneChatCard chat={gone} onClose={() => router.replace("/(app)/chat")} />}
     </SafeAreaView>
   );
 }

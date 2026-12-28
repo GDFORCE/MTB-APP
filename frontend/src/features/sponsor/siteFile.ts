@@ -4,16 +4,17 @@ import { cleanEmail, emailProblem } from "../../lib/email.ts";
 import { indianMobileDigits, sanitizeAddress, sanitizeDesignation, sanitizeName, sanitizeOrgName } from "../../lib/validators.ts";
 
 export const SITE_FIELDS = ["name", "address", "city", "state", "hospital_type", "department", "pi_name", "pi_email", "pi_phone",
-  "target_enrollment", "access_type"] as const;
+  "target_enrollment"] as const;
 export type SiteField = (typeof SITE_FIELDS)[number];
-/** `check`: fields to compare with the file. `failed`: why the server did not add it. */
-export type FileSite = Record<SiteField, string> & { key: string; check: SiteField[]; failed?: string };
+/** `check`: fields to compare with the file. `failed`: why the server did not add it. `notInList`: the server says that
+ * this PI is not in this hospital's list, and `confirmed`: the person said that they are right all the same. */
+export type FileSite = Record<SiteField, string> & { key: string; check: SiteField[]; failed?: string; notInList?: boolean; confirmed?: boolean };
 /** A hospital that already runs the chosen trial. */
 export type SiteInTrial = { name: string; piName?: string };
 
 export const FIELD_WORDS: Record<SiteField, string> = {
   name: "hospital name", address: "address", city: "city", state: "state", hospital_type: "hospital type", department: "department",
-  pi_name: "PI name", pi_email: "PI email", pi_phone: "PI phone", target_enrollment: "target", access_type: "access",
+  pi_name: "PI name", pi_email: "PI email", pi_phone: "PI phone", target_enrollment: "target",
 };
 const same = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
 
@@ -26,12 +27,12 @@ const phone = (text: string) => {
 /** A row of the server's answer as the form holds it. */
 export function toFileSite(raw: Partial<Record<SiteField, unknown>> & { check?: string[] }, key: string): FileSite {
   const text = (field: SiteField) => String(raw[field] ?? "").trim().replace(/\s+/g, " ");
-  const access = text("access_type").toLowerCase().replace(/ /g, "_");
   return {
     key, name: sanitizeOrgName(text("name")), address: sanitizeAddress(text("address")), city: sanitizeAddress(text("city")), state: sanitizeName(text("state")),
-    hospital_type: /^gov/i.test(text("hospital_type")) ? "Government" : "Private", department: sanitizeDesignation(text("department")),
+    // Empty stays empty: the server keeps what it has stored for this hospital.
+    hospital_type: /^gov/i.test(text("hospital_type")) ? "Government" : text("hospital_type") ? "Private" : "", department: sanitizeDesignation(text("department")),
     pi_name: sanitizeName(text("pi_name")), pi_email: cleanEmail(text("pi_email")), pi_phone: phone(text("pi_phone")),
-    target_enrollment: text("target_enrollment"), access_type: ["restricted", "view_only"].includes(access) ? access : "full",
+    target_enrollment: text("target_enrollment"),
     check: SITE_FIELDS.filter((field) => raw.check?.includes(field)),
   };
 }
@@ -72,9 +73,24 @@ export function alreadyThere(site: FileSite, inTrial: SiteInTrial[]): string {
     : "Already in this trial. Saving updates its details.";
 }
 
+/** Empty when the PI is in the hospital's list, or once the person confirmed it. */
+export const otherHospital = (site: FileSite): string =>
+  site.notInList && !site.confirmed ? "This PI is not in this hospital's list. Correct the email, or confirm." : "";
+
+/** A field was corrected. The PI is compared with the hospital again when the email or the hospital's name changed. */
+export function changeSite(site: FileSite, field: SiteField, value: string): FileSite {
+  const next = { ...site, [field]: value, failed: undefined, check: site.check.filter((f) => f !== field) };
+  return field === "name" || field === "pi_email" ? { ...next, notInList: undefined, confirmed: undefined } : next;
+}
+/** "It is right": what was marked is right as it stands. */
+export const confirmSite = (site: FileSite): FileSite => ({ ...site, check: [], confirmed: site.notInList });
+
+/** What to compare on the server: each email with its hospital, once. */
+export const piKey = (site: FileSite) => site.name.trim() && !emailProblem(site.pi_email) ? `${same(site.name)}|${cleanEmail(site.pi_email)}` : "";
+
 export type SiteState = "fix" | "check" | "ready";
 export const siteState = (site: FileSite, all: FileSite[]): SiteState =>
-  site.failed || Object.keys(siteProblems(site, all)).length ? "fix" : site.check.length ? "check" : "ready";
+  site.failed || Object.keys(siteProblems(site, all)).length ? "fix" : site.check.length || otherHospital(site) ? "check" : "ready";
 
 export function stateCounts(sites: FileSite[]): Record<SiteState, number> {
   const out = { fix: 0, check: 0, ready: 0 };
@@ -92,4 +108,6 @@ export function saveLabel(sites: FileSite[]): string {
 }
 
 /** What is sent: only what the person saw. */
-export const toSave = (site: FileSite) => Object.fromEntries(SITE_FIELDS.map((field) => [field, site[field]]));
+export const toSave = (site: FileSite) => ({
+  ...Object.fromEntries(SITE_FIELDS.map((field) => [field, site[field]])), ...(site.confirmed ? { pi_confirmed: true } : {}),
+});

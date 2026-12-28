@@ -8,6 +8,7 @@ import { Eyebrow, H1, Small, Button } from "@/src/components/ui";
 import { MtbLogo } from "@/src/components/MtbLogo";
 import { BlurCard } from "@/src/components/BlurCard";
 import { SoftBackground } from "@/src/components/SoftBackground";
+import { signedOutQuietly } from "@/src/auth/quiet";
 import { useAuth } from "@/src/auth/AuthContext";
 import { cleanEmail } from "@/src/lib/email";
 import { errorText } from "@/src/api/errorText";
@@ -25,6 +26,7 @@ export default function SignIn() {
   // The account may not be used: suspended, or removed from its organization.
   const [closed, setClosed] = useState("");
   const [loading, setLoading] = useState(false);
+  const [quiet] = useState(signedOutQuietly);
 
   const submit = async () => {
     const missing = !email.trim() ? "Enter your email or phone." : !password ? "Enter your password." : "";
@@ -43,12 +45,12 @@ export default function SignIn() {
       <SoftBackground />
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={s.container} keyboardShouldPersistTaps="handled">
-          <Pressable onPress={() => router.back()} hitSlop={12} style={s.back}><ArrowLeft size={22} color={colors.foreground} /></Pressable>
+          <Pressable testID="signin-back" accessibilityLabel="Back" onPress={() => (router.canGoBack() ? router.back() : router.replace("/(auth)/welcome"))} hitSlop={12} style={s.back}><ArrowLeft size={22} color={colors.foreground} /></Pressable>
           <View style={{ alignItems: "center", marginTop: spacing.md }}>
             <MtbLogo size={64} />
             <Eyebrow color={TEAL} style={{ marginTop: spacing.md }}>My Trial Board</Eyebrow>
             <H1 style={{ marginTop: 6 }}>Welcome back.</H1>
-            <Small style={{ marginTop: 6 }}>Sign in to open your trial board</Small>
+            <Small testID="signin-line" style={{ marginTop: 6, textAlign: "center" }}>{quiet ? "You were signed out because the app was not used for 15 minutes." : "Sign in to open your trial board"}</Small>
           </View>
 
           <View style={{ marginTop: spacing.xl }}>

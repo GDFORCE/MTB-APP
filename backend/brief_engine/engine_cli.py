@@ -1,8 +1,10 @@
 """The app's entry point to the brief pipeline (backend/brief_routes.py runs it as its own process, so the pipeline's
 modules - schema, render, checks, output ... - never mix with the backend's). Every command prints one JSON object.
 
+    python engine_cli.py identity <run_dir>    parse (once) + which protocol, version and date this file is (first pages only)
     python engine_cli.py extract  <run_dir>    parse (once) + extract; stops at the reviewer questions or finishes
     python engine_cli.py questions <run_dir>   the open multiple-choice questions, with both protocol quotes
+    python engine_cli.py answered <run_dir>    the questions a person answered, each with its answer
     python engine_cli.py answer   <run_dir>    stdin {"C1": {"option": 0}, "C3": {"text": "..."}} -> {"pending": [...]}
     python engine_cli.py template <run_dir>    write the trial's template (schedule.py)
     python engine_cli.py view     <run_dir>    what the review screen shows (brief summary, report, writer notes)
@@ -37,10 +39,10 @@ def _progress(run: Path, stage: str, state: str, **extra):
     progress(run, stage, state, **extra)
 
 
-def parse(run: Path) -> list[str]:
-    """01_parse.json, once (never paid twice). Returns warnings for the screen."""
+def parse(run: Path) -> None:
+    """01_parse.json, once (never paid twice). Warnings for the screen go to warnings.json."""
     if has_content(run / "01_parse.json"):
-        return []
+        return
     _progress(run, "parse", "running")
     if (os.environ.get("LLAMA_CLOUD_API_KEY") or "").strip():
         from parse_pdf import parse as llama_parse
@@ -52,8 +54,16 @@ def parse(run: Path) -> list[str]:
         pypdf_parse(str(run / "00_source.pdf"), str(run / "01_parse.json"))
         warnings = ["LlamaParse is not set up (LLAMA_CLOUD_API_KEY), so the protocol was read from the PDF's own text: "
                     "schedule tables lose their layout and the visit grid may be incomplete."]
+    if warnings:
+        write_atomic(run / "warnings.json", json.dumps(warnings))
     _progress(run, "parse", "done")
-    return warnings
+
+
+def identity(run: Path) -> dict:
+    from identity import read
+    from llm import LLM
+    parse(run)
+    return read(run, LLM(run))
 
 
 def spec_method() -> bool:
@@ -88,9 +98,7 @@ def _extract_spec(run: Path, llm_cls):
 def extract(run: Path) -> dict:
     from llm import LLM
     from run_extract import run_pipeline
-    warnings = parse(run)
-    if warnings:
-        write_atomic(run / "warnings.json", json.dumps(warnings))
+    parse(run)
     if spec_method():
         _extract_spec(run, LLM)
     else:
@@ -119,6 +127,7 @@ def view(run: Path) -> dict:
     if not (h / "brief.json").exists():
         return {"ready": False}
     from llm import cost_summary
+    from protocol_words import of_run
     brief = json.loads((h / "brief.json").read_text(encoding="utf-8"))
     template_dir = run / "template"
     status_file = template_dir / "status.json"
@@ -140,6 +149,7 @@ def view(run: Path) -> dict:
         "decisions": [{k: d[k] for k in ("id", "what", "at", "values", "changes_dates", "effect")} for d in brief["decisions"]],
         "conflicts": [{k: c[k] for k in ("id", "question", "assumption", "needs_human", "answer")} for c in brief["conflicts"]],
         "dropped": brief.get("dropped") or [],
+        "words": of_run(run, brief),
         "report": report,
         "openErrors": int((report.split("Open errors: ")[1].split()[0]) if "Open errors: " in report else 0),
         "template": ({"notes": metadata.get("notes")} | ({"check": metadata["check"]} if metadata.get("check") else {}))
@@ -188,11 +198,16 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     cmd, run = argv[0], Path(argv[1])
+    if cmd == "identity":
+        return _out(identity(run))
     if cmd == "extract":
         return _out(extract(run))
     if cmd == "questions":
         import resolve
         return _out({"questions": resolve.questions(run), "pending": resolve.pending(run)})
+    if cmd == "answered":
+        import resolve
+        return _out({"questions": resolve.answered(run)})
     if cmd == "answer":
         import resolve
         try:

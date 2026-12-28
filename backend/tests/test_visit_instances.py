@@ -445,7 +445,7 @@ class TestVisitInstancePatch:
                 {'patient_id': pa['id']}, {'_id': 0}).sort('seq', 1).to_list(10)
             async with make_client() as cli:
                 r = await cli.patch(f"/api/visit-instances/{inst_a[0]['id']}", headers=crc_headers,
-                                    json={'status': 'completed', 'note': f'done {RUN_ID}'})
+                                    json={'status': 'completed', 'note': f'done {RUN_ID}', 'reason': 'came early'})
             assert r.status_code == 200, r.text
             j = r.json()
             assert j['status'] == 'completed' and j['note'] == f'done {RUN_ID}'
@@ -1030,7 +1030,7 @@ class TestTasks:
             async with make_client() as cli:
                 patch = await cli.patch(
                     f"/api/visit-instances/{inst['id']}",
-                    headers=pi_headers, json={'status': 'missed'},
+                    headers=pi_headers, json={'status': 'missed', 'reason': 'was ill'},
                 )
                 assert patch.status_code == 200, patch.text
                 r = await cli.get('/api/tasks', headers=pi_headers)
@@ -1113,7 +1113,8 @@ class TestPatientsListEnrichment:
                 r = await cli.get('/api/patients', headers=pi_headers)
             row = self._row(r.json(), patient['id'])
             assert row['status'] == 'overdue'
-            assert row['next_visit']['seq'] == 1        # the past-due visit is next actionable
+            assert row['overdue_visit']['seq'] == 1 and row['overdue_count'] == 1    # the late one, beside the next one
+            assert row['next_visit']['seq'] == 2
         run(flow())
 
     def test_completed_when_all_instances_done(self, pi, trial):
@@ -1297,8 +1298,8 @@ class TestAddedPatientVisits:
                 blocked = await cli.delete(
                     f"/api/patients/{patient['id']}/visits/{keeper['id']}", headers=pi_headers)
                 assert blocked.status_code == 409, blocked.text
-                removed = await cli.delete(
-                    f"/api/patients/{patient['id']}/visits/{added['id']}", headers=pi_headers)
+                removed = await cli.request('DELETE',
+                    f"/api/patients/{patient['id']}/visits/{added['id']}", headers=pi_headers, json={'reason': 'added twice'})
                 assert removed.status_code == 200, removed.text
                 left = (await cli.get(
                     f"/api/patients/{patient['id']}/visits", headers=pi_headers)).json()

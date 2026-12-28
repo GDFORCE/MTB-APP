@@ -5,6 +5,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { AxiosError } from "axios";
 import { Ticket, ArrowRight, UserCheck, AlertCircle, Clock, XCircle, CheckCircle2 } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
 import { holdInvite } from "@/src/features/auth/formMemory";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
@@ -27,6 +28,7 @@ interface ResolvedInvite {
   phone?: string;
   dob?: string;
   gender?: string;
+  for_name?: string;
   language?: string;
   email: string;
   has_account?: boolean; // this patient already uses the app
@@ -41,7 +43,8 @@ const ROLE_LABELS: Record<string, string> = {
 const roleLabel = (r?: string) => (r ? ROLE_LABELS[r] || r : "Organization member");
 const normalizeInviteCode = (value: string) => {
   let raw = value.trim();
-  if (raw.includes("/")) raw = raw.replace(/\/+$/, "").split("/").pop()?.split("?")[0] || raw;
+  // A pasted link: the code stands after the # (or at the end of an older link).
+  if (/[/#?]/.test(raw)) raw = raw.split("#").pop()!.split("?")[0].replace(/\/+$/, "").split("/").pop() || raw;
   const compact = raw.replace(/[^a-z0-9]/gi, "");
   if (compact.slice(0, 3).toUpperCase() === "MTB") {
     const suffix = compact.slice(3, 11).toUpperCase();
@@ -52,9 +55,10 @@ const normalizeInviteCode = (value: string) => {
 };
 
 // UI copy for a resolved-but-not-acceptable invite, keyed by effective status.
+const PATIENT_CLOSED = { title: "This invitation is no longer open", note: "Ask your study doctor." };
 const STATE_INFO: Record<string, { icon: React.ReactNode; title: string; note: string; tone: string }> = {
   expired: { icon: <Clock size={18} color={colors.accent} />, title: "This invitation has expired", note: "Ask the person who invited you to send it again. After that, this same code works here.", tone: colors.accent },
-  cancelled: { icon: <XCircle size={18} color={colors.destructive} />, title: "This invitation was cancelled", note: "This invite is no longer valid. Please contact your admin for a new one.", tone: colors.destructive },
+  cancelled: { icon: <XCircle size={18} color={colors.destructive} />, title: "This invitation was cancelled", note: "Ask the person who invited you for a new one.", tone: colors.destructive },
   accepted: { icon: <CheckCircle2 size={18} color={colors.success} />, title: "Already accepted", note: "This invitation has already been accepted. You can sign in to your account.", tone: colors.success },
 };
 
@@ -67,6 +71,7 @@ export default function JoinInvite() {
   const [phase, setPhase] = useState<"idle" | "loading" | "resolved" | "error" | "account">("idle");
   const [invite, setInvite] = useState<ResolvedInvite | null>(null);
   const [errorMsg, setErrorMsg] = useState("");
+  const [fromLink, setFromLink] = useState(false);
 
   const canVerify = code.trim().length >= 4;
   const isAccepted = phase === "resolved" && invite?.status === "accepted";
@@ -74,7 +79,9 @@ export default function JoinInvite() {
   const onCodeChange = (t: string) => {
     // A letter changed in the middle stays as typed: putting the dashes back would move the cursor to the end.
     const middle = !!code && !t.startsWith(code) && !code.startsWith(t) && Math.abs(t.length - code.length) <= 1;
-    setCode(middle ? t : normalizeInviteCode(t));
+    const read = middle ? t : normalizeInviteCode(t);
+    setCode(read);
+    setFromLink(t.includes("/") && /^MTB-/.test(read));
     if (phase !== "idle") { setPhase("idle"); setInvite(null); setErrorMsg(""); }
   };
 
@@ -109,6 +116,8 @@ export default function JoinInvite() {
           ? "We couldn't find an invitation for that code. Double-check it with the person who invited you."
           : status === 429
             ? "Too many codes tried. Please wait a minute and try again."
+            : status === 409      // the study takes no new patients
+            ? errorText(e, "This invitation cannot be used now. Contact your study team.")
             : "Something went wrong while checking this code. Please try again in a moment."
       );
       setPhase("error");
@@ -122,15 +131,16 @@ export default function JoinInvite() {
     void verify();
   }); // once, for the code that came with the link
 
-  const stateInfo = phase === "resolved" && invite && invite.status !== "pending" ? STATE_INFO[invite.status] : null;
+  const stateInfo = phase === "resolved" && invite && invite.status !== "pending"
+    ? { ...STATE_INFO[invite.status], ...(invite.status === "cancelled" && invite.role === "patient" ? PATIENT_CLOSED : {}) } : null;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
         <AuthHeader
-          eyebrow="Join your organization"
+          eyebrow="Join with an invitation"
           title="Enter your invite"
-          subtitle="Paste the code from the invitation your site admin sent you. No new site is created — you join theirs."
+          subtitle="Type or paste the code you got by SMS or email from the person who invited you."
           onBack={() => (router.canGoBack() ? router.back() : router.replace("/(auth)/welcome"))}
         />
 
@@ -156,8 +166,9 @@ export default function JoinInvite() {
                 placeholderTextColor={colors.mutedFg + "66"}
                 style={s.codeInput}
               />
+              {fromLink && phase === "idle" && <Small testID="invite-from-link" color={colors.success} style={{ textAlign: "center", marginTop: 8 }}>Code found in your link.</Small>}
               {phase !== "resolved" && (
-                <Pressable onPress={verify} disabled={!canVerify || phase === "loading"} style={[s.next, canVerify ? { backgroundColor: colors.secondary } : { backgroundColor: colors.surface }]}>
+                <Pressable testID="invite-check" onPress={verify} disabled={!canVerify || phase === "loading"} style={[s.next, canVerify ? { backgroundColor: colors.secondary } : { backgroundColor: colors.surface }]}>
                   {phase === "loading" ? (
                     <ActivityIndicator size="small" color={colors.primary} />
                   ) : (

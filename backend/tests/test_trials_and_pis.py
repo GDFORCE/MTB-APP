@@ -1,7 +1,9 @@
 """Trials and PIs (whole-app check of 24 December 2026, nos. 6, 9, 10, 18, 23): what adding a PI to a trial gives them,
 what removing the site ends, and which organizations may add trials."""
+import json
 import sys
 import uuid
+from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -10,14 +12,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import brief_routes  # noqa: E402
 import otp_service  # noqa: E402
 import server  # noqa: E402
+from test_brief_routes import BRIEF, BRIEF_MD, TEMPLATE  # noqa: E402
 from test_access_fixes import address, bearer, hospital, join, mail, org_of, trial_of  # noqa: E402,F401
 from test_registration_fixes import client, codes, run  # noqa: E402,F401
+
+
+async def works_at(email):
+    """The person says that a PI of another hospital is the right one (needed since 2026-12-28)."""
+    return {'pi_confirmed': bool(await server.db.users.find_one({'email': email}))}
 
 
 async def add_site(cli, sponsor, trial, email, name=None, **extra):
     r = await cli.post(f"/api/sponsor/trials/{trial['id']}/sites", headers=bearer(sponsor), json={
         'name': name or f'New Hospital {uuid.uuid4().hex[:8]}', 'pi_name': 'Dr Kiran Das', 'pi_email': email,
-        'address': 'Main Road', 'city': 'Hyderabad', **extra})
+        'address': 'Main Road', 'city': 'Hyderabad', **(await works_at(email)), **extra})
     assert r.status_code == 200, r.text
     return r.json()
 
@@ -53,7 +61,7 @@ def test_removing_a_site_closes_the_trial_for_a_pi_added_by_mistake(codes, mail)
             r = await cli.post('/api/patients/invite', headers=bearer(pi), json={
                 'full_name': 'Asha Rao', 'dob': '1990-04-02', 'phone': '+919812345678', 'trial_id': trial['id']})
             assert r.status_code == 403, r.text
-            assert not await server.db.trial_shares.find_one({'user_id': colleague})
+            assert await server.db.trial_shares.find_one({'user_id': colleague})      # it counts again when the hospital is back
 
             # added again, it opens again
             site = (await add_site(cli, sponsor, trial, email, name))['site']
@@ -88,6 +96,70 @@ def test_a_new_pi_gets_every_trial_they_were_added_to(codes, mail):
             told = await server.db.notifications.find({'user_id': pi['user']['id'], 'code': 'S17'}).to_list(20)
             assert sorted(t['protocol_id'] in ' '.join(n['body'] for n in told) for t in trials) == [True] * 3
             assert len(told) == 3
+    run(flow())
+
+
+async def s25(who):
+    return await server.db.notifications.find({'user_id': who['user']['id'], 'code': 'S25'}).sort('created_at', 1).to_list(20)
+
+
+def test_who_invited_a_hospitals_pi_hears_that_they_joined(codes, mail):
+    async def flow():
+        async with client() as cli:
+            cro, other = await join(cli, codes, role='cro'), await join(cli, codes)
+            email, name = address(), f'New Hospital {uuid.uuid4().hex[:8]}'
+            trials = [await trial_of(cli, cro), await trial_of(cli, cro), await trial_of(cli, other), await trial_of(cli, cro)]
+            for who, trial in zip((cro, cro, other, cro), trials):
+                site = (await add_site(cli, who, trial, email, name))['site']
+            await server.db.trials.update_one({'id': trials[3]['id']}, {'$set': {'archived': True}})
+            assert not await s25(cro)
+            pi = await join(cli, codes, (await invitation(email=email, trial_id=trials[0]['id']))['token'], email=email)
+            await server.asyncio.sleep(0.5)
+            told, elsewhere = await s25(cro), await s25(other)
+            assert len(told) == len(elsewhere) == 1                    # one notice, both trials of the CRO in it
+            body, theirs = told[0]['body'], elsewhere[0]['body']
+            assert pi['user']['full_name'] in body and name in body and told[0]['params'] == {'siteId': site['id']}
+            assert [t['protocol_id'] in body for t in trials] == [True, True, False, False]
+            assert [t['protocol_id'] in theirs for t in trials] == [False, False, True, False]
+            assert not await s25(pi)
+
+            # a hospital that invites its own colleague hears nothing of this kind
+            org = await org_of(pi)
+            r = await cli.post(f"/api/org/{org['id']}/members/invite", headers=bearer(pi),
+                               json={'email': address(), 'role': 'pi', 'full_name': 'Ravi Kumar'})
+            await join(cli, codes, r.json()['token'], email=r.json()['email'])
+            await server.asyncio.sleep(0.3)
+            assert not await s25(pi)
+    run(flow())
+
+
+def test_an_invitation_of_a_pi_that_ends_is_said_once(codes, mail):
+    async def flow():
+        async with client() as cli:
+            cro = await join(cli, codes, role='cro')
+            trial, email = await trial_of(cli, cro), address()
+            await add_site(cli, cro, trial, email, 'Lake Hospital')
+            row = await invitation(email=email)
+            start = row['created_at']
+            await server._site_pi_expiring_pass(start + timedelta(hours=1))
+            assert not await s25(cro)                                  # two days are left
+            for hours in (50, 51):
+                await server._site_pi_expiring_pass(start + timedelta(hours=hours))
+            told = await s25(cro)
+            assert len(told) == 1 and trial['protocol_id'] in told[0]['body'] and 'Dr Kiran Das' in told[0]['body']
+            # sent again: it has a new last day, which is said once more; the one who sent it has left, the new administrator hears it
+            await add_site(cli, cro, trial, email, 'Lake Hospital')
+            boss = str(uuid.uuid4())
+            await server.db.users.insert_one({'id': boss, 'role': 'cro', 'organization': cro['user']['organization'], 'org_admin': True,
+                                              'status': 'Active', 'email': address()})
+            await server.db.users.update_one({'id': cro['user']['id']}, {'$set': {'status': 'Deactivated', 'org_admin': False}})
+            end = (await invitation(email=email))['expires_at']
+            await server._site_pi_expiring_pass(end - timedelta(hours=20))
+            assert len(await s25(cro)) == 1 and len(await s25({'user': {'id': boss}})) == 1
+            # joined or cancelled: nothing more
+            await server.db.invitations.update_one({'id': row['id']}, {'$set': {'status': 'cancelled'}, '$unset': {'expiry_told': ''}})
+            await server._site_pi_expiring_pass(end - timedelta(hours=10))
+            assert len(await s25({'user': {'id': boss}})) == 1
     run(flow())
 
 
@@ -130,20 +202,23 @@ def test_who_may_add_trials_and_read_their_protocol(codes, monkeypatch, tmp_path
             async def answers(who):
                 h = bearer(who)
                 new = {'title': 'T', 'protocol_id': f'TP-{uuid.uuid4().hex[:8]}', 'phase': 'Phase II', 'condition': 'Asthma', 'sponsor_name': ''}
+                if who['user']['role'] in ('site', 'smo'):        # an administrator says who works on it (2026-12-28)
+                    mate = {'id': str(uuid.uuid4()), 'role': 'crc', 'organization': who['user']['organization'], 'status': 'Active', 'full_name': 'Mate',
+                            'email': f'{uuid.uuid4().hex}@example.com'}
+                    await server.db.users.insert_one({**mate})
+                    new['team'] = [mate['id']]
                 return [(await cli.get('/api/protocols/lookup/NOPE-1', headers=h)).status_code,
                         (await cli.post('/api/brief/analyze', headers=h, files={'file': ('p.txt', b'not a pdf', 'text/plain')})).status_code,
                         (await cli.post('/api/trials', headers=h, json=new)).status_code]
-            assert await answers(site) == [403] * 3                       # MTB has not allowed it
-            assert await answers(smo_pi) == [403] * 3                     # also when the administrator is a PI
-            r = await cli.get('/api/protocols/lookup/NOPE-1', headers=bearer(smo_pi))
-            assert 'MTB has not allowed' in r.json()['detail']
-            for who in (site_pi, sponsor):                                # as before
-                assert await answers(who) == [200, 400, 200]
-            await server.db.organizations.update_many({'id': {'$in': [smo['id'], (await org_of(site))['id']]}},
-                                                      {'$set': {'trial_creation_delegated': True}})
-            for who in (site, smo_pi):
-                assert await answers(who) == [200, 400, 200]
+            # nobody asks MTB (owner, 2026-12-25): a PI, a sponsor and the administrator of a hospital or SMO, a CRC too
+            crc = await hospital(cli, codes, role='Research Team')
+            for who in (site_pi, sponsor, site, smo_pi, crc):
+                assert await answers(who) == [200, 400, 200], who['user']['role']
                 assert (await cli.get('/api/brief/drafts', headers=bearer(who))).status_code == 200
+            # staff who are not the administrator do not add trials
+            for who in (await hospital(cli, codes, role='Research Team'), await hospital(cli, codes)):
+                await server.db.users.update_one({'id': who['user']['id']}, {'$set': {'org_admin': False}})
+                assert await answers(who) == [403] * 3, who['user']['role']
 
             # the hospital's administrator saves a protocol to their own trial only, not to a sponsor's they have patients in
             own = await server.db.trials.find_one({'owning_organization_id': (await org_of(site))['id']})
@@ -151,7 +226,7 @@ def test_who_may_add_trials_and_read_their_protocol(codes, monkeypatch, tmp_path
             await server.db.patients.insert_one({'id': str(uuid.uuid4()), 'trial_id': theirs['id'], 'pi_id': site['user']['id'],
                                                  'full_name': 'P', 'subject_id': 'S-2', 'created_at': server.now()})
             save = lambda t: cli.put(f"/api/trials/{t['id']}/brief", headers=bearer(site),  # noqa: E731
-                                     json={'fileSha256': 'a' * 64, 'expectedVersion': 0})
+                                     json={'approved': True, 'fileSha256': 'a' * 64, 'expectedVersion': 0})
             assert (await save(theirs)).status_code == 403
             assert (await save(own)).status_code in (404, 409)            # allowed; this file was never read
     run(flow())
@@ -175,7 +250,7 @@ def test_the_sponsor_changes_the_pi_of_one_trial(codes, mail):
             path = lambda t: f"/api/sponsor/trials/{t['id']}/sites/{site['id']}"  # noqa: E731
 
             async def change(trial, email, who=sponsor, **more):
-                return await cli.put(path(trial) + '/pi', headers=bearer(who), json={'pi_email': email, **more})
+                return await cli.put(path(trial) + '/pi', headers=bearer(who), json={'pi_email': email, **(await works_at(email)), **more})
 
             async def shown():
                 rows = (await cli.get('/api/sponsor/dashboard', headers=bearer(sponsor))).json()['sites']
@@ -229,8 +304,8 @@ def test_the_sponsor_takes_a_hospital_out_of_one_trial(codes, mail):
             site = (await add_site(cli, sponsor, asthma, email, apollo, target_enrollment=5))['site']
             await add_site(cli, sponsor, diabetes, new, apollo)              # another PI there; the first keeps asthma
 
-            async def remove(trial, who=sponsor):
-                return await cli.delete(f"/api/sponsor/trials/{trial['id']}/sites/{site['id']}", headers=bearer(who))
+            async def remove(trial, who=sponsor, **told):
+                return await cli.delete(f"/api/sponsor/trials/{trial['id']}/sites/{site['id']}", headers=bearer(who), params=told)
             stored = await server.db.org_sites.find_one({'id': site['id']})
             assert server.trial_access.site_pi(stored, asthma['id'])['pi_email'] == email
             assert server.trial_access.site_pi(stored, diabetes['id'])['pi_email'] == new
@@ -238,17 +313,133 @@ def test_the_sponsor_takes_a_hospital_out_of_one_trial(codes, mail):
                        'subject_id': 'S-1', 'created_at': server.now()}
             await server.db.patients.insert_one(dict(patient))
             assert (await remove(asthma, who=pi)).status_code == 403
-            r = await remove(asthma)
-            assert r.status_code == 409 and 'has patients' in r.json()['detail']
+            r = await remove(asthma)                                         # the person was told that nobody is treated there
+            assert r.status_code == 409 and r.json()['detail']['numbers']['patients'] == 1, r.text
             await server.db.patients.delete_one({'id': patient['id']})
             r = await remove(asthma)
             assert r.status_code == 200 and r.json()['site_removed'] is False, r.text
             assert await opens(cli, pi, asthma) == 403
             stored = await server.db.org_sites.find_one({'id': site['id']})
             assert stored['trial_ids'] == [diabetes['id']] and stored['pi_email'] == new and not stored['trial_targets']
-            assert (await remove(asthma)).status_code == 404
+            assert (await remove(asthma)).json() == {'ok': True, 'site_removed': False}      # a second tap does nothing
             code = (await invitation(email=new))['token']
             assert (await remove(diabetes)).json()['site_removed'] is True     # its last trial: the hospital leaves the list
             assert (await invitation(token=code))['status'] == 'cancelled'
-            assert not await server.db.org_sites.find_one({'id': site['id']})
+            dashboard = (await cli.get('/api/sponsor/dashboard', headers=bearer(sponsor))).json()
+            assert site['id'] not in [s['id'] for s in dashboard['sites']]
+    run(flow())
+
+
+def test_a_replaced_pi_keeps_the_trial_only_while_a_patient_is_waiting(codes, mail):
+    async def flow():
+        async with client() as cli:
+            sponsor, old, new = await join(cli, codes), await hospital(cli, codes, role='PI'), await hospital(cli, codes, role='PI')
+            trial = await trial_of(cli, sponsor)
+            site = (await add_site(cli, sponsor, trial, old['user']['email'], f'Apollo {uuid.uuid4().hex[:8]}'))['site']
+            path = f"/api/sponsor/trials/{trial['id']}/sites/{site['id']}/pi"
+            waiting = {'id': str(uuid.uuid4()), 'token': uuid.uuid4().hex, 'trial_id': trial['id'], 'role': 'patient',
+                       'status': 'pending', 'expires_at': server.now() + timedelta(days=3), 'invited_by': old['user']['id'],
+                       'patient_data': {'pi_id': old['user']['id']}}
+            await server.db.invitations.insert_one(dict(waiting))
+            r = await cli.put(path, headers=bearer(sponsor), json={'pi_email': new['user']['email'], **(await works_at(new['user']['email']))})
+            assert r.status_code == 200 and r.json()['old_pi_kept'] is True, r.text
+            assert await opens(cli, old, trial) == 200
+            assert trial['id'] in [t['id'] for t in (await cli.get('/api/trials', headers=bearer(old))).json()]
+
+            async def set_invitation(**values):
+                await server.db.invitations.update_one({'id': waiting['id']}, {'$set': values})
+            await set_invitation(expires_at=server.now() - timedelta(days=1))
+            assert await opens(cli, old, trial) == 403                         # it ran out
+            await set_invitation(expires_at=server.now() + timedelta(days=1))
+            assert await opens(cli, old, trial) == 200
+            await set_invitation(status='cancelled')
+            assert await opens(cli, old, trial) == 403 and await opens(cli, new, trial) == 200
+            # named again, it opens again
+            assert (await cli.put(path, headers=bearer(sponsor), json={'pi_email': old['user']['email'], **(await works_at(old['user']['email']))})).status_code == 200
+            assert [await opens(cli, who, trial) for who in (old, new)] == [200, 403]
+    run(flow())
+
+
+def test_member_details_name_only_trials_the_reader_may_open(codes, mail):
+    async def flow():
+        async with client() as cli:
+            sponsor, rival, pi = await join(cli, codes), await join(cli, codes), await hospital(cli, codes, role='PI')
+            mine, theirs, secret = await trial_of(cli, sponsor), await trial_of(cli, rival), await trial_of(cli, sponsor)
+            for owner, trial in ((sponsor, mine), (rival, theirs)):
+                await add_site(cli, owner, trial, pi['user']['email'], pi['user']['organization'])
+                await server.db.patients.insert_one({'id': str(uuid.uuid4()), 'trial_id': trial['id'], 'pi_id': pi['user']['id'],
+                                                     'full_name': 'P', 'subject_id': 'S-1', 'created_at': server.now()})
+
+            async def trials_of(reader, person):
+                rows = (await cli.get('/api/team', headers=bearer(reader))).json()
+                return {t['id'] for m in rows if m['id'] == person['user']['id'] for t in m['trials']}
+            assert await trials_of(sponsor, pi) == {mine['id']}
+            assert await trials_of(rival, pi) == {theirs['id']}
+            assert await trials_of(pi, sponsor) == {mine['id']} and secret['id'] != mine['id']
+    run(flow())
+
+
+def test_only_the_organization_that_added_the_trial_changes_its_schedule(codes, mail, monkeypatch, tmp_path):
+    """One sponsor and two hospitals (owner, 2026-12-27; profile audit no. 116)."""
+    monkeypatch.setenv('BRIEF_WORK_DIR', str(tmp_path))
+
+    async def flow():
+        async with client() as cli:
+            sponsor = await join(cli, codes)
+            one, two = await hospital(cli, codes, role='PI'), await hospital(cli, codes, role='PI')
+            desk = await hospital(cli, codes)                                      # an administrator who is not a PI
+            everyone = (sponsor, one, two, desk)
+            sha = uuid.uuid4().hex * 2                                            # all four uploaded the same finished file
+            run_dir = tmp_path / sha / 'brief'
+            for name, text in (('handoff/brief.json', json.dumps(BRIEF)), ('handoff/brief.md', BRIEF_MD),
+                               ('handoff/report.md', 'Open errors: 0   warnings: 0'), ('template/schedule.py', TEMPLATE)):
+                (run_dir / name).parent.mkdir(parents=True, exist_ok=True)
+                (run_dir / name).write_text(text, encoding='utf-8')
+            (tmp_path / sha / 'uploaders.json').write_text(json.dumps([w['user']['id'] for w in everyone]))
+
+            async def save(who, trial, version=0):
+                r = await cli.put(f"/api/trials/{trial['id']}/brief", headers=bearer(who), json={'approved': True, 'fileSha256': sha, 'expectedVersion': version})
+                return r.status_code
+
+            async def reads(who, trial):
+                r = await cli.get(f"/api/trials/{trial['id']}/brief", headers=bearer(who))
+                return r.json()['canEdit'] if r.status_code == 200 else r.status_code
+
+            async def treat(who, trial):
+                pid = str(uuid.uuid4())
+                await server.db.patients.insert_one({
+                    'id': pid, 'trial_id': trial['id'], 'pi_id': who['user']['id'], 'full_name': 'P', 'subject_id': 'S-1', 'status': 'active',
+                    'created_at': server.now(), 'brief': {'record': {'inputs': {}, 'visits': {}}}, 'brief_version': 1, 'brief_revision': 0})
+                return pid
+
+            async def record(who, pid, revision):
+                r = await cli.put(f'/api/patients/{pid}/brief', headers=bearer(who), json={'revision': revision, 'record': {
+                    'inputs': {}, 'visits': {'V2': [{'n': 1, 'date': '2026-01-05', 'status': 'done'}]}}})
+                return r.status_code, r.json().get('version')
+
+            # Case 1: the sponsor's trial, shared with the hospitals
+            shared = await trial_of(cli, sponsor)
+            for who in (one, two):
+                await add_site(cli, sponsor, shared, who['user']['email'], who['user']['organization'])
+            assert await save(sponsor, shared) == 200
+            patients = {who['user']['id']: await treat(who, shared) for who in (one, two, desk)}
+            assert await reads(sponsor, shared) is True
+            for who in (one, two, desk):
+                assert await reads(who, shared) is False and await save(who, shared, 1) == 403
+                told = (await cli.get(f"/api/trials/{shared['id']}/brief", headers=bearer(who))).json()
+                assert told['onlyChangedBy'] == sponsor['user']['organization']        # the line above the schedule
+                assert (await cli.get(f"/api/trials/{shared['id']}/brief/enrolment", headers=bearer(who))).status_code == 200
+            for path in ('extract-schedule', 'uctsm-schedule'):                    # the older engine's addresses too
+                r = await cli.post(f"/api/trials/{shared['id']}/{path}", headers=bearer(one), files={'file': ('p.pdf', b'%PDF-1', 'application/pdf')})
+                assert r.status_code == 403, (path, r.text)
+            for who in (one, two):
+                assert await record(who, patients[who['user']['id']], 0) == (200, 1)
+            assert await save(sponsor, shared, 1) == 200                           # a newer version moves nobody
+            assert await record(one, patients[one['user']['id']], 1) == (200, 1)
+
+            # Case 2: a hospital's own trial that names this sponsor
+            own = await trial_of(cli, one, sponsor=sponsor['user']['organization'])
+            assert await save(one, own) == 200 and await reads(one, own) is True
+            for who in (sponsor, two, desk):
+                assert await reads(who, own) == 403 and await save(who, own, 1) == 403
     run(flow())

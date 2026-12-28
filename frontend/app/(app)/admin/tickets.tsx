@@ -11,26 +11,35 @@
 // upstream. Filters run client-side over the fetched list for snappiness.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, TextInput, Modal,
-  Animated, Platform, KeyboardAvoidingView, StyleSheet,
+  View, ScrollView, Pressable, StatusBar, Text as RNText, TextInput, Platform, KeyboardAvoidingView, StyleSheet,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, X, User, MessageSquare, ChevronRight, Send, Clock,
+  RefreshCcw, X, User, MessageSquare, ChevronRight, Send, Clock,
 } from "lucide-react-native";
 import { useLocalSearchParams } from "expo-router";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
-import { Loading, ErrorCard, EmptyCard, Toast, SearchBar, ChipRow, st } from "./users";
+import { MenuButton } from "./_layout";
+import { Loading, ErrorCard, EmptyCard, SearchBar, ChipRow, st } from "./users";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
+import { errorText } from "@/src/api/errorText";
+import { bypassApiCache, unreachable } from "@/src/api/cache";
+import { agoWords } from "@/src/features/admin/words";
+import { useLive } from "@/src/hooks/use-live";
 
 type Note = { by?: string; from_user?: boolean; at?: string; text?: string };
 type Ticket = {
   id: string; ticket_id?: string; subject?: string; description?: string;
   category?: string; status?: string; priority?: string; created_at?: string;
   updated_at?: string; notes?: Note[]; userType?: string;
+  /** The sender wrote after MTB last answered or opened the ticket. */
+  new_answer_at?: string | null;
   user?: { id?: string; name?: string; email?: string; role?: string };
 };
 
@@ -41,7 +50,8 @@ const STATUS_FILTERS = [
 ];
 const STATUS_OPTIONS = ["Open", "In Progress", "Resolved", "Closed"] as const;
 
-const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
+const errMsg = errorText;
+const topic = (category?: string) => category === "conversation_report" ? "Chat report" : category || "General";
 
 function statusColors(status?: string): { fg: string; bg: string } {
   switch (status) {
@@ -59,7 +69,6 @@ function fmtDateTime(iso?: string): string {
 }
 
 export default function AdminTickets() {
-  const { open } = useAdminDrawer();
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -68,19 +77,6 @@ export default function AdminTickets() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [selected, setSelected] = useState<Ticket | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   const load = useCallback(async () => {
     setError(null);
@@ -91,7 +87,7 @@ export default function AdminTickets() {
       setError(errMsg(e, "Couldn't load tickets. Pull to retry."));
     } finally { setLoading(false); }
   }, []);
-  const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
+  const onRefresh = async () => { setRefreshing(true); bypassApiCache(); await load(); setRefreshing(false); };
 
   // Global-search deep link: /admin/tickets?focus=<id> opens that exact record.
   // `reply` names a new reply on it, so the same ticket opens again with the reply.
@@ -99,12 +95,22 @@ export default function AdminTickets() {
   // Reload when a notification names another ticket: it may be newer than the list on screen.
   const [loadedFor, setLoadedFor] = useState("");
   useEffect(() => { load().finally(() => setLoadedFor(`${focus}:${reply}`)); }, [load, focus, reply]);
+  useReconnect(load);
+  useLive(load);
   const consumedFocus = useRef<string | null>(null);
   useEffect(() => {
     if (!focus || typeof focus !== "string" || loadedFor !== `${focus}:${reply}` || loadedFor === consumedFocus.current) return;
     const hit = tickets.find((t) => t.id === focus);
-    if (hit) { consumedFocus.current = loadedFor; setSelected(hit); }
+    if (hit) { consumedFocus.current = loadedFor; openTicket(hit); }
   }, [focus, reply, loadedFor, tickets]);
+
+  /** Opening it takes the "New answer" mark away, for every MTB admin. */
+  const openTicket = (t: Ticket) => {
+    setSelected(t);
+    if (!t.new_answer_at) return;
+    setTickets((prev) => prev.map((x) => (x.id === t.id ? { ...x, new_answer_at: null } : x)));
+    api.post(`/admin/tickets/${t.id}/seen`).catch(() => undefined);
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -132,23 +138,24 @@ export default function AdminTickets() {
       const fresh: Ticket = res.data || { ...t, status };
       setTickets((prev) => prev.map((x) => (x.id === t.id ? fresh : x)));
       setSelected((prev) => (prev && prev.id === t.id ? fresh : prev));
-      showToast(`Ticket set to ${status}`);
+      say(`Ticket set to ${status}`);
     } catch (e) {
-      showToast(errMsg(e, "Couldn't update status"));
+      refused(errMsg(e, "Couldn't update status"));
     } finally { setBusy(false); }
   };
 
-  const addNote = async (t: Ticket, text: string) => {
+  /** "" when it was sent, else why not. `key` is the same when it is sent again, so the sender never gets it twice. */
+  const addNote = async (t: Ticket, text: string, key: string): Promise<string> => {
     setBusy(true);
     try {
-      await api.post(`/admin/tickets/${t.id}/notes`, { text });
-      const res = await api.get(`/admin/tickets/${t.id}`);
-      const fresh: Ticket = res.data;
-      setTickets((prev) => prev.map((x) => (x.id === t.id ? fresh : x)));
-      setSelected((prev) => (prev && prev.id === t.id ? fresh : prev));
-      showToast("Response sent");
+      const { data } = await api.post(`/admin/tickets/${t.id}/notes`, { text, client_id: key });
+      const add = (x: Ticket): Ticket => (x.id === t.id ? { ...x, notes: [...(x.notes || []), data.note], updated_at: data.note?.at, new_answer_at: null } : x);
+      setTickets((prev) => [...prev.filter((x) => x.id === t.id), ...prev.filter((x) => x.id !== t.id)].map(add));
+      setSelected((prev) => (prev ? add(prev) : prev));
+      say("Response sent");
+      return "";
     } catch (e) {
-      showToast(errMsg(e, "Couldn't send response"));
+      return unreachable(e) ? "Not sent. Check the internet and press Send again." : errMsg(e, "Not sent. Please press Send again.");
     } finally { setBusy(false); }
   };
 
@@ -161,7 +168,7 @@ export default function AdminTickets() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} count={tickets.length} />
+        <Hero onRefresh={onRefresh} count={loading || error ? "–" : tickets.length} />
         {loading ? (
           <Loading label="Loading tickets…" />
         ) : error ? (
@@ -186,10 +193,11 @@ export default function AdminTickets() {
                 {filtered.map((t) => {
                   const sc = statusColors(t.status);
                   return (
-                    <Pressable key={t.id} testID={`ticket-${t.id}`} onPress={() => setSelected(t)} style={st.row}>
+                    <Pressable key={t.id} testID={`ticket-${t.id}`} onPress={() => openTicket(t)} style={st.row}>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <RNText style={st.rowName} numberOfLines={1}>{t.subject || "—"}</RNText>
-                        <RNText style={st.rowSub} numberOfLines={1}>{t.ticket_id || t.id} · {t.category || "General"}</RNText>
+                        <RNText style={st.rowSub} numberOfLines={1}>{t.ticket_id || t.id} · {topic(t.category)}</RNText>
+                        {!!t.new_answer_at && <View testID={`new-answer-${t.id}`} style={ts.newAnswer}><RNText style={ts.newAnswerTxt}>New answer · {agoWords(t.new_answer_at)}</RNText></View>}
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 4 }}>
                           <User size={12} color={C.mutedFg} />
                           <RNText style={st.rowOrg} numberOfLines={1}>{t.user?.name || "—"}</RNText>
@@ -217,17 +225,16 @@ export default function AdminTickets() {
         onChangeStatus={changeStatus}
         onAddNote={addNote}
       />
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
 
-function Hero({ onMenu, onRefresh, count }: { onMenu: () => void; onRefresh: () => void; count: number }) {
+function Hero({ onRefresh, count }: { onRefresh: () => void; count: number | string }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Issue tracker</RNText>
@@ -243,10 +250,26 @@ function Hero({ onMenu, onRefresh, count }: { onMenu: () => void; onRefresh: () 
 function TicketSheet({ ticket, busy, onClose, onChangeStatus, onAddNote }: {
   ticket: Ticket | null; busy: boolean; onClose: () => void;
   onChangeStatus: (t: Ticket, status: string) => void;
-  onAddNote: (t: Ticket, text: string) => void;
+  onAddNote: (t: Ticket, text: string, key: string) => Promise<string>;
 }) {
-  const [reply, setReply] = useState("");
-  useEffect(() => { setReply(""); }, [ticket?.id]);
+  // What was typed stays with its ticket until it is sent, also when the sheet was closed in between.
+  const [drafts, setDrafts] = useState<Record<string, { text: string; key: string }>>({});
+  const [failed, setFailed] = useState("");
+  useEffect(() => { setFailed(""); }, [ticket?.id]);
+  const draft = (ticket && drafts[ticket.id]) || { text: "", key: "" };
+  const reply = draft.text;
+  const setReply = (text: string) => {
+    setFailed("");
+    if (ticket) setDrafts((all) => ({ ...all, [ticket.id]: { text, key: `${Date.now()}-${Math.random().toString(36).slice(2)}` } }));
+  };
+  const send = async () => {
+    if (!ticket) return;
+    const { id } = ticket;
+    setFailed("");
+    const why = await onAddNote(ticket, reply.trim(), draft.key);
+    setFailed(why);
+    if (!why) setDrafts(({ [id]: _sent, ...rest }) => rest);
+  };
   const sc = statusColors(ticket?.status);
   return (
     <Sheet open={!!ticket} onClose={onClose} title="Ticket details">
@@ -267,7 +290,7 @@ function TicketSheet({ ticket, busy, onClose, onChangeStatus, onAddNote }: {
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <MessageSquare size={14} color={C.mutedFg} />
-              <RNText style={st.rowSub}>{ticket.category || "General"}</RNText>
+              <RNText style={st.rowSub}>{topic(ticket.category)}</RNText>
             </View>
           </View>
 
@@ -311,12 +334,13 @@ function TicketSheet({ ticket, busy, onClose, onChangeStatus, onAddNote }: {
             <View style={{ gap: 10 }}>
               <RNText style={ts.sectionLabel}>Reply (the sender sees this)</RNText>
               <TextInput
-                value={reply} onChangeText={setReply}
+                testID="ticket-reply" value={reply} onChangeText={setReply} editable={!busy}
                 placeholder="Reply to the reporter…" placeholderTextColor="rgba(85,98,117,0.5)"
                 multiline style={[st.input, { height: 84, textAlignVertical: "top" }]}
               />
+              {!!failed && <RNText testID="reply-error" style={ts.failed}>{failed}</RNText>}
               <Pressable
-                onPress={busy || !reply.trim() ? undefined : () => { onAddNote(ticket, reply.trim()); setReply(""); }}
+                testID="ticket-send" onPress={busy || !reply.trim() ? undefined : () => void send()}
                 style={[ts.sendBtn, { opacity: busy || !reply.trim() ? 0.5 : 1 }]}>
                 <Send size={15} color={C.primaryFg} />
                 <RNText style={ts.sendTxt}>Send response</RNText>
@@ -346,6 +370,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
           </View>
         </KeyboardAvoidingView>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }
@@ -367,6 +392,9 @@ const ts = StyleSheet.create({
   activityRow: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: C.surface, borderRadius: 10, padding: 10 },
   activityTxt: { flex: 1, fontFamily: fonts.regular, fontSize: 12, color: C.foreground },
   activityTime: { fontFamily: fonts.regular, fontSize: 10, color: C.mutedFg, marginTop: 2 },
+  failed: { fontFamily: fonts.medium, fontSize: 13, color: C.destructive },
+  newAnswer: { alignSelf: "flex-start", marginTop: 5, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3, backgroundColor: "rgba(45,108,181,0.12)" },
+  newAnswerTxt: { fontFamily: fonts.bold, fontSize: 12, color: C.primary },
   sendBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 13, borderRadius: 999, backgroundColor: C.primary },
   sendTxt: { fontFamily: fonts.bold, fontSize: 14, color: C.primaryFg },
 });

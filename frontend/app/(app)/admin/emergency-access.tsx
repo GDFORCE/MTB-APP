@@ -11,21 +11,23 @@
 // submitting, it polls the request until a senior admin approves (opening a
 // time-boxed 2h session) or denies it. The countdown is derived from the real
 // server expiry; every session action is written to the audit trail.
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, Animated,
+  View, ScrollView, Pressable, StatusBar, Text as RNText,
   StyleSheet, ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, AlertTriangle, Clock, Shield, FileText, Check, XCircle,
+  RefreshCcw, AlertTriangle, Clock, Shield, FileText, Check, XCircle,
   CheckCircle2,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
-import { Toast, Input, st } from "./users";
+import { MenuButton } from "./_layout";
+import { Input, st } from "./users";
+import { notLoaded, refused, say } from "@/src/lib/messages";
 
 type Session = { id: string; status?: string; started_at?: string; expires_at?: string; approver_name?: string };
 type EmergencyRequest = {
@@ -66,7 +68,6 @@ function countdown(sec: number): string {
 }
 
 export default function AdminEmergencyAccess() {
-  const { open } = useAdminDrawer();
   const [mode, setMode] = useState<"request" | "inbox">("request");
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [category, setCategory] = useState("");
@@ -82,19 +83,6 @@ export default function AdminEmergencyAccess() {
   const [inboxError, setInboxError] = useState<string | null>(null);
   const [inboxBusy, setInboxBusy] = useState<string | null>(null);
 
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
-
   // Leaving this page never ends the access: the running session, or the request still waiting, is shown again.
   const [finding, setFinding] = useState(true);
   useEffect(() => {
@@ -103,9 +91,9 @@ export default function AdminEmergencyAccess() {
       if (!on || !data.request) return;
       setRequest(data.request);
       if (data.session) { setSession(data.session); setStep(3); } else setStep(2);
-    }).catch(() => { if (on) showToast("Couldn't check for a running session"); }).finally(() => { if (on) setFinding(false); });
+    }).catch(() => { if (on) notLoaded("Couldn't check for a running session"); }).finally(() => { if (on) setFinding(false); });
     return () => { on = false; };
-  }, [showToast]);
+  }, []);
 
   const canSubmit = !!category && reasonText.trim().length >= 10;
 
@@ -127,6 +115,7 @@ export default function AdminEmergencyAccess() {
   useEffect(() => {
     if (mode === "inbox") void loadInbox();
   }, [loadInbox, mode]);
+  useReconnect(loadInbox);
 
   const decideInboxRequest = async (
     item: EmergencyRequest,
@@ -139,10 +128,10 @@ export default function AdminEmergencyAccess() {
         `/admin/emergency/requests/${item.id}/${decision}`,
         decision === "deny" ? { reason } : undefined,
       );
-      showToast(decision === "approve" ? "Emergency access approved" : "Emergency access denied");
+      say(decision === "approve" ? "Emergency access approved" : "Emergency access denied");
       await loadInbox();
     } catch (e) {
-      showToast(errMsg(e, `Couldn't ${decision} this request`));
+      refused(errMsg(e, `Couldn't ${decision} this request`));
     } finally {
       setInboxBusy(null);
     }
@@ -158,7 +147,7 @@ export default function AdminEmergencyAccess() {
       setRequest(res.data);
       setStep(2);
     } catch (e) {
-      showToast(errMsg(e, "Couldn't submit request"));
+      refused(errMsg(e, "Couldn't submit request"));
     } finally { setBusy(false); }
   };
 
@@ -176,9 +165,9 @@ export default function AdminEmergencyAccess() {
         setStep(2);
       }
     } catch (e) {
-      if (!silent) showToast(errMsg(e, "Couldn't refresh request"));
+      if (!silent) notLoaded(errMsg(e, "Couldn't refresh request"));
     }
-  }, [request, showToast]);
+  }, [request]);
 
   useEffect(() => {
     if (step !== 2 || !request || request.status === "denied") return;
@@ -193,7 +182,7 @@ export default function AdminEmergencyAccess() {
     const tick = () => {
       const rem = Math.floor((exp - Date.now()) / 1000);
       setRemaining(rem);
-      if (rem <= 0) { showToast("Emergency session expired"); resetFlow(); }
+      if (rem <= 0) { refused("Emergency session expired"); resetFlow(); }
     };
     tick();
     const iv = setInterval(tick, 1000);
@@ -225,10 +214,10 @@ export default function AdminEmergencyAccess() {
     setBusy(true);
     try {
       await api.post(`/admin/emergency/requests/${request.id}/cancel`);
-      showToast("Request cancelled");
+      say("Request cancelled");
       resetFlow();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't cancel the request"));
+      refused(errMsg(e, "Couldn't cancel the request"));
       await pollRequest(true);      // it may have been answered in the meantime
     } finally { setBusy(false); }
   };
@@ -238,10 +227,10 @@ export default function AdminEmergencyAccess() {
     setBusy(true);
     try {
       await api.post(`/admin/emergency/sessions/${session.id}/end`);
-      showToast("Emergency session ended");
+      say("Emergency session ended");
       resetFlow();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't end session"));
+      refused(errMsg(e, "Couldn't end session"));
     } finally { setBusy(false); }
   };
 
@@ -249,7 +238,7 @@ export default function AdminEmergencyAccess() {
     <View style={{ flex: 1, backgroundColor: C.background }}>
       <StatusBar barStyle="light-content" backgroundColor={C.primaryDeep} />
       <ScrollView contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-        <Hero onMenu={open} />
+        <Hero />
 
         <View style={{ marginTop: 14, paddingHorizontal: 16, gap: 14 }}>
           <View style={em.warnBanner}>
@@ -405,7 +394,6 @@ export default function AdminEmergencyAccess() {
         </View>
       </ScrollView>
 
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
@@ -547,12 +535,12 @@ function ApprovalInbox({ rows, loading, error, busyId, onRetry, onDecision }: {
   );
 }
 
-function Hero({ onMenu }: { onMenu: () => void }) {
+function Hero() {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Emergency access</RNText>

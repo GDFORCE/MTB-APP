@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
-import { View, Text, TextInput, StyleSheet, Modal, Pressable, FlatList, Platform } from "react-native";
+import { View, Text, TextInput, StyleSheet, Pressable, FlatList, Platform } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { Check, ChevronDown, Search, X } from "lucide-react-native";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Country, DEFAULT_COUNTRY_CODE, flagEmoji, getCountry, searchCountries } from "@/src/data/countries";

@@ -1,13 +1,15 @@
 import { api } from "@/src/api/client";
 
-export type MyTrial = { trial_id: string; patient_id: string; title: string; protocol_id: string; active: boolean };
-export type TrialInvitation = { id: string; trial_id: string; title: string; protocol_id: string; hospital: string; invited_by: string };
-export type MyTrials = { trials: MyTrial[]; invitations: TrialInvitation[] };
+export type MyTrial = { trial_id: string; patient_id: string; title: string; protocol_id: string; active: boolean;
+  /** The patient, when a parent, guardian or helper uses the app for them. */ for_name?: string };
+export type TrialInvitation = { id: string; trial_id: string; title: string; protocol_id: string; hospital: string; invited_by: string; for_name?: string };
+/** `new_phone`: the study team entered another phone number, and the person has not confirmed it yet. */
+export type MyTrials = { trials: MyTrial[]; invitations: TrialInvitation[]; new_phone?: string };
 
 /** The trials the signed-in patient takes part in, and the invitations waiting for them. */
 export async function fetchMyTrials(): Promise<MyTrials> {
   const { data } = await api.get("/me/trials");
-  return { trials: data?.trials ?? [], invitations: data?.invitations ?? [] };
+  return { trials: data?.trials ?? [], invitations: data?.invitations ?? [], new_phone: data?.new_phone || "" };
 }
 
 /** The trial the patient app is showing now. */

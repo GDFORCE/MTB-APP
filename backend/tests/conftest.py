@@ -24,16 +24,31 @@ import os as _os
 # turns it back on with monkeypatch.
 _os.environ.setdefault("PUSH_SEND", "0")
 _os.environ.setdefault("NOTIFY_EMAIL", "0")
+_os.environ.setdefault("BREVO_API_KEY", "")
+_os.environ.setdefault("MSG91_AUTHKEY", "")
 _os.environ.setdefault("MSG91_INVITE_TEMPLATE_ID", "")
 # Test accounts are made without a code (POST /auth/register); a running server refuses it.
 _os.environ.setdefault("LEGACY_REGISTER", "1")
+_os.environ.setdefault("ALLOW_DEMO_SEED", "true")      # POST /seed; it also needs a database on this machine
 # Remote audit is switched off in the app (2026-12-25); its own tests still run.
 _os.environ.setdefault("REMOTE_AUDIT_ENABLED", "true")
 
 import asyncio
+import atexit
 import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
 
 import pytest
+
+# Files saved by tests go to a folder of their own, never among the real uploads.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import storage  # noqa: E402
+
+storage.UPLOADS_DIR = Path(tempfile.mkdtemp(prefix="mtb-uploads-"))
+atexit.register(shutil.rmtree, storage.UPLOADS_DIR, ignore_errors=True)
 
 # One loop for the whole session, created before any test module is imported.
 _SESSION_LOOP = asyncio.new_event_loop()
@@ -81,6 +96,24 @@ def _identity_store_is_in_memory_by_default():
     runtime.configure(store=InMemoryIdentityStore())
     yield
     runtime.configure(store=None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_email(monkeypatch, _identity_store_is_in_memory_by_default):
+    """An email counts as sent but never leaves this computer. A test that checks the sending itself sets its own
+    BREVO_API_KEY and stands in for the network."""
+    import otp_service
+
+    real = otp_service._send_brevo_email
+    monkeypatch.setattr(otp_service, "_send_brevo_email",
+                        lambda **mail: real(**mail) if os.getenv("BREVO_API_KEY") else "test-message")
+
+
+@pytest.fixture(autouse=True)
+def _no_hospital_has_a_time_zone(_identity_store_is_in_memory_by_default):
+    """As before a hospital chose one, and nothing kept from another test; test_hospital_days.py forgets this first."""
+    import hospital_days
+    hospital_days._kept.update(until=float("inf"), table={})
 
 
 @pytest.fixture(scope="session", autouse=True)

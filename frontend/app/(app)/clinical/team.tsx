@@ -1,3 +1,4 @@
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
@@ -28,6 +29,8 @@ type TeamMember = {
   phone?: string;
   role: TeamRole;
   organization?: string;
+  /** The hospitals, for people of an SMO. */
+  works_at?: string;
   designation?: string;
   profile?: { designation?: string };
   avatar_initials?: string;
@@ -72,7 +75,6 @@ export default function Team() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    setError(null);
     try {
       const response = await api.get<TeamResponse>("/team");
       const payload = response.data;
@@ -81,8 +83,9 @@ export default function Team() {
         ...member,
         designation: member.designation || member.profile?.designation,
       })));
-    } catch {
-      setError("Couldn't load organization members. Please try again.");
+      setError(null);
+    } catch (e) {
+      setError(errorText(e, "Couldn't load organization members. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -91,6 +94,7 @@ export default function Team() {
   useEffect(() => {
     void load();
   }, [load]);
+  useReconnect(load);
 
   const canInvite = Boolean(user?.org_admin);
 
@@ -205,7 +209,7 @@ export default function Team() {
         />
 
         <SearchBox testID="team-search" value={query} onChange={setQuery} placeholder="Search by name" />
-        <Chips value={role} onChange={setRole} items={[{ key: "all", label: `All ${allMembers.length}` }, ...roles.map((item) => ({ key: item, label: `${roleMany(item)} ${allMembers.filter((member) => member.role === item).length}` }))]} />
+        <Chips value={role} onChange={setRole} items={[{ key: "all", label: loading || error ? "All" : `All ${allMembers.length}` }, ...roles.map((item) => ({ key: item, label: loading || error ? roleMany(item) : `${roleMany(item)} ${allMembers.filter((member) => member.role === item).length}` }))]} />
 
         {loading ? (
           <View style={s.loading}>
@@ -232,7 +236,7 @@ export default function Team() {
                 {group.people.map((member, index) => {
                   const isYou = member.id === user?.id;
                   const name = member.full_name || member.email || "Unnamed member";
-                  const detail = group.key === "trials" ? member.organization : member.designation;
+                  const detail = group.key === "trials" ? member.organization : [member.designation !== roleOne(member.role) && member.designation, member.works_at].filter(Boolean).join(" · ");
                   return (
                     <View key={member.id} style={[s.member, index > 0 && s.memberLine]}>
                       <Pressable

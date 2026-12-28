@@ -8,21 +8,27 @@ import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from "react";
 import {
-  ActivityIndicator, Animated, Modal, Pressable, ScrollView, StyleSheet,
+  ActivityIndicator, Animated, Pressable, ScrollView, StyleSheet,
   Text as RNText, TextInput, useWindowDimensions, View,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Redirect, Slot, usePathname, useRouter, type Href } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  BarChart3, Bell, BellRing, Building2, ChevronRight, Database, FileText,
-  FlaskConical, Inbox, KeyRound, LayoutDashboard, LogOut, Mail,
-  MessageSquare, Search, Share2, ShieldAlert, ScrollText, Settings, UserCog,
+  BarChart3, Bell, BellDot, BellRing, Building2, ChevronRight, Database, Download, FileText,
+  FlaskConical, Inbox, KeyRound, LayoutDashboard, LogOut, Mail, Menu,
+  MessageSquare, Search, ShieldAlert, ScrollText, Settings, UserCog,
   Users, X, type LucideIcon,
 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { colors as C, fonts } from "@/src/theme/tokens";
+import { MessageAnchor } from "@/src/components/MessageLayer";
+import { useAlertCount, useAlertCounting } from "@/src/features/admin/alertCount";
+import { roleOne } from "@/src/features/org-admin/model";
+import { useUnread } from "@/src/hooks/unread";
 
 const W = {
   w10: "rgba(255,255,255,0.10)",
@@ -52,18 +58,31 @@ export const ADMIN_NAV: AdminNavItem[] = [
   { id: "alerts", label: "System Alerts", icon: ShieldAlert, href: "/(app)/admin/alerts" as Href, group: "Operations" },
   { id: "notification-monitoring", label: "Notifications", icon: BellRing, href: "/(app)/admin/notification-monitoring" as Href, group: "Operations" },
   { id: "audit-logs", label: "Audit Logs", icon: ScrollText, href: "/(app)/admin/audit-logs" as Href, group: "Governance" },
+  { id: "downloads", label: "Downloads", icon: Download, href: "/(app)/admin/downloads" as Href, group: "Governance" },
   { id: "terms", label: "Terms & Privacy", icon: FileText, href: "/(app)/admin/terms" as Href, group: "Governance" },
-  { id: "delegation", label: "Trial requests", icon: Share2, href: "/(app)/admin/delegation" as Href, group: "Governance" },
   { id: "emergency-access", label: "Emergency Access", icon: KeyRound, href: "/(app)/admin/emergency-access" as Href, group: "Governance" },
   { id: "messages", label: "Messages", icon: MessageSquare, href: "/(app)/admin/messages" as Href, group: "More" },
   { id: "invitations", label: "Invitations", icon: Mail, href: "/(app)/admin/invitations" as Href, group: "More" },
   { id: "reports", label: "Reports", icon: BarChart3, href: "/(app)/admin/reports" as Href, group: "More" },
+  { id: "my-notifications", label: "My notifications", icon: BellDot, href: "/(app)/notifications" as Href, group: "More" },
   { id: "profile", label: "My Profile", icon: UserCog, href: "/(app)/admin/profile" as Href, group: "More" },
 ];
 
-type DrawerCtx = { open: () => void; close: () => void; isOpen: boolean };
-const AdminDrawerCtx = createContext<DrawerCtx>({ open: () => {}, close: () => {}, isOpen: false });
+/** `persistent`: on a wide screen the menu is always open. */
+type DrawerCtx = { open: () => void; close: () => void; isOpen: boolean; persistent: boolean };
+const AdminDrawerCtx = createContext<DrawerCtx>({ open: () => {}, close: () => {}, isOpen: false, persistent: false });
 export const useAdminDrawer = () => useContext(AdminDrawerCtx);
+
+/** The menu button of a page's header; on a wide screen there is nothing for it to open. */
+export function MenuButton() {
+  const { open, persistent } = useAdminDrawer();
+  if (persistent) return null;
+  return (
+    <Pressable testID="admin-menu" accessibilityRole="button" accessibilityLabel="Menu" onPress={open} style={st.menuBtn} hitSlop={8}>
+      <Menu size={20} color={C.primaryFg} />
+    </Pressable>
+  );
+}
 
 type SearchResult = {
   id: string;
@@ -78,7 +97,7 @@ const PAGE_TITLES: Record<string, string> = {
   "master-data": "Master Data", tickets: "Support Tickets", alerts: "System Alerts",
   "notification-monitoring": "Notification Monitoring", "audit-logs": "Audit Logs",
   trials: "Trial Management", terms: "Terms & Privacy", reports: "Reports",
-  delegation: "Trial requests", "emergency-access": "Emergency Access",
+  "emergency-access": "Emergency Access",
   messages: "Messages", profile: "My Profile",
 };
 
@@ -113,7 +132,8 @@ function AdminShell({ signOut }: { signOut: () => Promise<void> }) {
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<SearchResult[]>([]);
-  const [alertCount, setAlertCount] = useState(0);
+  useAlertCounting();
+  const alertCount = useAlertCount() ?? 0;
   const tx = useRef(new Animated.Value(-drawerWidth)).current;
   const fade = useRef(new Animated.Value(0)).current;
   const { user } = useAuth();
@@ -141,12 +161,6 @@ function AdminShell({ signOut }: { signOut: () => Promise<void> }) {
   useEffect(() => {
     if (persistent && isOpen) setOpen(false);
   }, [isOpen, persistent]);
-
-  useEffect(() => {
-    api.get("/admin/alerts")
-      .then((res) => setAlertCount(asRows(res.data).filter((a) => (a?.status || "open") !== "resolved").length))
-      .catch(() => setAlertCount(0));
-  }, [pathname]);
 
   useEffect(() => {
     const q = query.trim().toLowerCase();
@@ -187,9 +201,10 @@ function AdminShell({ signOut }: { signOut: () => Promise<void> }) {
           subtitle: text(o.type, o.status, o.address), category: "Organizations" as const,
           href: { pathname: "/(app)/admin/organizations", params: { focus: o.id } } as Href,
         })),
-        ...asRows(data(3)).filter((t) => includes(t.id, t.subject, t.user_name, t.organization, t.status)).slice(0, 5).map((t) => ({
-          id: `ticket-${t.id}`, title: text(t.id, t.subject) || "Support ticket",
-          subtitle: text(t.priority, t.organization, t.status), category: "Tickets" as const,
+        // Found by the server: number, words, or who sent it.
+        ...asRows(data(3)).slice(0, 5).map((t) => ({
+          id: `ticket-${t.id}`, title: text(String(t.ticket_id || "").replace(/^#/, ""), t.subject) || "Support ticket",
+          subtitle: text([t.user?.name, t.user?.role && roleOne(t.user.role)].filter(Boolean).join(", "), t.user?.organization, t.status), category: "Tickets" as const,
           href: { pathname: "/(app)/admin/tickets", params: { focus: t.id } } as Href,
         })),
       ];
@@ -202,7 +217,7 @@ function AdminShell({ signOut }: { signOut: () => Promise<void> }) {
     };
   }, [query, searchOpen]);
 
-  const ctx = useMemo<DrawerCtx>(() => ({ open, close, isOpen }), [close, isOpen, open]);
+  const ctx = useMemo<DrawerCtx>(() => ({ open, close, isOpen, persistent }), [close, isOpen, open, persistent]);
   const isActive = (item: AdminNavItem) =>
     item.id === "dashboard"
       ? pathname === "/(app)/admin" || pathname === "/admin" || pathname.endsWith("/admin")
@@ -251,6 +266,7 @@ function AdminShell({ signOut }: { signOut: () => Promise<void> }) {
                   <RNText style={st.date}>{today.toUpperCase()}</RNText>
                   <RNText style={st.pageTitle} numberOfLines={1}>{pageTitle}</RNText>
                 </View>
+                <OfflineSign />
                 <Pressable
                   testID="admin-global-search"
                   onPress={() => setSearchOpen(true)}
@@ -268,7 +284,7 @@ function AdminShell({ signOut }: { signOut: () => Promise<void> }) {
                   <Bell size={19} color={C.mutedFg} />
                   {alertCount > 0 && (
                     <View style={st.alertBadge}>
-                      <RNText style={st.alertBadgeText}>{Math.min(alertCount, 99)}</RNText>
+                      <RNText style={st.alertBadgeText}>{alertCount}</RNText>
                     </View>
                   )}
                 </Pressable>
@@ -295,6 +311,7 @@ function AdminShell({ signOut }: { signOut: () => Promise<void> }) {
               </View>
             </SafeAreaView>
           )}
+          <MessageAnchor />
           <View style={st.content}>
             <Slot />
           </View>
@@ -378,6 +395,7 @@ function Sidebar({
   onClose?: () => void;
 }) {
   const groups: AdminNavItem["group"][] = ["Core", "Operations", "Governance", "More"];
+  const waiting: Record<string, number> = { alerts: useAlertCount() ?? 0, "my-notifications": useUnread("notices") ?? 0 };
   return (
     <LinearGradient
       colors={[C.primaryDeep, C.primary] as any}
@@ -389,7 +407,7 @@ function Sidebar({
         <View style={st.brand}>
           <View style={st.logo}><FlaskConical size={20} color={C.primaryFg} /></View>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <RNText style={st.brandTitle}>TrialSync</RNText>
+            <RNText style={st.brandTitle}>MyTrialBoard</RNText>
             <RNText style={st.brandSub}>ADMIN PORTAL</RNText>
           </View>
           {onClose && (
@@ -417,6 +435,7 @@ function Sidebar({
                     <RNText style={[st.navLabel, active && st.navLabelActive]} numberOfLines={1}>
                       {item.label}
                     </RNText>
+                    {waiting[item.id] ? <View testID={`admin-nav-${item.id}-count`} style={st.navCount}><RNText style={st.navCountTxt}>{waiting[item.id]}</RNText></View> : null}
                   </Pressable>
                 );
               })}
@@ -449,6 +468,9 @@ const st = StyleSheet.create({
   navRow: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 42, paddingHorizontal: 14, marginVertical: 1, borderRadius: 11, position: "relative" },
   navRowActive: { backgroundColor: W.w15 },
   navAccent: { position: "absolute", left: 4, top: 10, bottom: 10, width: 3, borderRadius: 2, backgroundColor: C.accent },
+  navCount: { minWidth: 22, height: 18, paddingHorizontal: 6, borderRadius: 9, backgroundColor: C.destructive, alignItems: "center", justifyContent: "center" },
+  navCountTxt: { color: C.primaryFg, fontFamily: fonts.bold, fontSize: 10 },
+  menuBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: W.w15, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(255,255,255,0.20)" },
   navLabel: { color: W.w70, fontFamily: fonts.medium, fontSize: 13, flex: 1 },
   navLabelActive: { color: C.primaryFg, fontFamily: fonts.semibold },
   signOut: { flexDirection: "row", alignItems: "center", gap: 12, paddingVertical: 15, paddingHorizontal: 20, borderTopWidth: 1, borderTopColor: W.w15 },

@@ -3,6 +3,8 @@ import html
 import io
 from typing import List, Tuple
 
+import pdf_pages
+
 XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 NAVY, LINE, BAND = '#0D2A4F', '#DDE3EA', '#F4F6F9'
 EMPTY = 'Nothing to show for these trials and dates.'
@@ -47,11 +49,6 @@ def _pdf(title: str, details: List[str], headers: List[str], rows: List[list], w
         value = '' if value is None else str(value)
         return Paragraph(html.escape(value), style) if _latin(value) else _picture(value, width, style.fontSize)
 
-    def footer(canvas, document):
-        canvas.setFont('Helvetica', 8)
-        canvas.setFillColor(colors.HexColor('#556275'))
-        canvas.drawRightString(landscape(A4)[0] - 12 * mm, 7 * mm, f'Page {document.page}')
-
     table = Table([[Paragraph(h, head) for h in headers]]
                   + [[text(v, cell, w - 12) for v, w in zip(row, columns)] for row in rows],
                   repeatRows=1, colWidths=columns)
@@ -65,10 +62,9 @@ def _pdf(title: str, details: List[str], headers: List[str], rows: List[list], w
     ]))
     out = io.BytesIO()
     SimpleDocTemplate(out, pagesize=landscape(A4), leftMargin=12 * mm, rightMargin=12 * mm,
-                      topMargin=12 * mm, bottomMargin=14 * mm, title=title).build(
+                      topMargin=12 * mm, bottomMargin=pdf_pages.ROOM, title=title).build(
         [Paragraph(title, big), *[text(line, small, page_width) for line in details], Spacer(1, 5 * mm), table,
-         *([] if rows else [Spacer(1, 4 * mm), Paragraph(EMPTY, small)])],
-        onFirstPage=footer, onLaterPages=footer)
+         *([] if rows else [Spacer(1, 4 * mm), Paragraph(EMPTY, small)])])
     return out.getvalue()
 
 
@@ -103,7 +99,8 @@ def _excel(title: str, details: List[str], headers: List[str], rows: List[list])
 
 
 def build(fmt: str, title: str, details: List[str], headers: List[str], rows: List[list],
-          widths: List[float]) -> Tuple[bytes, str, str]:
+          widths: List[float], foot: str) -> Tuple[bytes, str, str]:
+    """``foot``: pdf_pages.foot, on every page of a PDF and on the "About" sheet of an Excel file."""
     if fmt == 'xlsx':
-        return _excel(title, details, headers, rows), XLSX, 'xlsx'
-    return _pdf(title, details, headers, rows, widths), 'application/pdf', 'pdf'
+        return _excel(title, [*details, foot], headers, rows), XLSX, 'xlsx'
+    return pdf_pages.stamp(_pdf(title, details, headers, rows, widths), foot), 'application/pdf', 'pdf'

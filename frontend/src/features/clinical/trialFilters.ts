@@ -2,7 +2,7 @@
 // No runtime imports, so it runs under node --test.
 
 export type FilterTrial = {
-  protocol_id?: string; title?: string; condition?: string; drug?: string; site_names?: string[];
+  protocol_id?: string; title?: string; condition?: string; drug?: string; site_names?: string[]; site_name?: string; pi_name?: string; department?: string;
   phase?: string; status?: string; recruitment_status?: string; archived?: boolean; sponsor_name?: string; created_at?: string | null;
 };
 export type FilterGroup = "status" | "phase" | "sponsor";
@@ -17,12 +17,34 @@ export const GROUPS: { id: FilterGroup; label: string }[] = [
 export const NO_FILTERS: TrialFilters = { status: [], phase: [], sponsor: [] };
 export const NOT_STATED = "Not stated";
 
+/** The hospitals of a trial, for the Sites page: where its patients are treated and, before the first patient, the one
+ * the trial card names. */
+export function hospitalsOf(trial: Pick<FilterTrial, "site_names" | "site_name">): string[] {
+  return [...new Set([...(trial.site_names || []), trial.site_name || ""].map((name) => name.trim()).filter(Boolean))];
+}
+
 const tidy = (text?: string | null) => (text || "").replace(/\s+/g, " ").trim();
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
+/** Given only to look at, before 2026-12-28: such a trial is shown last, marked "Only looking", and counted nowhere. */
+export const onlyLooking = (trial: { access?: string; shared_by?: string | null }) => trial.access === "view" && !!trial.shared_by;
+
+type TrialState = Pick<FilterTrial, "archived" | "status" | "recruitment_status"> & { /** A sponsor removed the reader's hospital from it. */ removed_here?: boolean };
+/** "completed" or "terminated" once the trial has ended, else "" (as trial_access.closed on the server). */
+export function endedAs(trial: TrialState): string {
+  return [trial.status, trial.recruitment_status].map((s) => tidy(s).toLowerCase()).find((s) => s === "completed" || s === "terminated") || "";
+}
+/** An ended or archived trial, and one the hospital was removed from, takes no new patients (2026-12-27 and 28, owner). */
+export const takesNewPatients = (trial: TrialState) => !trial.archived && !trial.removed_here && !endedAs(trial);
+/** The status every page shows. The recruitment status is a text of its own that nobody changes when the trial ends, so
+ * a terminated trial went on saying "Recruiting". */
+export function trialStatus(trial: TrialState): string {
+  return trial.archived ? "Archived" : capital((endedAs(trial) || tidy(trial.recruitment_status || trial.status)).replace(/_/g, " ") || "Active");
+}
+
 /** What a trial says for a group, as the protocol or sponsor wrote it. A trial with no status counts as Active, as on its card. */
 export function labelOf(trial: FilterTrial, group: FilterGroup): string {
-  if (group === "status") return trial.archived ? "Archived" : capital(tidy(trial.recruitment_status || trial.status).replace(/_/g, " ") || "Active");
+  if (group === "status") return trialStatus(trial);
   return tidy(group === "phase" ? trial.phase : trial.sponsor_name) || NOT_STATED;
 }
 /** Two spellings are one choice only when they differ in capitals or spaces. */
@@ -30,7 +52,9 @@ const valueOf = (trial: FilterTrial, group: FilterGroup) => labelOf(trial, group
 
 function passes(trial: FilterTrial, filters: TrialFilters, query: string, except?: FilterGroup): boolean {
   const needle = tidy(query).toLowerCase();
-  const text = [trial.protocol_id, trial.title, trial.condition, trial.drug, trial.sponsor_name, ...(trial.site_names || [])]
+  // Everything written on the card can be searched.
+  const text = [trial.protocol_id, trial.title, trial.condition, trial.drug, trial.sponsor_name, trial.site_name, trial.pi_name,
+    trial.department, ...(trial.site_names || [])]
     .filter(Boolean).join(" ").toLowerCase();
   return (!needle || text.includes(needle))
     && GROUPS.every(({ id }) => id === except || !filters[id].length || filters[id].includes(valueOf(trial, id)));

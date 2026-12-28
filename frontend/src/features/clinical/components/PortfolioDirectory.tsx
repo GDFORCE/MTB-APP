@@ -5,6 +5,9 @@ import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ArrowLeft, Building2, ChevronRight, MapPin } from "lucide-react-native";
 import { api } from "@/src/api/client";
+import { OfflineSign } from "@/src/components/OfflineSign";
+import { hospitalsOf, onlyLooking, trialStatus } from "@/src/features/clinical/trialFilters";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { colors, fonts } from "@/src/theme/tokens";
 
 type Trial = {
@@ -15,8 +18,13 @@ type Trial = {
   condition?: string;
   status?: string;
   recruitment_status?: string;
+  /** By the reader's own organization. */
+  archived?: boolean;
   site_names?: string[];
+  site_name?: string;
   sponsor_name?: string;
+  access?: string;
+  shared_by?: string | null;
 };
 
 type DirectoryKind = "sites" | "sponsors";
@@ -34,7 +42,7 @@ export function PortfolioDirectory({ kind }: { kind: DirectoryKind }) {
     setError("");
     try {
       const response = await api.get("/trials");
-      setTrials(Array.isArray(response.data) ? response.data : []);
+      setTrials((Array.isArray(response.data) ? response.data : []).filter((trial: Trial) => !onlyLooking(trial)));
     } catch (e: any) {
       setError(e?.response?.data?.detail || `Couldn't load ${kind}.`);
     } finally {
@@ -44,12 +52,13 @@ export function PortfolioDirectory({ kind }: { kind: DirectoryKind }) {
   }, [kind]);
 
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
 
   const groups = useMemo(() => {
     const grouped = new Map<string, Trial[]>();
     trials.forEach((trial) => {
       const names = kind === "sites"
-        ? (trial.site_names?.filter(Boolean) || [])
+        ? hospitalsOf(trial)
         : [trial.sponsor_name].filter(Boolean) as string[];
       names.forEach((name) => grouped.set(name, [...(grouped.get(name) || []), trial]));
     });
@@ -64,6 +73,7 @@ export function PortfolioDirectory({ kind }: { kind: DirectoryKind }) {
       <SafeAreaView edges={["top"]} style={s.header}>
         <Pressable onPress={() => router.back()} hitSlop={10}><ArrowLeft size={21} color={colors.primaryFg} /></Pressable>
         <View style={{ flex: 1 }}><Text style={s.eyebrow}>PORTFOLIO</Text><Text style={s.title}>{title}</Text></View>
+        <OfflineSign />
       </SafeAreaView>
       <ScrollView
         contentContainerStyle={s.content}
@@ -88,7 +98,7 @@ export function PortfolioDirectory({ kind }: { kind: DirectoryKind }) {
                   <View style={s.trialGrid}>
                     <Meta label="PHASE" value={trial.phase || "—"} />
                     <Meta label="DISEASE" value={trial.condition || "—"} />
-                    <Meta label="STATUS OF TRIAL" value={trial.recruitment_status || trial.status || "Active"} />
+                    <Meta label="STATUS OF TRIAL" value={trialStatus(trial)} />
                   </View>
                 </Pressable>
               ))}

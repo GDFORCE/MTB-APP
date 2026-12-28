@@ -1,5 +1,49 @@
 # Saved Claude Code prompts
 
+## Numbers 101 to 319 of the screens PDF, in one prompt (28 December 2026)
+
+- **Ready to use, after the prompt for 71 to 100:** [screens-101-to-319-prompt-2026-12-28.md](screens-101-to-319-prompt-2026-12-28.md). Three parts (101 to 131, 132 to 200, 201 to 319), each with its own check, one list of all numbers, and one list of what needs the owner. It replaces the three prompts below.
+
+## The screens PDF from number 201 on (28 December 2026)
+
+- **Replaced by the one prompt for 101 to 319:** [screens-from-201-prompt-2026-12-28.md](screens-from-201-prompt-2026-12-28.md). Numbers 201 to 319, the end of the PDF: MTB admin pages as drawn, "Approved and saved" by name instead of a separate approval (232), a typed reason for changed and out-of-window visits (260, 261), automatic sign-out for staff (287), the whole-trial download only for the sponsor (314).
+
+## Numbers 132 to 200 of the screens PDF (28 December 2026)
+
+- **Replaced by the one prompt for 101 to 319:** [screens-132-to-200-prompt-2026-12-28.md](screens-132-to-200-prompt-2026-12-28.md). The old screen and one pop-up without internet (132), a PI who is not in the hospital's list (140), roles a CRO can invite (149), "Verify" for phone and email (150), a sponsor can remove a hospital that has patients (155), files up to 100 MB (162), the MTB admin pages (175 to 200).
+- Replaced by it: [screens-132-to-174-prompt-2026-12-28.md](screens-132-to-174-prompt-2026-12-28.md), [screens-132-to-155-prompt-2026-12-28.md](screens-132-to-155-prompt-2026-12-28.md).
+
+## The screens PDF from number 101 on (28 December 2026)
+
+- **Replaced by the one prompt for 101 to 319:** [screens-101-to-131-prompt-2026-12-28.md](screens-101-to-131-prompt-2026-12-28.md). Numbers 101 to 131: the trial team and invitations onto a trial (103), no more sharing with other organizations, two hospitals with the same name told apart by location (113), no report, checks or regenerate (130, 131).
+- Replaced by it: [screens-from-101-prompt-2026-12-28.md](screens-from-101-prompt-2026-12-28.md).
+
+## Numbers 71 to 100 of the screens PDF, in one job (28 December 2026)
+
+- [handover-another-account-2026-12-28.md](handover-another-account-2026-12-28.md). How to go on from another account: what is built, the local database, the test scripts.
+- **Current:** [screens-71-to-100-prompt-2026-12-28.md](screens-71-to-100-prompt-2026-12-28.md). All of 71 to 100 with the owner's changes, plus 105, 109, 140 and trial documents. Built on 28 December 2026, not committed.
+
+## Four places where organizations are still mixed (28 December 2026)
+
+- **Replaced by the one prompt for 71 to 100:** [organizations-stay-separate-prompt-2026-12-28.md](organizations-stay-separate-prompt-2026-12-28.md). Trial documents, a PI of another hospital at a site, the patients on an SMO hospital's page, and handing over patients per hospital (screens PDF 140, 105, 109). Not built yet.
+
+## Archiving a trial counts only for the organization that archives it (28 December 2026)
+
+- **Replaced by the one prompt for 71 to 100:** [archive-per-organization-prompt-2026-12-28.md](archive-per-organization-prompt-2026-12-28.md). Every hospital, SMO, sponsor and CRO archives a trial for itself only; replaces the warning of audit no. 148. Not built yet.
+
+## A trial is never saved without a visit schedule (28 December 2026)
+
+- **Replaced by the one prompt for 71 to 100:** [trial-needs-schedule-prompt-2026-12-28.md](trial-needs-schedule-prompt-2026-12-28.md). Add Trial asks for the protocol instead of saving a trial without a schedule; replaces numbers 73 and 74 of the screens PDF. To be done with the other agreed screen changes. Not built yet.
+
+## Screen-by-screen audit of every profile (26 December 2026)
+
+- **Done (26 December 2026):** [profile-audit-continuation-prompt-2026-12-26.md](profile-audit-continuation-prompt-2026-12-26.md). Continued the audit by seven agent teams (PI, CRC, hospital, SMO, sponsor, CRO, MTB admin) from its saved state. The findings stay in a private folder outside the repository.
+
+## Agent team for a new, separate project (24 December 2026)
+
+- **Current:** [agent-team-setup-prompt-2026-12-24.md](agent-team-setup-prompt-2026-12-24.md). Prompt 1 builds the team (orchestrator plus 14 roles), prompt 2 gives it the requirements, prompt 3 continues after a break. Written for Claude Code cloud sessions with a private GitHub repository. Not for MTB-APP; not run yet.
+- **Current project for that team:** [mtb-platform-project-prompt-2026-12-24.md](mtb-platform-project-prompt-2026-12-24.md). Prompt 2 filled in for the MTB website (version 1: modules 01, 02, 04 to 09, with a researched site ranking); requirement files are in the separate MTB-PLATFORM folder. Not run yet.
+
 ## Standalone Android APK and Render test release (19 December 2026)
 
 - **Current app release task** [Android APK continuation prompt](android-render-apk-continuation-prompt-2026-12-19.md). Covers verified hosting, authentication, the EAS build and the phone test checklist.

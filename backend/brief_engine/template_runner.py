@@ -432,8 +432,71 @@ def check_detail(code: str, brief_md: str, brief: dict, pages: dict | None = Non
     ok, more = check_not_before(m, brief)
     lines += more
     fail |= not ok
+    ok, more = check_screened_again(m, brief)
+    lines += more
+    fail |= not ok
     ok, more = check_repeats(m, brief)
     return not fail and ok, lines + more, coverage
+
+
+def check_screened_again(m, brief: dict) -> tuple[bool, list[str]]:
+    """The protocol screens a patient again after "not eligible" (2026-12-27: APD334-202 passed every check, yet its visits
+    stayed cancelled). The app puts the first screening aside and asks the template for the patient with the event alone:
+    they must be in the study, the screening visit planned on the event's own day, and, once eligible, the later visits
+    dated. Tried on every example patient of the template; one that works is enough (the others may be other schedules)."""
+    from datetime import timedelta
+    spec = importlib.util.spec_from_file_location("brief_screening_again", Path(__file__).parent.parent / "screening_again.py")
+    again = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(again)
+    found = again.events(brief)
+    if not found:
+        return True, []
+    start, _ = enrolment_dates(brief, CHECK_ANCHOR)
+    types = {i["id"]: i for i in brief.get("inputs") or [] if i.get("id")}
+    asked = [i for d in brief.get("decisions") or [] if d.get("at") in again.screening_visits(brief) and (i := _driver(brief, d))]
+    fixed = {k: v for k, v in types.items() if v.get("stage") == "initial"}
+    bases = [{}]
+    for ex in [*(getattr(m, "PATH_EXAMPLES", {}) or {}).values(), *(getattr(m, "RULE_EXAMPLES", {}) or {}).values()]:
+        base = {k: v for k, v in ex.items() if k in fixed and fixed[k].get("type") in ("choice", "bool")} if isinstance(ex, dict) else {}
+        if base not in bases:
+            bases.append(base)
+    day, later = CHECK_ANCHOR + timedelta(days=30), CHECK_ANCHOR + timedelta(days=44)
+    lines, fail = [], False
+    of_events = {k for e in brief.get("events") or [] for k in e.get("inputs") or []}
+    for e in found:
+        problem = "crashes for every example patient"
+        for base in bases:
+            own = {e["dateInput"]: day.isoformat()} if e["dateInput"] else {}
+            inp = {**start, **base, **own, "events": [{"id": e["event"], "date": day.isoformat(), **own}], "actual_visit_dates": {},
+                   "missed_visits": {}, "history": {}, "horizon_days": 182}
+            for a in asked:
+                inp.pop(a["id"], None)
+            try:
+                out = m.generate_schedule(inp, CHECK_ANCHOR.isoformat())
+                if out.get("ended"):
+                    problem = "the patient is still out of the study"
+                    continue
+                if e["dateInput"] and not again._open_on(out, day.isoformat()):
+                    problem = f"no screening visit is planned on the day of {e['dateInput']}"
+                    continue
+                # every date entered after the new screening: the planned first dose, and one asked at a visit
+                dates = {k: later.isoformat() for k, i in types.items() if i.get("type") == "date" and k not in of_events
+                         and (k not in start or str(start[k]) >= CHECK_ANCHOR.isoformat())}
+                answers = [{a["id"]: c for a, c in zip(asked, combo)} for combo in
+                           itertools.product(*[([True, False] if a.get("type") == "bool" else a["choices"]) for a in asked])]
+                if e["dateInput"] and not any(sum(str(v.get("target") or "")[:10] > day.isoformat() for v in
+                                                  m.generate_schedule({**inp, **dates, **x}, day.isoformat()).get("visits") or []) for x in answers[:200]):
+                    problem = "no later visit gets a date once the patient is eligible"
+                    continue
+            except Exception as error:  # noqa: BLE001 - another example patient may still work
+                problem = f"crash: {error!r}"
+                continue
+            problem = ""
+            break
+        if problem:
+            lines.append(f"  {e['event']} ({e['name']}) after \"not eligible\": {problem}")
+            fail = True
+    return not fail, [f"Screened again {len(found)} event(s) {'OK' if not fail else 'FAILED'}"] + lines
 
 
 def check_enrolment(m, brief: dict) -> tuple[bool, list[str]]:

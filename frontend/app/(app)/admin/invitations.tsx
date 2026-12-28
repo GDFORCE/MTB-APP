@@ -12,20 +12,25 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, TextInput,
-  ActivityIndicator, Modal, Animated, Platform, KeyboardAvoidingView,
+  ActivityIndicator, Platform, KeyboardAvoidingView,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, Search, UserPlus, X, AlertTriangle, Mail, Phone, Building2, User,
+  RefreshCcw, Search, UserPlus, X, AlertTriangle, Mail, Phone, Building2, User,
   Clock, CheckCircle2, XCircle, RefreshCw, Calendar, ChevronRight, Link2,
 } from "lucide-react-native";
+import { useLocalSearchParams } from "expo-router";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
+import { MenuButton } from "./_layout";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { indianMobileDigits, sanitizeDesignation, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 
@@ -70,7 +75,6 @@ function initialsOf(inv: Invitation): string {
 }
 
 export default function AdminInvitations() {
-  const { open } = useAdminDrawer();
   const [invites, setInvites] = useState<Invitation[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -82,20 +86,6 @@ export default function AdminInvitations() {
   const [selected, setSelected] = useState<Invitation | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-
-  // ── Toast ──
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   const load = useCallback(async () => {
     setError(null);
@@ -109,7 +99,17 @@ export default function AdminInvitations() {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
+
+  // A system alert opens the invitation it is about: /admin/invitations?focus=<id>.
+  const { focus } = useLocalSearchParams<{ focus?: string }>();
+  const consumedFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focus || focus === consumedFocus.current) return;
+    const hit = invites.find((i) => i.id === focus);
+    if (hit) { consumedFocus.current = focus; setSelected(hit); }
+  }, [focus, invites]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -137,22 +137,22 @@ export default function AdminInvitations() {
     setBusy(true);
     try {
       await api.post(`/admin/invitations/${inv.id}/resend`);
-      showToast(inv.email ? `Invitation resent to ${inv.email}` : "Renewed for 3 days. It has no email: share the code yourself.");
+      say(inv.email ? `Invitation resent to ${inv.email}` : "Renewed for 3 days. It has no email: share the code yourself.");
       setSelected(null);
       await load();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't resend invitation"));
+      refused(errMsg(e, "Couldn't resend invitation"));
     } finally { setBusy(false); }
   };
   const cancel = async (inv: Invitation) => {
     setBusy(true);
     try {
       await api.post(`/admin/invitations/${inv.id}/cancel`);
-      showToast(`Invitation to ${inv.email || inv.phone || "invitee"} cancelled`);
+      say(`Invitation to ${inv.email || inv.phone || "invitee"} cancelled`);
       setSelected(null);
       await load();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't cancel invitation"));
+      refused(errMsg(e, "Couldn't cancel invitation"));
     } finally { setBusy(false); }
   };
 
@@ -165,7 +165,7 @@ export default function AdminInvitations() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} onAdd={() => setAddOpen(true)} />
+        <Hero onRefresh={onRefresh} onAdd={() => setAddOpen(true)} />
 
         {loading ? (
           <Loading label="Loading invitations…" />
@@ -229,18 +229,17 @@ export default function AdminInvitations() {
         open={addOpen} onClose={() => setAddOpen(false)}
         onCreated={load}
       />
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
 
 // ── Hero ─────────────────────────────────────────────────────────────────────
-function Hero({ onMenu, onRefresh, onAdd }: { onMenu: () => void; onRefresh: () => void; onAdd: () => void }) {
+function Hero({ onRefresh, onAdd }: { onRefresh: () => void; onAdd: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Invitations</RNText>
@@ -438,6 +437,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
           </View>
         </KeyboardAvoidingView>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }
@@ -520,14 +520,6 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
 function EmptyCard({ message }: { message: string }) {
   return <View style={[st.card, { marginTop: 8 }]}><RNText style={st.emptyText}>{message}</RNText></View>;
 }
-function Toast({ text, anim }: { text: string; anim: Animated.Value }) {
-  if (text === "") return null;
-  return (
-    <Animated.View pointerEvents="none" style={[st.toast, { opacity: anim, transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] }]}>
-      <RNText style={st.toastTxt}>{text}</RNText>
-    </Animated.View>
-  );
-}
 
 const st = StyleSheet.create({
   hero: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 40, borderBottomLeftRadius: 24, borderBottomRightRadius: 24 },
@@ -599,6 +591,4 @@ const st = StyleSheet.create({
   confirmBtn: { paddingVertical: 14, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   confirmBtnTxt: { fontFamily: fonts.bold, fontSize: 15, color: C.primaryFg },
 
-  toast: { position: "absolute", left: 16, right: 16, bottom: 28, backgroundColor: C.foreground, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 16 },
-  toastTxt: { color: C.primaryFg, fontFamily: fonts.medium, fontSize: 13, textAlign: "center" },
 });

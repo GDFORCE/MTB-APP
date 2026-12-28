@@ -1,6 +1,7 @@
 // The My Trials filter sheet: status, phase and sponsor, each list made from the trials themselves.
 import React from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { Check, X } from "lucide-react-native";
 import { colors, fonts } from "@/src/theme/tokens";
 import { activeCount, GROUPS, NO_FILTERS, optionsFor, toggle, type FilterTrial, type TrialFilters } from "@/src/features/clinical/trialFilters";

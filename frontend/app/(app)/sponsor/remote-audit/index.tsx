@@ -83,7 +83,7 @@ export default function SponsorRemoteAudits() {
           <Bell size={18} color={colors.primaryFg} />
           {!!unread && unread > 0 ? (
             <View style={s.notifBadge}>
-              <Text style={s.notifBadgeText}>{Math.min(9, unread)}</Text>
+              <Text style={s.notifBadgeText}>{unread}</Text>
             </View>
           ) : null}
         </Pressable>

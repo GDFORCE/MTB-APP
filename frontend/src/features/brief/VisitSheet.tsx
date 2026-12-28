@@ -1,31 +1,42 @@
 // One visit (or one question) of a brief patient, opened from "Needs attention": what the visit is, its questions,
-// and what happened - Done, Missed or Withdrawn. It saves the same patient record the full schedule screen does.
+// and what happened - Visit completed, Missed, Screen failure, Withdrawn or Dropout. "Study completed" is not
+// offered: the server sets it by itself once the last visit is done. It saves the same patient record the full schedule screen does.
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { CalendarDays, ChevronLeft, ChevronRight, X } from "lucide-react-native";
 import { colors, fonts } from "@/src/theme/tokens";
-import { getPatientBrief, savePatientBrief } from "./api";
-import { deviceToday, errorText } from "./recordApi";
-import { addInput, addVisit, answerText, short, type ProgramRecord } from "./record";
-import { askedAt, inputLabel, isEventDay, patientSections, plain, shortDate, type BInput, type BResult } from "./timeline";
-import { eventEntries, leavingEvents, monthDays, outsideWindow, visitTiming } from "./visitUpdate";
+import { getPatientBrief, previewBrief, savePatientBrief } from "./api";
+import { CameThatDay, type Came } from "./CameThatDay";
+import { NotSaid, useReason } from "./ReasonPopup";
+import { NotEligibleSheet, type Failed } from "./NotEligibleSheet";
+import { changedMeanwhile, deviceToday, errorText, LOADED_NEW } from "./recordApi";
+import { addVisit, answerText, changeInput, currentInput, markLeft, short, type ProgramRecord } from "./record";
+import { askedAt, inputLabel, isEventDay, patientSections, plain, shortDate, whenAsked, type BInput, type BResult } from "./timeline";
+import { againByAnswer, endsScreening, endTitle, eventEntries, LEAVING, leavingChoices, leftTooEarly, monthDays, typedAnswers, visitOnDay, visitTiming, type AnswerDraft, type Leaving } from "./visitUpdate";
 import type { BriefPatient } from "./BriefPatientView";
+import { MessageLayer } from "@/src/components/MessageLayer";
 
 export type SheetTarget = {
   patientId: string; title: string; subtitle: string;
   /** The visit occurrence to update, or the question to answer. */
   visit?: string; n?: number; input?: string; inputName?: string;
+  /** Chosen before the sheet opened (on the patient's schedule). */
+  leaving?: Leaving;
 };
 export type Saved = { title: string; detail: string };
-type Status = "done" | "missed" | "withdrawn";
+type Status = "done" | "missed" | Leaving;
+const NONE = "none";   // none of the protocol's events: taking part simply stops
 const OPTIONS: { id: Status; name: string; about: string }[] = [
-  { id: "done", name: "Done", about: "The visit took place" },
+  { id: "done", name: "Visit completed", about: "The visit took place" },
   { id: "missed", name: "Missed", about: "The patient did not come" },
-  { id: "withdrawn", name: "Withdrawn", about: "The patient left the study" },
+  { id: "screen_fail", ...LEAVING.screen_fail },
+  { id: "withdrawn", ...LEAVING.withdrawn },
+  { id: "dropout", ...LEAVING.dropout },
 ];
 
 export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
-  target: SheetTarget; onClose: () => void; onSaved: (saved: Saved, close: boolean) => void; onFullSchedule: () => void;
+  target: SheetTarget; onClose: () => void; onSaved: (saved: Saved, close: boolean) => void; onFullSchedule?: () => void;
 }) {
   const [today] = useState(deviceToday);
   const [data, setData] = useState<BriefPatient | null>(null);
@@ -35,6 +46,10 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
   const [day, setDay] = useState("");
   const [eventId, setEventId] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Record<string, AnswerDraft>>({});   // answers typed to the visit's own questions
+  const [failed, setFailed] = useState<Failed | null>(null);   // the answer ends the study at screening: ask what happens next
+  const [came, setCame] = useState<Came | null>(null);         // left on the day of a visit: did it take place?
+  const reason = useReason();
   const [allEvents, setAllEvents] = useState(false);
   const [allTests, setAllTests] = useState(false);
 
@@ -45,15 +60,17 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
   const find = (d: BriefPatient | null) => (d?.schedule as BResult | undefined)?.visits?.find((v) => v.visit === target.visit && (v.n ?? 1) === (target.n ?? 1));
   const entry = find(data);
   const timing = entry ? visitTiming(entry, today) : null;
-  const leaving = o ? leavingEvents(o) : { likely: [], other: [] };
+  const leaves = status === "screen_fail" || status === "withdrawn" || status === "dropout";
+  const leaving = o && leaves ? leavingChoices(o, status) : { likely: [], other: [], pick: "" };
 
-  const pick = (next: Status, v = entry) => {
+  const pick = (next: Status, v = entry, from = o) => {
     setStatus(next); setError(""); setAnswers({}); setAllEvents(false);
     const planned = (v?.date || v?.latest || "").slice(0, 10);
     const overdue = !!v && visitTiming(v, today).kind === "overdue";
     setDay(next === "done" ? (overdue ? "" : today) : next === "missed" ? (planned && planned < today ? planned : today) : "");
-    // One clear choice is filled in; with several (consent, sponsor decision, lost to follow-up) staff choose.
-    setEventId(next === "withdrawn" && leaving.likely.length === 1 ? leaving.likely[0] : "");
+    // One clear choice is filled in; with several (consent, sponsor decision) staff choose. No events: nothing to choose.
+    const gone = next === "done" || next === "missed" || !from ? null : leavingChoices(from, next);
+    setEventId(!gone ? "" : !from!.events.length || (next === "screen_fail" && !gone.likely.length) ? NONE : gone.pick);
   };
 
   useEffect(() => {
@@ -62,25 +79,54 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
       if (!alive) return;
       setData(d);
       const v = find(d);
-      // "Done" is chosen in advance only for a visit that is due now, never for a late or a coming one.
-      if (v && !["overdue", "future"].includes(visitTiming(v, today).kind)) pick("done", v);
+      // "Done" is chosen in advance only for a visit that is due now, never for a late or a coming one, nor when only a
+      // question was opened: the one button would then record the visit too.
+      if (target.leaving) pick(target.leaving, v, d.brief || null);
+      else if (v && !target.input && !["overdue", "future"].includes(visitTiming(v, today).kind)) pick("done", v);
     }).catch((e) => { if (alive) setError(errorText(e, "Couldn't load this patient. Close this and try again.")); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target.patientId, target.visit, target.n, target.input]);
 
+  // An answer that ends the study at screening is not saved before staff say what happens next (as on the full schedule).
+  const saveAsked = async (change: (r: ProgramRecord) => ProgramRecord, title: string, close: boolean) => {
+    const decided = typed.answers.filter((a) => a.input.type === "bool" || a.input.type === "choice");
+    if (!data || saving) return;
+    const again = o ? decided.map((a) => ({ a, event: againByAnswer(o, a.input.id, a.value) })).find((x) => x.event) : null;
+    if (again) {                                          // "rescreen" given as the answer: on which day?
+      setFailed({ input: again.a.input, title: o!.events.find((e) => e.id === again.event)?.name ?? "New screening", day: again.a.date.slice(0, 10), record: change(data.record), event: again.event });
+      return;
+    }
+    if (decided.length) {
+      setSaving(true); setError("");
+      try {
+        const record = change(data.record), after = (await previewBrief(data.patient.trial_id, record, data.patient.id)).schedule as BResult;
+        if (endsScreening(result, after)) {
+          const about = decided.find((a) => a.date.slice(0, 10) === (after.ended?.date || "").slice(0, 10)) ?? decided[decided.length - 1];
+          const input = decided.find((a) => /eligib/i.test(a.input.id)) ?? about;
+          setFailed({ input: input.input, title: endTitle(input.input, after.ended?.why), day: input.date, record });
+          return;
+        }
+      } catch (e) { setError(errorText(e, "Couldn't save. Check your connection and try again.")); return; }
+      finally { setSaving(false); }
+    }
+    await save(change, title, close);
+  };
+
   const save = async (change: (r: ProgramRecord) => ProgramRecord, title: string, close: boolean) => {
     if (!data || saving) return;
     setSaving(true); setError("");
     try {
-      const next: BriefPatient = await savePatientBrief(target.patientId, change(data.record), data.revision);
-      setData(next);
+      const next: BriefPatient = await reason.withReason((why) => savePatientBrief(target.patientId, change(data.record), data.revision, why));
+      setData(next); setDrafts({});
       const now = find(next);
       const gone = !!target.visit && (!now || !["planned", "waiting"].includes(now.status));
       onSaved({ title, detail: whatNext(next) }, close || gone);
     } catch (e) {
-      setError(errorText(e, "Couldn't save. Check your connection and try again."));
-      if ((e as any)?.response?.status === 409) getPatientBrief(target.patientId).then(setData).catch(() => {});
+      if (e instanceof NotSaid) return;                 // they went back to the sheet: everything typed is still there
+      // What was typed stays; only the record under it is the newest one.
+      if (changedMeanwhile(e)) await getPatientBrief(target.patientId).then(setData).catch(() => {});
+      setError(changedMeanwhile(e) ? LOADED_NEW : errorText(e, "Couldn't save. Check your connection and try again."));
     } finally { setSaving(false); }
   };
 
@@ -91,25 +137,44 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
   const empty = asked.filter((i) => !(answers[i.id] ?? "").trim());
   const questions = !o ? [] : target.input ? [spec(target.input)].filter((i): i is BInput => !!i)
     : (target.n ?? 1) === 1 && target.visit ? askedAt(o, target.visit, result?.notAsked, result?.askedAt) : [];
-  const answered = (id: string) => { const e = data?.record.inputs[id]; return e?.length ? e[e.length - 1] : null; };
+  const answered = (id: string) => (data ? currentInput(data.record, id) : null);
   const label = (i: BInput) => (i.id === target.input && target.inputName) || inputLabel(i);
 
-  const ready = !!status && !!day && (status !== "withdrawn" || !!eventId);
+  // One button saves what happened and the answers typed. An answer is dated like the visit unless staff change it.
+  const answerDay = day || (timing?.kind === "overdue" ? "" : today);
+  const eventOwn = leaves && eventId !== NONE ? event?.inputs ?? [] : [];   // asked with the event itself
+  const typed = typedAnswers(questions.filter((q) => !eventOwn.includes(q.id)), drafts, answerDay);
+  const withAnswers = (r: ProgramRecord) => typed.answers.reduce(
+    (next, a) => changeInput(next, a.input.id, a.value, a.date, whenAsked(o!, result, a.input, next.inputs)), r);
+  const answerWord = typed.answers.length > 1 ? "answers" : "answer";
+  const ready = !typed.incomplete && (status ? !!day && (!leaves || !!eventId) : typed.answers.length > 0);
   const visitName = entry?.name || target.visit || "Visit";
-  const saveStatus = () => {
+  const saveStatus = (tookPlace?: boolean) => {
     if (!ready) return;
-    if (status === "withdrawn") {
-      const entries = eventEntries(eventId, day, eventQs, (id) => isEventDay(o!, eventId, id), answers, (v) => v || null);
-      void save((r) => entries.reduce((x, e) => addInput(x, e.id, e.value, e.date), r), `${name}: ${plain(event?.name, 40)} saved`, true);
-    } else void save((r) => addVisit(r, target.visit!, day, status!, target.n ?? 1), `${visitName} saved as ${status}`, true);
+    const also = typed.answers.length ? `, with the ${answerWord}` : "";
+    if (!status) void saveAsked(withAnswers, typed.answers.length > 1 ? `${typed.answers.length} answers saved` : `${label(typed.answers[0].input)} saved`, !!target.input);
+    else if (leaves) {
+      const visit = tookPlace === undefined ? visitOnDay(result, data!.record, day, target) : null;
+      if (visit) { setError(""); setCame(visit); return; }
+      const entries = eventId === NONE ? [] : eventEntries(eventId, day, eventQs, (id) => isEventDay(o!, eventId, id), answers, (v) => v || null);
+      void save((r) => markLeft(withAnswers(tookPlace && came ? addVisit(r, came.visit, day, "done", came.n) : r), { how: status, date: day, ...(eventId === NONE ? {} : { event: eventId }) }, entries, event?.inputs),
+        `${name} saved as ${LEAVING[status].name.toLowerCase()}${tookPlace && came ? `, ${came.name} as completed` : ""}${also}`, true);
+    } else void saveAsked((r) => withAnswers(addVisit(r, target.visit!, day, status as "done" | "missed", target.n ?? 1)),
+      `${visitName} saved as ${status === "done" ? "completed" : "missed"}${also}`, true);
   };
 
-  const tests = entry?.activities ?? [];
-  const warning = entry && status === "done" && day ? outsideWindow(entry, day) : null;
+  const tests = entry?.tests ?? entry?.activities ?? [];
+  const warning = leaves && data ? leftTooEarly(result, data.record, day) : null;
   const tone = !timing ? colors.primary : timing.kind === "overdue" || timing.kind === "last" ? colors.destructive : timing.kind === "open" || timing.kind === "future" ? colors.mutedFg : colors.primary;
+  // Leaving the study keeps the answers already typed on screen, as they are saved too.
+  const shownQuestions = leaves ? questions.filter((q) => typed.answers.some((a) => a.input.id === q.id)) : questions;
   const shownEvents = allEvents || !leaving.likely.length ? [...leaving.likely, ...leaving.other] : leaving.likely;
 
-  return <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+  // One pop-up at a time: two open together do not work on every phone.
+  if (failed && o) return <NotEligibleSheet failed={failed} outline={o} name={name} schedule={result} saving={saving} error={error}
+    onCancel={() => { setFailed(null); setError(""); }} onSave={(record, title) => void save(() => record, title, true)}>{reason.card()}</NotEligibleSheet>;
+
+  return <Modal visible transparent animationType="slide" onRequestClose={() => (came ? setCame(null) : onClose())}>
     <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={s.backdrop}>
       <Pressable style={{ flex: 1, minHeight: 40 }} onPress={onClose} accessibilityLabel="Close" />
       <View style={s.sheet} testID="visit-sheet">
@@ -139,31 +204,32 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
           {!!entry && !!o && <>
             <Text style={s.section}>WHAT HAPPENED?</Text>
             <View style={s.options}>
-              {OPTIONS.filter((x) => x.id !== "withdrawn" || o.events.length).map((x, i) => {
+              {OPTIONS.filter((x) => x.id === "done" || x.id === "missed" || !data?.record.left).map((x, i) => {
                 const on = status === x.id;
                 return <Pressable key={x.id} testID={`visit-status-${x.id}`} accessibilityRole="radio" accessibilityState={{ checked: on }}
-                  onPress={() => pick(x.id)} style={[s.option, i > 0 && s.line, on && { backgroundColor: colors.primary + "10" }]}>
+                  onPress={() => (on ? setStatus(null) : pick(x.id))} style={[s.option, i > 0 && s.line, on && { backgroundColor: colors.primary + "10" }]}>
                   <View style={[s.radio, on && s.radioOn]} />
                   <View style={{ flex: 1 }}><Text style={s.optionName}>{x.name}</Text><Text style={s.meta}>{x.about}</Text></View>
                 </Pressable>;
               })}
             </View>
 
-            {status === "withdrawn" && <>
+            {leaves && o.events.length > 0 && (status !== "screen_fail" || leaving.likely.length > 0) && <>
               <Text style={s.section}>WHICH ONE? (FROM THE PROTOCOL)</Text>
               <View style={s.wrap}>
                 {shownEvents.map((id) => <Choice key={id} on={eventId === id} label={plain(o.events.find((e) => e.id === id)?.name, 60)}
                   onPress={() => { setEventId(id); setAnswers({}); }} testID={`visit-event-${id}`} />)}
                 {!allEvents && leaving.likely.length > 0 && leaving.other.length > 0 &&
-                  <Pressable accessibilityRole="button" hitSlop={6} onPress={() => setAllEvents(true)}><Text style={[s.test, s.more, { paddingVertical: 11 }]}>Something else</Text></Pressable>}
+                  <Pressable accessibilityRole="button" hitSlop={6} onPress={() => setAllEvents(true)}><Text style={[s.test, s.more, { paddingVertical: 11 }]}>Show more</Text></Pressable>}
+                <Choice on={eventId === NONE} label="None of these" onPress={() => { setEventId(NONE); setAnswers({}); }} testID="visit-event-none" />
               </View>
             </>}
 
-            {!!status && (status !== "withdrawn" || !!eventId) && <>
-              <Text style={s.section}>{status === "done" ? "DATE IT TOOK PLACE" : status === "missed" ? "DATE IT WAS MISSED" : "DATE IT HAPPENED"}</Text>
+            {!!status && (!leaves || !!eventId) && <>
+              <Text style={s.section}>{status === "done" ? "DATE IT TOOK PLACE" : status === "missed" ? "DATE IT WAS MISSED" : status === "screen_fail" ? "DATE OF THE SCREEN FAILURE" : status === "withdrawn" ? "DATE THE PATIENT LEFT" : "DATE THE SITE DECIDED IT"}</Text>
               <DayPicker key={`${status}${eventId}`} value={day} onChange={setDay} max={today} testID="visit-day" />
             </>}
-            {status === "withdrawn" && !!eventId && asked.map((q) => <View key={q.id}>
+            {leaves && !!eventId && asked.map((q) => <View key={q.id}>
               <Text style={s.question}>{inputLabel(q)}</Text>
               <Answer input={q} value={answers[q.id] ?? ""} onChange={(v) => setAnswers((a) => ({ ...a, [q.id]: v }))} />
             </View>)}
@@ -171,18 +237,19 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
             {!!warning && <Text style={s.warn}>{warning}</Text>}
             {status === "missed" && timing?.kind === "future" && <Text style={s.warn}>This visit is not due yet.</Text>}
             {status === "missed" && <Text style={s.warn}>Missing a visit can change later dates, if the protocol says so.</Text>}
-            {status === "withdrawn" && !!eventId && <Text style={[s.warn, s.warnRed]}>
+            {leaves && eventId === NONE && <Text style={[s.warn, s.warnRed]}>All visits after this date will be cancelled. You can undo this on the full schedule.</Text>}
+            {leaves && !!event && <Text style={[s.warn, s.warnRed]}>
               {`This changes the rest of the schedule, as the protocol says.${empty.length ? ` Still empty: ${empty.map((i) => inputLabel(i).toLowerCase()).join(", ")}. The schedule may wait for it.` : ""}`}</Text>}
           </>}
 
-          {questions.length > 0 && <>
-            <Text style={s.section}>{target.input ? "QUESTION" : `QUESTIONS · ${questions.length}`}</Text>
-            {questions.map((q) => <Question key={`${q.id}:${data?.revision}`} input={q} label={label(q)} answered={answered(q.id)} saving={saving}
-              defaultDay={timing?.kind === "overdue" ? "" : today} today={today}
-              onSave={(value, date) => void save((r) => addInput(r, q.id, value, date), `${label(q)} saved`, !!target.input)} />)}
+          {shownQuestions.length > 0 && <>
+            <Text style={s.section}>{target.input ? "QUESTION" : `QUESTIONS · ${shownQuestions.length}`}</Text>
+            {shownQuestions.map((q) => <Question key={q.id} input={q} label={label(q)} answered={answered(q.id)} today={today}
+              draft={drafts[q.id]} day={drafts[q.id]?.day ?? answerDay}
+              onChange={(next) => { setError(""); setDrafts((all) => { const { [q.id]: _, ...rest } = all; return next ? { ...rest, [q.id]: next } : rest; }); }} />)}
           </>}
 
-          {tests.length > 0 && <>
+          {!leaves && tests.length > 0 && <>
             <Text style={s.section}>{`ASSESSMENTS · ${tests.length}`}</Text>
             <View style={s.wrap}>
               {(allTests ? tests : tests.slice(0, 4)).map((t, i) => <Text key={`${t}${i}`} style={s.test}>{t}</Text>)}
@@ -194,20 +261,27 @@ export function VisitSheet({ target, onClose, onSaved, onFullSchedule }: {
 
         <View style={s.foot}>
           {!!error && <Text style={s.error}>{error}</Text>}
-          {!!status && !!entry && <Pressable accessibilityRole="button" testID="visit-save" disabled={!ready || saving} onPress={saveStatus}
-            style={[s.save, status !== "done" && { backgroundColor: colors.destructive }, (!ready || saving) && { opacity: 0.4 }]}>
-            {saving ? <ActivityIndicator color="#FFFFFF" /> : <Text style={s.saveText}>{status === "withdrawn" ? "Save as withdrawn" : `Save as ${status}`}</Text>}
+          {((!!status && !!entry) || typed.answers.length > 0) && <Pressable accessibilityRole="button" testID="visit-save" disabled={!ready || saving} onPress={() => saveStatus()}
+            style={[s.save, !!status && status !== "done" && { backgroundColor: colors.destructive }, (!ready || saving) && { opacity: 0.4 }]}>
+            {saving ? <ActivityIndicator color="#FFFFFF" /> : <Text style={s.saveText}>{!status ? `Save the ${answerWord}`
+              : leaves ? `Save as ${LEAVING[status].name.toLowerCase()}${typed.answers.length ? `, with the ${answerWord}` : ""}`
+              : typed.answers.length ? `Save the visit and the ${answerWord}` : `Save as ${status === "done" ? "completed" : status}`}</Text>}
           </Pressable>}
-          <Pressable accessibilityRole="button" testID="visit-full-schedule" hitSlop={8} onPress={onFullSchedule} style={s.full}>
-            <Text style={s.fullText}>See full schedule</Text><ChevronRight size={16} color={colors.primary} /></Pressable>
+          {!!onFullSchedule && <Pressable accessibilityRole="button" testID="visit-full-schedule" hitSlop={8} onPress={onFullSchedule} style={s.full}>
+            <Text style={s.fullText}>See full schedule</Text><ChevronRight size={16} color={colors.primary} /></Pressable>}
         </View>
       </View>
     </KeyboardAvoidingView>
+    {came && leaves && <CameThatDay came={came} day={day} how={LEAVING[status].name} saving={saving} error={error} onAnswer={saveStatus} onBack={() => setCame(null)} />}
+    {reason.card()}
+    <MessageLayer inWindow />
   </Modal>;
 }
 
 function whatNext(d: BriefPatient): string {
   const r = d.schedule as BResult;
+  if (r.completedOn) return "This was the last visit: study completed";
+  if (r.lastMissedOn) return "This was the last visit. A missed last visit does not count as study completed";
   if (r.ended) return r.ended.date ? `Participation ends on ${short(r.ended.date)}` : "Participation has ended";
   const next = d.brief && !r.error ? patientSections(d.brief, r).next : null;
   return next ? `Next visit: ${next.name} on ${next.day} ${next.mon}` : "Schedule updated";
@@ -227,38 +301,36 @@ function Answer({ input, value, onChange }: { input: BInput; value: string; onCh
     placeholder={input.type === "number" ? "Number" : "Answer"} placeholderTextColor={colors.mutedFg} style={s.input} />;
 }
 
-function Question({ input, label, answered, saving, defaultDay, today, onSave }: {
-  input: BInput; label: string; answered: { value: unknown; date: string } | null; saving: boolean; defaultDay: string; today: string;
-  onSave: (value: unknown, date: string) => void;
+function Question({ input, label, answered, today, draft, day, onChange }: {
+  input: BInput; label: string; answered: { value: unknown; date: string } | null; today: string;
+  /** What is typed, and the day it is saved with; null clears it. The sheet's one button saves it. */
+  draft?: AnswerDraft; day: string; onChange: (draft: AnswerDraft | null) => void;
 }) {
-  const [value, setValue] = useState("");
-  const [day, setDay] = useState(defaultDay);
-  const [open, setOpen] = useState(!answered);
-  const isDate = input.type === "date";
-  const number = input.type === "number";
-  const ready = !!value.trim() && (isDate || !!day) && (!number || Number.isFinite(Number(value)));
+  const [changing, setChanging] = useState(false);
+  const open = !answered || changing || !!draft;
+  const value = draft?.value ?? "";
+  const wrong = input.type === "number" && !!value.trim() && !Number.isFinite(Number(value));
   return <View style={s.card} testID={`visit-question-${input.id}`}>
     <Text style={[s.question, { marginTop: 0 }]}>{label}</Text>
     {!!answered && <View style={s.between}>
       <Text style={[s.meta, { flex: 1 }]}>{`Answered: ${answerText(answered.value, answered.date)}`}</Text>
-      <Pressable accessibilityRole="button" hitSlop={10} onPress={() => setOpen(!open)}><Text style={s.fullText}>{open ? "Cancel" : "Change"}</Text></Pressable>
+      <Pressable accessibilityRole="button" hitSlop={10} onPress={() => { setChanging(!open); if (open) onChange(null); }}><Text style={s.fullText}>{open ? "Cancel" : "Change"}</Text></Pressable>
     </View>}
     {open && <>
-      <Answer input={input} value={value} onChange={setValue} />
-      {!!value && !isDate && <><Text style={s.small}>Date of this answer</Text><DayPicker value={day} onChange={setDay} max={today} /></>}
-      {!!value && <Pressable accessibilityRole="button" testID={`visit-answer-save-${input.id}`} disabled={!ready || saving}
-        onPress={() => onSave(number ? Number(value) : value, isDate ? value : day)} style={[s.answerSave, (!ready || saving) && { opacity: 0.4 }]}>
-        <Text style={s.fullText}>Save answer</Text></Pressable>}
+      <Answer input={input} value={value} onChange={(v) => onChange(v ? { ...draft, value: v } : null)} />
+      {wrong && <Text style={s.error}>Enter a number.</Text>}
+      {!!value && input.type !== "date" && <><Text style={s.small}>Date of this answer</Text>
+        <DayPicker value={day} onChange={(d) => onChange({ value, day: d })} max={today} testID={`visit-answer-day-${input.id}`} /></>}
     </>}
   </View>;
 }
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/** A date shown as "13 Dec 2026"; tapping it opens a month to pick from. Days after `max` can't be picked. */
-function DayPicker({ value, onChange, max, testID }: { value: string; onChange: (iso: string) => void; max?: string; testID?: string }) {
+/** A date shown as "13 Dec 2026"; tapping it opens a month to pick from. Days after `max` or before `min` can't be picked. */
+export function DayPicker({ value, onChange, min, max, testID }: { value: string; onChange: (iso: string) => void; min?: string; max?: string; testID?: string }) {
   const [open, setOpen] = useState(false);
-  const at = (value || max || deviceToday()).split("-").map(Number);
+  const at = (value || max || min || deviceToday()).split("-").map(Number);
   const [month, setMonth] = useState({ y: at[0], m: at[1] - 1 });
   const move = (by: number) => setMonth(({ y, m }) => { const d = new Date(Date.UTC(y, m + by, 1)); return { y: d.getUTCFullYear(), m: d.getUTCMonth() }; });
   return <View>
@@ -276,7 +348,7 @@ function DayPicker({ value, onChange, max, testID }: { value: string; onChange: 
         {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => <Text key={i} style={[s.cell, s.weekday]}>{d}</Text>)}
         {monthDays(month.y, month.m).map((iso, i) => {
           if (!iso) return <View key={i} style={s.cell} />;
-          const off = !!max && iso > max, on = iso === value;
+          const off = (!!max && iso > max) || (!!min && iso < min), on = iso === value;
           return <Pressable key={iso} testID={`day-${iso}`} accessibilityRole="button" accessibilityLabel={short(iso)} disabled={off}
             onPress={() => { onChange(iso); setOpen(false); }} style={[s.cell, s.dayCell]}>
             <View style={[s.dayDot, on && { backgroundColor: colors.primary }]}>
@@ -309,7 +381,6 @@ const s = StyleSheet.create({
   choice: { minHeight: 44, minWidth: 72, justifyContent: "center", alignItems: "center", paddingHorizontal: 16, paddingVertical: 8, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: "#FFFFFF" },
   choiceOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   choiceText: { color: colors.foreground, fontFamily: fonts.semibold, fontSize: 14 },
-  answerSave: { minHeight: 44, marginTop: 12, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.primary + "14" },
   options: { borderWidth: 1, borderColor: colors.border, borderRadius: 14, overflow: "hidden" },
   option: { minHeight: 56, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 9 },
   line: { borderTopWidth: 1, borderTopColor: colors.border },
@@ -336,18 +407,3 @@ const s = StyleSheet.create({
   fullText: { color: colors.primary, fontFamily: fonts.semibold, fontSize: 14 },
 });
 
-/** "Saved" message shown for a few seconds at the bottom of the screen the sheet was opened from. */
-export function SavedToast({ saved, onDone, bottom = 24 }: { saved: Saved; onDone: () => void; bottom?: number }) {
-  useEffect(() => { const t = setTimeout(onDone, 5000); return () => clearTimeout(t); }, [saved, onDone]);
-  return <Pressable accessibilityRole="alert" testID="visit-saved" onPress={onDone} style={[toast.box, { bottom }]}>
-    <View style={toast.dot}><Text style={toast.tick}>✓</Text></View>
-    <View style={{ flex: 1 }}><Text style={toast.title}>{saved.title}</Text><Text style={toast.detail}>{saved.detail}</Text></View>
-  </Pressable>;
-}
-const toast = StyleSheet.create({
-  box: { position: "absolute", left: 16, right: 16, flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 16, backgroundColor: colors.primaryDeep, elevation: 8 },
-  dot: { width: 30, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center", backgroundColor: "#1E7A46" },
-  tick: { color: "#FFFFFF", fontFamily: fonts.bold, fontSize: 15 },
-  title: { color: "#FFFFFF", fontFamily: fonts.bold, fontSize: 14 },
-  detail: { marginTop: 1, color: "rgba(255,255,255,0.85)", fontFamily: fonts.regular, fontSize: 13 },
-});

@@ -377,6 +377,17 @@ class EffectCase(BaseModel):
     effect: str
 
 
+class ScreenAgain(BaseModel):
+    """The protocol screens or tests a patient again who did not pass (2026-12-27): the app offers it right after "not
+    eligible". Only what the protocol says; -1 = not stated."""
+    after_days: int            # days from the failed screening or test to the new one, only when the protocol fixes it
+    times: int                 # how often it is allowed
+
+
+def _no_screen_again(data):
+    return {**data, "screen_again": None} if isinstance(data, dict) and "screen_again" not in data else data
+
+
 class Event(_Open):
     id: str
     name: str
@@ -384,9 +395,15 @@ class Event(_Open):
     inputs: list[str]
     effects: list[EffectCase]
     changes_dates: bool
+    screen_again: Optional[ScreenAgain]
     note: Optional[str]
     src: Src
     more: list[More]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _saved_before(cls, data):
+        return _no_screen_again(data)
 
 
 class InputField(_Open):
@@ -625,8 +642,14 @@ class SEvent(BaseModel):
     inputs: list[str]
     cases: list[str]
     changes_dates: bool
+    screen_again: Optional[ScreenAgain]
     note: str
     sources: list[str]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _saved_before(cls, data):
+        return _no_screen_again(data)
 
 
 class SRelation(BaseModel):

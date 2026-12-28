@@ -18,6 +18,7 @@
     "src/features/brief/RecordEnrol.tsx",
     "src/features/brief/patientVisits.ts",
     "src/features/brief/BriefViews.tsx",
+    "src/features/brief/SavedSchedule.tsx",
     "src/features/brief/timeline.ts",
     "src/features/brief/BriefTimeline.tsx",
     "src/features/brief/BriefPatientView.tsx",

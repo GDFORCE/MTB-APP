@@ -27,3 +27,8 @@ test("a stored day never moves to another day; other text stays as saved", () =>
   assert.equal(valueText("Phase 3"), "Phase 3");
   assert.equal(valueText(""), "");
 });
+
+test("55: a big number is easy to read", async () => {
+  const { thousands } = await import("../src/features/audit/api.ts");
+  assert.deepEqual([7, 999, 7340, 1234567].map(thousands), ["7", "999", "7,340", "1,234,567"]);
+});

@@ -1,7 +1,8 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { UnsavedTrialPrompt } from "@/src/features/brief/UnsavedTrialPrompt";
-import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text, ActivityIndicator, Modal, TextInput } from "react-native";
+import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text, ActivityIndicator, TextInput } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
@@ -12,8 +13,12 @@ import {
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
+import { hasTime } from "@/src/features/clinical/visitTime";
 import { deviceToday } from "@/src/features/brief/recordApi";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import {
   AnimatedCount,
   ClinicalDashboard,
@@ -22,11 +27,20 @@ import {
   DashboardReveal,
   useAnimatedProgress,
 } from "@/src/features/clinical/dashboard";
+import { shortDay, weekStrip, weekSummary } from "@/src/features/clinical/weekStrip";
+import { endsStudy } from "@/src/features/clinical/crcHome";
+import { greetName } from "@/src/features/clinical/greeting";
+import { trialStatus } from "@/src/features/clinical/trialFilters";
 import { attentionRows, AttentionRow } from "@/src/features/clinical/attention";
-import { SavedToast, VisitSheet, type Saved, type SheetTarget } from "@/src/features/brief/VisitSheet";
+import { NotSaid, useReason } from "@/src/features/brief/ReasonPopup";
+import { withItsDay } from "@/src/features/brief/reasons";
+import { VisitSheet, type SheetTarget } from "@/src/features/brief/VisitSheet";
 import { briefVisitOf } from "@/src/features/brief/visitUpdate";
+import { ReviewCard } from "@/src/features/org-admin/ReviewCard";
 import { AttentionBlock } from "@/src/features/clinical/components/AttentionBlock";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
+import { say } from "@/src/lib/messages";
+import { today as thisDay } from "@/src/lib/today";
 
 const C = {
   bg: "#F4F6F9", surface: "#EDF1F6", card: "#FFFFFF", fg: "#0F1B2D", muted: "#556275", border: "#DDE3EA",
@@ -40,12 +54,14 @@ const DAWN = [C.dawnFrom, C.dawnMid, C.dawnTo] as const;
 // GET /api/tasks item — action queue computed server-side for site staff.
 type Task = ClinicalDashboardTask;
 type TeamVisit = ClinicalDashboardVisit;
+type NextVisit = Pick<TeamVisit, "id" | "trial_id" | "name" | "scheduled_date" | "subject_label" | "patient_initials" | "pi_name" | "protocol_id"> & { trial_title?: string };
 
 const VISIT_STATUS_OPTIONS = [
   { value: "scheduled", label: "Scheduled" },
   { value: "upcoming", label: "Upcoming" },
   { value: "completed", label: "Completed" },
-  { value: "screen_fail", label: "Screen Failure" },
+  { value: "missed", label: "Missed" },
+  { value: "screen_fail", label: "Screen failure" },
   { value: "dropout", label: "Dropout" },
   { value: "withdrawn", label: "Withdrawn" },
 ] as const;
@@ -68,8 +84,18 @@ export default function PiDashboard() {
   const [tasks, setTasks] = useState<Task[]>([]);
   // Trials other people asked for or shared: listed under Needs attention, never counted as visits or reviews.
   const [accessTasks, setAccessTasks] = useState<Task[]>([]);
+  // A hospital's or SMO's visits that need attention; null until the server answered, so "nothing" is never said too early.
+  const [hospitalTasks, setHospitalTasks] = useState<Task[] | null>(null);
   const [upcomingVisits, setUpcomingVisits] = useState<TeamVisit[]>([]);
+  // A hospital's or SMO's next visits, by subject number.
+  const [nextVisits, setNextVisits] = useState<NextVisit[]>([]);
+  // How many visits each day of the week strip has.
+  const [dayCounts, setDayCounts] = useState<Record<string, number>>({});
   const [siteCount, setSiteCount] = useState(0);
+  // A hospital's or SMO's visits of today, for the ring.
+  const [hospitalToday, setHospitalToday] = useState<{ total: number; completed: number } | null>(null);
+  // Until one answer has come there is nothing to say: a failed first load is not "0 trials, 0 overdue".
+  const [loaded, setLoaded] = useState(false);
   const [smoSponsorCount, setSmoSponsorCount] = useState(0);
   const [dashboard, setDashboard] = useState<ClinicalDashboard | null>(null);
   const [loading, setLoading] = useState(true);
@@ -77,15 +103,20 @@ export default function PiDashboard() {
   const [editingVisit, setEditingVisit] = useState<TeamVisit | null>(null);
   const [visitForm, setVisitForm] = useState({ dateISO: "", status: "", note: "" });
   const [savingVisit, setSavingVisit] = useState(false);
+  const reason = useReason();
   const [visitSaveError, setVisitSaveError] = useState("");
 
   const cacheKey = `${user?.id ?? ""}:${user?.role ?? ""}`;
+  const shown = useRef("");   // whose Home is on screen: read again without drawing the older answer first
 
   const applyDashboard = useCallback((data: any) => {
     if (isSmo) {
       setTrials(Array.isArray(data.trials) ? data.trials : []);
       setPatients(Array.isArray(data.subjects) ? data.subjects : []);
+      setHospitalTasks(Array.isArray(data.attention) ? data.attention : null);
       setTasks(Array.isArray(data.tasks) ? data.tasks : []);
+      setNextVisits(Array.isArray(data.next_visits) ? data.next_visits : []);
+      setHospitalToday(data.today || null);
     } else {
       setDashboard(data);
       setTrials(Array.isArray(data.trials) ? data.trials : []);
@@ -93,9 +124,11 @@ export default function PiDashboard() {
       setTasks(Array.isArray(data.tasks) ? data.tasks : []);
       setUpcomingVisits(Array.isArray(data.upcoming_visits) ? data.upcoming_visits : []);
     }
+    setDayCounts(data.day_counts || {});
     setAccessTasks(Array.isArray(data.access_tasks) ? data.access_tasks : []);
     setSiteCount(Number(data.totals?.sites || 0));
     setSmoSponsorCount(Number(data.totals?.sponsors || 0));
+    setLoaded(true);
   }, [isSmo]);
 
   const loadDashboard = useCallback(async () => {
@@ -103,15 +136,17 @@ export default function PiDashboard() {
     // Coming back to the dashboard shows the last answer at once and refreshes
     // quietly; the "–" placeholders appear only on the very first load.
     const cached = dashboardCache?.key === cacheKey ? dashboardCache.data : null;
-    if (cached) { applyDashboard(cached); setLoading(false); } else setLoading(true);
+    if (cached && shown.current === cacheKey) setLoading(false);
+    else if (cached) { applyDashboard(cached); setLoading(false); } else setLoading(true);
     setLoadError("");
     try {
       const response = await api.get(isSmo ? (user?.role === "site" ? "/site/dashboard" : "/smo/dashboard") : "/pi/dashboard");
       const data = response.data || {};
       dashboardCache = { key: cacheKey, data };
       applyDashboard(data);
+      shown.current = cacheKey;
     } catch (error: any) {
-      setLoadError(error?.response?.data?.detail || "Couldn't load your dashboard.");
+      setLoadError(errorText(error, "The server did not answer."));
     } finally {
       setLoading(false);
     }
@@ -130,7 +165,7 @@ export default function PiDashboard() {
   // PI review queue = trials awaiting schedule sign-off (server type schedule_review).
   const reviews = useMemo(() => tasks.filter(t => t.type === "schedule_review"), [tasks]);
   const overdueVisits = useMemo(() => tasks.filter(t => t.type === "overdue_visit"), [tasks]);
-  const attention = useMemo(() => attentionRows([...tasks, ...accessTasks]), [accessTasks, tasks]);
+  const attention = useMemo(() => attentionRows([...(isSmo ? hospitalTasks || [] : tasks), ...accessTasks]), [accessTasks, hospitalTasks, isSmo, tasks]);
   const sponsorCount = useMemo(
     () => isSmo ? smoSponsorCount : (dashboard?.totals.sponsors
       ?? new Set(trials.map((t: any) => t.sponsor_name).filter(Boolean)).size),
@@ -142,42 +177,19 @@ export default function PiDashboard() {
     [dashboard?.totals.sites, isSmo, siteCount, upcomingVisits],
   );
 
-  const firstName = (user?.full_name || "").split(" ").pop() || "";
+  const firstName = greetName(user?.full_name, user?.role);
   const initials = user?.avatar_initials || (user?.full_name || "").split(" ").map(w => w[0]).slice(0, 2).join("").toUpperCase() || "?";
-  const todayLabel = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+  const todayLabel = thisDay().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
   const todayIso = deviceToday();
   const visitsToday = useMemo(
     () => upcomingVisits.filter(visit => visit.scheduled_date?.slice(0, 10) === todayIso),
     [todayIso, upcomingVisits],
   );
-  const completedToday = dashboard?.today.completed
+  const blank = loading || !loaded;
+  const completedToday = hospitalToday?.completed ?? dashboard?.today.completed
     ?? visitsToday.filter(visit => visit.status === "completed").length;
-  const totalToday = dashboard?.today.total ?? visitsToday.length;
-  const dayProgress = loading || totalToday === 0 ? 0 : completedToday / totalToday;
-  const weekLoad = useMemo(() => {
-    const today = new Date();
-    const monday = new Date(today);
-    if (isSmo) monday.setDate(today.getDate() - ((today.getDay() + 6) % 7));
-    monday.setHours(0, 0, 0, 0);
-    return Array.from({ length: 7 }, (_, index) => {
-      const date = new Date(monday);
-      date.setDate(monday.getDate() + index);
-      const next = new Date(date);
-      next.setDate(date.getDate() + 1);
-      const dayKey = date.toLocaleDateString("sv-SE");
-      const count = isSmo ? tasks.filter((task) => {
-        if (!task.due) return false;
-        const due = new Date(task.due);
-        return due >= date && due < next;
-      }).length : upcomingVisits.filter((visit) => visit.scheduled_date?.slice(0, 10) === dayKey).length;
-      return {
-        label: date.toLocaleDateString("en-GB", { weekday: "long" }),
-        count,
-        today: date.toDateString() === today.toDateString(),
-      };
-    });
-  }, [isSmo, tasks, upcomingVisits]);
-
+  const totalToday = hospitalToday?.total ?? dashboard?.today.total ?? visitsToday.length;
+  const dayProgress = blank || totalToday === 0 ? 0 : completedToday / totalToday;
   const openVisit = (visit: TeamVisit) => {
     router.push({
       pathname: visit.source === "brief" ? "/(app)/clinical/brief-patient" : "/(app)/clinical/visit-detail",
@@ -187,13 +199,13 @@ export default function PiDashboard() {
 
   // A brief patient's visit or question opens in place, to be updated there; an older trial's patient opens their page.
   const [sheet, setSheet] = useState<SheetTarget | null>(null);
-  const [saved, setSaved] = useState<Saved | null>(null);
   const openAttention = (row: AttentionRow) => {
-    if (row.kind === "trial_access_request") { router.push({ pathname: "/(app)/org-admin/trial-access-requests", params: { tab: "others" } }); return; }
-    if (row.kind === "trial_access_allowed") { router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: row.trialId } }); return; }
+    if (row.kind === "schedule_confirm") { router.push({ pathname: "/(app)/sponsor/schedule-changes", params: { id: row.trialId || "" } }); return; }
+    if (row.kind === "team_request") { router.push({ pathname: "/(app)/clinical/team-request", params: { id: row.requestId || "" } }); return; }
+    // Only a patient's own PI and CRC open them; the hospital reads the whole list.
+    if (isSmo) { router.push("/(app)/clinical/action-board"); return; }
     if (row.brief && (row.visitKey || row.input)) {
       const [visit, n] = (row.visitKey || "").split("#");
-      setSaved(null);
       setSheet({ patientId: row.patientId, title: row.subject, subtitle: "", visit: visit || undefined, n: Number(n) || 1,
         input: row.input, inputName: row.input ? row.what : undefined });
       return;
@@ -209,7 +221,6 @@ export default function PiDashboard() {
       // The same sheet Needs attention opens; tapping the card itself still opens the full schedule.
       const at = briefVisitOf(visit.id);
       if (!at) { openVisit(visit); return; }
-      setSaved(null);
       setSheet({ patientId: at.patientId, title: visit.subject_label || "Participant", subtitle: "", visit: at.visit, n: at.n });
       return;
     }
@@ -233,12 +244,14 @@ export default function PiDashboard() {
     setSavingVisit(true);
     setVisitSaveError("");
     try {
-      const response = await api.patch(`/visit-instances/${editingVisit.id}`, patch);
+      const sent = withItsDay(patch, visitForm.dateISO, deviceToday());
+      const response = await reason.withReason((why) => api.patch(`/visit-instances/${editingVisit.id}`, { ...sent, reason: why }));
       const updated = response.data as TeamVisit;
       setUpcomingVisits(current => current.map(visit => visit.id === updated.id ? { ...visit, ...updated } : visit));
       setEditingVisit(null);
+      void loadDashboard();   // a patient who left has no later visits any more
     } catch (error: any) {
-      setVisitSaveError(error?.response?.data?.detail || "Couldn't save this visit update. Please try again.");
+      if (!(error instanceof NotSaid)) setVisitSaveError(error?.response?.data?.detail || "Couldn't save this visit update. Please try again.");
     } finally {
       setSavingVisit(false);
     }
@@ -264,36 +277,38 @@ export default function PiDashboard() {
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text maxFontSizeMultiplier={1.15} style={pi.eyebrowLight}>{user?.role === "site" ? "SITE · OPERATIONS" : isSmo ? "SMO · SITE MANAGEMENT" : "PRINCIPAL INVESTIGATOR"}</Text>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 }}>
-                  <Text maxFontSizeMultiplier={1.15} style={pi.heroTitle}>{firstName ? `Hi, ${isSmo ? firstName : `Dr. ${firstName}`}` : "Hello"}</Text>
+                  <Text maxFontSizeMultiplier={1.15} style={pi.heroTitle}>{firstName ? `Hi, ${firstName}` : "Hello"}</Text>
                   <Sun size={20} color="rgba(255,255,255,0.80)" />
                 </View>
               </View>
+              <OfflineSign size={40} />
               <Pressable testID="pi-bell" onPress={() => router.push("/(app)/notifications")} style={pi.iconBtn}>
                 <Bell size={20} color={C.primaryFg} />
                 {unread != null && unread > 0 && (
-                  <View style={pi.bellBadge}><Text style={pi.bellBadgeText}>{unread > 9 ? "9+" : unread}</Text></View>
+                  <View style={pi.bellBadge}><Text style={pi.bellBadgeText}>{unread}</Text></View>
                 )}
               </Pressable>
               <Pressable testID="pi-avatar" onPress={() => router.push("/(app)/clinical/profile")} style={pi.iconBtn}>
                 <Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 13 }}>{initials}</Text>
               </Pressable>
             </View>
+            <MessageAnchor />
             <View style={pi.dayDeck}>
               <Ring value={dayProgress} size={84} stroke={7}>
                 <Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 22, lineHeight: 24, fontVariant: ["tabular-nums"] }}>
-                  {loading ? "–" : isSmo ? reviews.length : `${completedToday}/${visitsToday.length}`}
+                  {blank ? "–" : `${completedToday}/${totalToday}`}
                 </Text>
                 <Text style={{ color: "rgba(255,255,255,0.70)", fontSize: 8, fontWeight: "700", letterSpacing: 1.4, marginTop: 2 }}>
-                  {isSmo ? "REVIEWS" : "VISITS"}
+                  VISITS
                 </Text>
               </Ring>
               <View style={{ flex: 1, minWidth: 0, marginLeft: 16 }}>
                 <Text maxFontSizeMultiplier={1.15} style={pi.eyebrowLight}>{todayLabel.toUpperCase()}</Text>
                 <Text maxFontSizeMultiplier={1.15} style={pi.heroSubtitle}>{isSmo ? "Your network today" : "Your review queue"}</Text>
                 <View style={{ flexDirection: "row", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-                  <View style={pi.heroChip}><ListTodo size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{loading ? "–" : (dashboard?.today.pending ?? tasks.length)} pending</Text></View>
+                  <View style={pi.heroChip}><ListTodo size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : (dashboard?.today.pending ?? tasks.length)} pending</Text></View>
                   <View style={[pi.heroChip, !loading && overdueVisits.length > 0 && { backgroundColor: "rgba(194,48,48,0.30)" }]}>
-                    <AlertTriangle size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{loading ? "–" : (dashboard?.today.overdue ?? overdueVisits.length)} overdue</Text>
+                    <AlertTriangle size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : (dashboard?.today.overdue ?? overdueVisits.length)} overdue</Text>
                   </View>
                 </View>
               </View>
@@ -305,14 +320,15 @@ export default function PiDashboard() {
           {!!loadError && <DashboardError message={loadError} onRetry={loadDashboard} />}
           {/* Stat tiles */}
           <DashboardReveal delay={40} style={{ flexDirection: "row", gap: 7 }}>
-            <Stat compact icon={FileText} iconColor={C.info} iconBg="rgba(45,108,181,0.12)" glow="rgba(45,108,181,0.20)" value={loading ? null : trials.length} label="Total Trials" onPress={() => router.push("/(app)/clinical/my-trials")} />
-            <Stat compact icon={Stethoscope} iconColor={C.accent} iconBg="rgba(11,128,116,0.15)" glow="rgba(11,128,116,0.20)" value={loading ? null : sponsorCount} label="Sponsors" onPress={() => router.push("/(app)/clinical/sponsors")} />
-            <Stat compact icon={Users} iconColor={C.violet} iconBg="rgba(94,77,178,0.12)" glow="rgba(94,77,178,0.20)" value={loading ? null : patients.length} label="Patients" onPress={() => router.push("/(app)/clinical/patients")} />
-            <Stat compact icon={Home} iconColor={C.success} iconBg="rgba(30,122,70,0.14)" glow="rgba(30,122,70,0.18)" value={loading ? null : siteTotal} label="Sites" onPress={() => router.push("/(app)/clinical/sites")} />
+            <Stat compact icon={FileText} iconColor={C.info} iconBg="rgba(45,108,181,0.12)" glow="rgba(45,108,181,0.20)" value={blank ? null : trials.length} label="Total Trials" onPress={() => router.push("/(app)/clinical/my-trials")} />
+            <Stat compact icon={Stethoscope} iconColor={C.accent} iconBg="rgba(11,128,116,0.15)" glow="rgba(11,128,116,0.20)" value={blank ? null : sponsorCount} label="Sponsors" onPress={() => router.push("/(app)/clinical/sponsors")} />
+            <Stat compact icon={Users} iconColor={C.violet} iconBg="rgba(94,77,178,0.12)" glow="rgba(94,77,178,0.20)" value={blank ? null : patients.length} label="Patients" onPress={() => router.push("/(app)/clinical/patients")} />
+            <Stat compact icon={Home} iconColor={C.success} iconBg="rgba(30,122,70,0.14)" glow="rgba(30,122,70,0.18)" value={blank ? null : siteTotal} label="Sites" onPress={() => router.push("/(app)/clinical/sites")} />
           </DashboardReveal>
 
+          <ReviewCard />
           {/* Needs attention: the 3 most urgent patients; "See all" has the rest */}
-          {!isSmo && (loading || dashboard) && (
+          {(loading || (isSmo ? hospitalTasks : dashboard)) && (
             <>
               <Section label="NEEDS ATTENTION" action={!loading && attention.total > 0 ? (
                 <Pressable testID="attention-see-all" accessibilityRole="button" hitSlop={12} onPress={() => router.push("/(app)/clinical/action-board")}>
@@ -326,78 +342,63 @@ export default function PiDashboard() {
           {/* Quick actions */}
           <Section label="QUICK ACTIONS" />
           <View style={{ flexDirection: "row", gap: 10 }}>
-            {(isSmo || loading || dashboard?.capabilities.can_create_trial) && <QA
+            {(isSmo ? user?.org_admin : loading || dashboard?.capabilities.can_create_trial) && <QA
               icon={FilePlus2}
               bg={C.info}
               iconColor="#FFFFFF"
               label="New Trial"
-              onPress={() => router.push(isSmo ? (user?.role === "site" ? "/(app)/org-admin/site" : "/(app)/org-admin/smo") : "/(app)/sponsor/add-trial")}
+              onPress={() => router.push("/(app)/sponsor/add-trial")}
               testID="qa-new-trial"
             />}
             {(isSmo || loading || dashboard?.capabilities.can_add_patient) && <QA icon={UserPlus} gradient label="Add Patient" onPress={() => router.push("/(app)/clinical/add-patient")} testID="qa-add-patient" />}
-            {/* A PI has the Needs attention block above instead. */}
-            {isSmo && <QA icon={ListTodo} bg={C.accent} iconColor="#FFFFFF" label="Needs Attention" onPress={() => router.push("/(app)/clinical/action-board")} testID="qa-action-board" />}
           </View>
 
+          {(loading || loaded) && <>
           <Section label="THIS WEEK" action={
-            <Pressable onPress={() => router.push({ pathname: "/(app)/clinical/team-calendar", params: { role: "pi" } } as any)}>
+            <Pressable testID="view-week" onPress={() => router.push({ pathname: "/(app)/clinical/team-calendar", params: { role: navRole, initialView: "week" } } as any)}>
               <Text style={{ color: C.info, fontSize: 13, fontWeight: "700" }}>View week</Text>
             </Pressable>
           } />
-          <WeekLoadChart days={weekLoad} />
+          <WeekLoadChart counts={dayCounts} />
 
           {/* Upcoming visits */}
           <Section label="UPCOMING VISITS" action={
             <Text style={{ fontSize: 11, fontWeight: "700", color: C.muted, fontVariant: ["tabular-nums"] }}>
-              {isSmo ? `${tasks.filter(task => task.type === "visit_today").length} TODAY` : `${upcomingVisits.filter(visit => visit.status === "completed").length}/${upcomingVisits.length} DONE`}
+              {isSmo ? `${dayCounts[todayIso] || 0} TODAY` : `${upcomingVisits.filter(visit => visit.status === "completed").length}/${upcomingVisits.length} DONE`}
             </Text>
           } />
           <View style={{ gap: 10 }}>
             {loading && <LoadingCard />}
-            {!loading && (isSmo ? patients : upcomingVisits).length === 0 && <EmptyCard text="No upcoming visits this week" />}
-            {!loading && isSmo && patients.slice(0, 3).map((p: any) => (
-              <Pressable
-                key={p.id}
-                testID={`upcoming-visit-${p.id}`}
-                onPress={() => isSmo
-                  ? p.trial_id && router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: p.trial_id } })
-                  : router.push({ pathname: "/(app)/clinical/visit-detail", params: { id: p.patient_id } })}
-              >
-                <View style={pi.patientCard}>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-                    <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: C.secondary, alignItems: "center", justifyContent: "center" }}>
-                      <Text style={{ color: C.primary, fontWeight: "700", fontSize: 13 }}>{isSmo ? p.avatar_initials : p.patient_initials}</Text>
-                    </View>
-                    <View style={{ flex: 1, minWidth: 0 }}>
-                      <Text style={{ color: C.fg, fontSize: 15, fontWeight: "700" }}>
-                        {isSmo ? p.subject_id : `${p.subject_label || "Subject"} · ${p.patient_initials || "P"}`}
-                      </Text>
-                      <Text style={{ color: C.muted, fontSize: 12, marginTop: 2 }}>
-                        {isSmo
-                          ? [p.site, p.pi_name].filter(Boolean).join(" · ")
-                          : [
-                              p.protocol_id,
-                              p.name,
-                              p.scheduled_date
-                                ? new Date(p.scheduled_date).toLocaleString("en-GB", { weekday: "short", hour: "numeric", minute: "2-digit" })
-                                : "",
-                            ].filter(Boolean).join(" · ")}
-                      </Text>
-                      {!isSmo && p.crc_name ? (
-                        <Text style={{ color: C.info, fontSize: 11, marginTop: 4, fontWeight: "600" }}>
-                          Responsible CRC: {p.crc_name}
+            {!loading && (isSmo ? nextVisits : upcomingVisits).length === 0 && <EmptyCard text={isSmo ? "No upcoming visits" : "No upcoming visits this week"} />}
+            {!loading && isSmo && nextVisits.map((visit) => {
+              const when = shortDay(visit.scheduled_date, todayIso);
+              const isToday = when === "Today";
+              return (
+                <Pressable
+                  key={visit.id}
+                  testID={`upcoming-visit-${visit.id}`}
+                  onPress={() => visit.trial_id && router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: visit.trial_id } })}
+                >
+                  <View style={pi.patientCard}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+                      <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: C.secondary, alignItems: "center", justifyContent: "center" }}>
+                        <Text style={{ color: C.primary, fontWeight: "700", fontSize: 13 }}>{visit.patient_initials}</Text>
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={{ color: C.fg, fontSize: 15, fontWeight: "700" }}>{visit.subject_label}</Text>
+                        <Text style={{ color: C.fg, fontSize: 12, marginTop: 2 }}>{visit.name || "Visit"}</Text>
+                        <Text style={{ color: C.muted, fontSize: 12, marginTop: 2 }} numberOfLines={2}>
+                          {[visit.pi_name, visit.trial_title || visit.protocol_id].filter(Boolean).join(" · ")}
                         </Text>
-                      ) : null}
-                    </View>
-                    <View style={{ paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, backgroundColor: p.status === "completed" ? "rgba(30,122,70,0.18)" : p.scheduled_date?.slice(0, 10) === todayIso ? "rgba(11,128,116,0.20)" : "rgba(45,108,181,0.12)" }}>
-                      <Text style={{ color: p.status === "completed" ? C.success : p.scheduled_date?.slice(0, 10) === todayIso ? C.accentFg : C.info, fontSize: 11, fontWeight: "700" }}>
-                        {p.status === "completed" ? "Done" : p.scheduled_date?.slice(0, 10) === todayIso ? "Today" : "Upcoming"}
-                      </Text>
+                      </View>
+                      <View style={{ paddingHorizontal: 10, paddingVertical: 3, borderRadius: 999, backgroundColor: isToday ? "rgba(11,128,116,0.20)" : "rgba(45,108,181,0.12)" }}>
+                        <Text style={{ color: isToday ? C.accentFg : C.info, fontSize: 11, fontWeight: "700" }}>{when}</Text>
+                      </View>
                     </View>
                   </View>
-                </View>
-              </Pressable>
-            ))}
+                </Pressable>
+              );
+            })}
             {!loading && !isSmo && <UpcomingVisitTimeline visits={upcomingVisits.slice(0, 4)} todayIso={todayIso} onUpdate={openVisitUpdate} onOpen={openVisit} />}
           </View>
 
@@ -477,7 +478,7 @@ export default function PiDashboard() {
             {loading && <LoadingCard />}
             {!loading && trials.length === 0 && <EmptyCard text="No trials assigned yet" />}
             {!loading && latestTrials.map(tr => {
-              const status = tr.status ? tr.status.charAt(0).toUpperCase() + tr.status.slice(1) : "Active";
+              const status = trialStatus(tr), quiet = status === "Archived";
               return (
                 <Pressable key={tr.id} testID={`trial-${tr.id}`} onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: tr.id } })}>
                   <View style={pi.trialPanel}>
@@ -487,8 +488,8 @@ export default function PiDashboard() {
                         <Text style={{ fontFamily: "monospace" as any, fontSize: 11, fontWeight: "700", color: C.primary }}>{tr.protocol_id}</Text>
                       </View>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: "rgba(30,122,70,0.15)" }}>
-                          <Text style={{ fontSize: 11, fontWeight: "700", color: C.success }}>{status}</Text>
+                        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: quiet ? C.surface : "rgba(30,122,70,0.15)" }}>
+                          <Text testID={`trial-status-${tr.id}`} style={{ fontSize: 11, fontWeight: "700", color: quiet ? C.muted : C.success }}>{status}</Text>
                         </View>
                         <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: C.surface, alignItems: "center", justifyContent: "center" }}>
                           <ArrowUpRight size={14} color="rgba(85,98,117,0.7)" />
@@ -511,16 +512,16 @@ export default function PiDashboard() {
               </Pressable>
             )}
           </View>
+          </>}
         </View>
       </ScrollView>
 
       <PiBottomNav active="dashboard" calendarRole={navRole} role={navRole} />
-      {!!saved && !sheet && <SavedToast saved={saved} onDone={() => setSaved(null)} bottom={100} />}
       {!!sheet && (
         <VisitSheet
           target={sheet}
           onClose={() => setSheet(null)}
-          onSaved={(result, close) => { setSaved(result); if (close) setSheet(null); void loadDashboard(); }}
+          onSaved={(result, close) => { say(result.title, { detail: result.detail }); if (close) setSheet(null); void loadDashboard(); }}
           onFullSchedule={() => { const id = sheet.patientId; setSheet(null); router.push({ pathname: "/(app)/clinical/brief-patient", params: { id } }); }}
         />
       )}
@@ -533,6 +534,7 @@ export default function PiDashboard() {
         onChange={setVisitForm}
         onClose={() => !savingVisit && setEditingVisit(null)}
         onSave={saveVisitUpdate}
+        card={reason.card()}
       />
     </View>
   );
@@ -573,13 +575,15 @@ function UpcomingVisitTimeline({
                     {isToday ? <View style={pi.todayBadge}><Text style={pi.todayBadgeText}>VISIT IS TODAY</Text></View> : null}
                   </View>
                   <Text style={pi.visitMeta}>{[visit.protocol_id, visit.name].filter(Boolean).join(" · ") || "Scheduled visit"}</Text>
-                  <Text style={pi.visitMeta}>{visit.scheduled_date ? new Date(visit.scheduled_date).toLocaleString("en-GB", visit.source === "brief"
+                  <Text style={pi.visitMeta}>{visit.scheduled_date ? new Date(visit.scheduled_date).toLocaleString("en-GB", !hasTime(visit)
                     ? { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }
                     : { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "Date to be confirmed"}</Text>
                   {(visit as any).crc_name ? <Text style={pi.visitCrc}>CRC: {(visit as any).crc_name}</Text> : null}
                 </View>
                 {completed ? (
                   <View style={pi.doneVisitBadge}><CheckCircle2 size={13} color={C.success} /><Text style={pi.doneVisitText}>Done</Text></View>
+                ) : visit.status === "missed" ? (
+                  <View style={[pi.doneVisitBadge, { backgroundColor: "rgba(194,48,48,0.12)" }]}><Text style={[pi.doneVisitText, { color: C.destructive }]}>Missed</Text></View>
                 ) : actionable ? (
                   <Pressable testID={`update-${visit.id}`} onPress={(event) => { event.stopPropagation(); onUpdate(visit); }} style={pi.updateVisitButton}>
                     <Text style={pi.updateVisitText}>Update</Text>
@@ -603,6 +607,7 @@ function VisitUpdateSheet({
   onChange,
   onClose,
   onSave,
+  card,
 }: {
   visit: TeamVisit | null;
   trial: any;
@@ -612,6 +617,8 @@ function VisitUpdateSheet({
   onChange: React.Dispatch<React.SetStateAction<{ dateISO: string; status: string; note: string }>>;
   onClose: () => void;
   onSave: () => void;
+  /** Why a saved, late or missed visit: drawn over this sheet. */
+  card?: React.ReactNode;
 }) {
   return (
     <Modal visible={!!visit} transparent animationType="slide" onRequestClose={onClose}>
@@ -649,6 +656,7 @@ function VisitUpdateSheet({
               return <Pressable key={option.value} testID={`visit-status-${option.value}`} onPress={() => onChange(current => ({ ...current, status: option.value }))} style={[pi.statusOption, selected && pi.statusOptionSelected]}><Text style={[pi.statusOptionText, selected && pi.statusOptionTextSelected]}>{option.label}</Text></Pressable>;
             })}
           </View>
+          {!!endsStudy(form.status) && <View style={pi.endsBox}><Text testID="visit-ends-study" style={pi.endsText}>{endsStudy(form.status)}</Text></View>}
           <Text style={[pi.fieldLabel, { marginTop: 14 }]}>Remarks</Text>
           <TextInput testID="visit-update-note" value={form.note} onChangeText={(note) => onChange(current => ({ ...current, note }))} placeholder="Add any notes about this visit…" placeholderTextColor={C.muted} multiline textAlignVertical="top" style={[pi.sheetInput, pi.noteInput]} />
           <View style={pi.sheetActions}>
@@ -657,6 +665,7 @@ function VisitUpdateSheet({
           </View>
         </ScrollView>
       </View>
+      {card}
     </Modal>
   );
 }
@@ -665,31 +674,15 @@ function SheetContext({ label, value }: { label: string; value: string }) {
   return <View style={{ flex: 1, minWidth: 0 }}><Text style={pi.contextLabel}>{label}</Text><Text numberOfLines={1} style={pi.contextValue}>{value}</Text></View>;
 }
 
-function WeekLoadChart({ days }: { days: { label: string; count: number; today: boolean }[] }) {
-  const total = days.reduce((sum, day) => sum + day.count, 0);
-  const todayIndex = Math.max(0, days.findIndex((day) => day.today));
-  const now = new Date();
-  const timeline = Array.from({ length: 21 }, (_, index) => {
-    // Start with the two preceding days, today, and the next four days.
-    // The remaining dates stay available by horizontal swipe.
-    const offset = index - 2;
-    const source = days[todayIndex + offset];
-    const date = new Date(now);
-    date.setDate(now.getDate() + offset);
-    return {
-      key: deviceToday(date),
-      date,
-      count: source?.count || 0,
-      today: offset === 0,
-      label: date.toLocaleDateString("en-US", { weekday: "short" }),
-    };
-  });
+function WeekLoadChart({ counts }: { counts: Record<string, number> }) {
+  const timeline = weekStrip(counts);
+  const { total, busiest } = weekSummary(timeline);
   return (
     <View style={pi.weekCard}>
       <View style={pi.weekHeader}>
         <View>
-          <Text style={pi.weekTitle}>Site-wise schedule</Text>
-          <Text style={pi.weekSubtitle}>{total ? `Busiest: ${days.reduce((best, day) => day.count > best.count ? day : best, days[0]).label}` : "No visits this week"}</Text>
+          <Text style={pi.weekTitle}>Visits per day</Text>
+          <Text style={pi.weekSubtitle}>{busiest ? `Busiest: ${busiest}` : "No visits this week"}</Text>
         </View>
         <View style={pi.visitPill}><Text style={pi.visitPillText}>{total} visit{total === 1 ? "" : "s"}</Text></View>
       </View>
@@ -702,7 +695,7 @@ function WeekLoadChart({ days }: { days: { label: string; count: number; today: 
             </View>
             <Text style={[pi.scheduleCount, day.today && pi.scheduleCountToday]}>{day.count}</Text>
             <Text style={[pi.scheduleDate, day.today && pi.scheduleDateToday]}>{day.date.getDate()}</Text>
-            <Text style={[pi.scheduleLabel, day.today && pi.scheduleLabelToday]}>{day.label}</Text>
+            <Text style={[pi.scheduleLabel, day.today && pi.scheduleLabelToday]}>{day.date.toLocaleDateString("en-US", { weekday: "short" })}</Text>
           </View>;
         })}
       </ScrollView>
@@ -723,11 +716,11 @@ function DashboardError({ message, onRetry }: { message: string; onRetry: () => 
     <View style={pi.errorCard}>
       <AlertTriangle size={18} color={C.destructive} />
       <View style={{ flex: 1 }}>
-        <Text style={pi.errorTitle}>Dashboard couldn’t load</Text>
+        <Text style={pi.errorTitle}>Couldn’t load</Text>
         <Text style={pi.errorCopy}>{message}</Text>
       </View>
       <Pressable testID="pi-dashboard-retry" onPress={onRetry} style={pi.retryButton}>
-        <Text style={pi.retryText}>Retry</Text>
+        <Text style={pi.retryText}>Try again</Text>
       </Pressable>
     </View>
   );
@@ -839,7 +832,7 @@ const pi = StyleSheet.create({
   scheduleLabelToday: { color: C.primary, fontWeight: "800" },
   patientCard: { backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border, padding: 14, shadowColor: "#0F1B2D", shadowOpacity: 0.04, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
   reviewCard: { flex: 1, backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border, padding: 14, marginBottom: 12, shadowColor: "#0F1B2D", shadowOpacity: 0.04, shadowRadius: 4, shadowOffset: { width: 0, height: 1 }, elevation: 1 },
-  errorCard: { marginBottom: 12, padding: 13, flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 16, borderWidth: 1, borderColor: "rgba(194,48,48,0.28)", backgroundColor: "rgba(194,48,48,0.08)" },
+  errorCard: { marginBottom: 12, padding: 13, flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 16, borderWidth: 1, borderColor: "#EFC4C4", backgroundColor: "#FCF1F1" },
   errorTitle: { color: C.destructive, fontSize: 13, fontWeight: "700" },
   errorCopy: { marginTop: 2, color: C.muted, fontSize: 11 },
   retryButton: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: C.destructive },
@@ -890,6 +883,8 @@ const pi = StyleSheet.create({
   statusOptionSelected: { backgroundColor: C.primary, borderColor: C.primary },
   statusOptionText: { color: C.muted, fontSize: 10, fontWeight: "700" },
   statusOptionTextSelected: { color: C.primaryFg },
+  endsBox: { marginTop: 12, padding: 11, borderRadius: 12, backgroundColor: "#FFF4DC" },
+  endsText: { color: "#7A4B00", fontSize: 12.5, lineHeight: 18, fontWeight: "600" },
   noteInput: { height: 82, paddingTop: 10 },
   sheetActions: { flexDirection: "row", gap: 10, marginTop: 18 },
   cancelSheetButton: { flex: 1, height: 44, borderRadius: 22, borderWidth: 1, borderColor: C.border, alignItems: "center", justifyContent: "center" },

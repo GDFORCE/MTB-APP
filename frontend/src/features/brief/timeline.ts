@@ -18,8 +18,17 @@ export type BOutline = {
   events: { id: string; name: string; trigger: string; changes_dates: boolean; effects: { case: string; effect: string }[];
             inputs?: string[]; pages?: number[] }[];
   inputs: BInput[];
-  activities: { activity: string; variant: string | null; visits: string[] }[];
+  activities: { activity: string; variant: string | null; visits: string[]; condition?: string | null }[];
+  /** What the protocol allows a patient who did not pass screening: its events, and the answers that keep them in. */
+  screeningAgain?: { events: BAgainEvent[]; answers: BAgainAnswer[] };
 };
+/** An event that screens or tests the patient again. `times` and `afterDays` only when the protocol says them. */
+export type BAgainEvent = { event: string; name: string; text: string; pages: number[]; dateInput: string | null; times: number | null; afterDays: number | null };
+/** `event`: the answer says the same as this event of the protocol ("rescreen"), so giving it asks for the new day. */
+export type BAgainAnswer = { input: string; value: string; text: string; pages: number[]; event?: string | null };
+/** An earlier screening that was put aside when the patient was screened again. */
+export type BAgain = { event: string; name: string; date: string; failed?: string | null; how?: string | null;
+  visits: { name: string; date: string; status: string }[]; answers: { name: string; value: unknown; date: string }[] };
 /** A protocol rule that concerns a visit and its state for this patient (from the server's template):
  * met = applied here, not_met = its condition is false, waiting = an input it needs is missing, always = applies to
  * everyone, not_shown = the template did not report it (a gap in the template, shown so it is never hidden). */
@@ -31,6 +40,8 @@ export type BRow = {
   iso?: string | null;
   /** Protocol pages the visit was read from (protocol view only), shown faintly as "p. 12, 14". */
   pages?: number[];
+  /** The simple name the patient reads instead of the protocol's. */
+  plain?: string;
   /** A phone / remote contact: the row shows a phone symbol (a site visit shows nothing). */
   remote?: boolean;
 };
@@ -38,10 +49,18 @@ export type BSection = { key: string; label: string; range: string; rows: BRow[]
 export type BEntry = {
   visit: string; n?: number; name?: string; status: string; date?: string | null; earliest?: string | null;
   latest?: string | null; waiting?: string | null; because?: string; activities?: string[]; conditions?: BCondition[];
+  /** The simple name and words the patient reads. */
+  plain?: string; what?: string;
+  /** The same tests with who gets them, for staff only. */
+  tests?: string[];
 };
-export type BResult = { asOf: string; visits: BEntry[]; ended?: { date?: string | null; why?: string } | null; error?: string; notes?: string[];
+export type BResult = { asOf: string; left?: { how: string; date: string } | null; completedOn?: string; lastMissedOn?: string; visits: BEntry[]; ended?: { date?: string | null; why?: string } | null; error?: string; notes?: string[];
   /** Inputs this patient will not be asked (another arm's or path's questions), from the template. */
   notAsked?: string[];
+  /** The earlier screenings of a patient who was screened again, oldest first. */
+  again?: BAgain[];
+  /** Taking part ended while the patient was still being screened. */
+  endedAtScreening?: boolean;
   /** What the schedule is waiting for, and which visits wait for it. */
   pending?: { input: string; neededFor?: string[] }[];
   /** Where this patient is asked an input staged at another schedule's visit, from the template. */
@@ -71,31 +90,61 @@ export function shortDate(iso?: string | null): string {
   return `${+d} ${MONTHS[+m - 1]}`;
 }
 
-/** The protocol's own timing for a visit's date column: "Wk 2" / "D15" / "D−28…" / "—". */
+/** The protocol's own timing for a visit's date column, in the unit the protocol uses and never converted (2026-12-27,
+ * owner; before, Day 29 was shown as "1 mo"): "Wk 2", "Day 15", "Day -21 to 0", "Month 6", or "". */
 export function nominal(v: BOutline["visits"][number]): string {
   const w = v.week != null && /^-?\d+(\.\d+)?$/.test(String(v.week).trim()) ? String(v.week).trim() : null;
   if (w != null) return `Wk ${w}`;
-  const d = v.day ?? v.day_from;
-  if (d != null) {
-    const pre = v.day == null ? "from " : "";
-    if (d < 28) return `${pre}Day ${d}`;
-    if (d < 360) return `${pre}${Math.round(d / 30.44)} mo`;
-    return `${pre}${Math.round(d / 365.25)} yr`;
+  if (v.day != null) return `Day ${v.day}`;
+  const range = dayRange(v);
+  if (range) {
+    // a range around the day the visit is named after ("Visit 1 (Day -14)", days -16 to -12) shows that day
+    const name = v.name.replace(/[−–]/g, "-");
+    const named = /\bday\s*-?\d+\s*(-|to|through|or|and|\/|,)\s*(day\s*)?-?\d/i.test(name) ? null : /\bday\s*(-?\d+)\b/i.exec(name);
+    const d = named ? +named[1] : null;
+    return d != null && v.day_from != null && v.day_to != null && d >= v.day_from && d <= v.day_to ? `Day ${d}` : range;
   }
-  const m = /month\s*(\d+)|(\d+)[\s-]*months?/i.exec(v.name);
-  return m ? `${m[1] || m[2]} mo` : "";
+  // "2 months after V11" counts from another visit: it is not a month of the study
+  if (/\b(after|post|before|since|prior|following|from)\b/i.test(v.name)) return "";
+  // "Visit 3 Month 1" is month 1: the number after the word comes first, "6-Month" only when there is none
+  const m = /\bmonth\s*(\d+)\b/i.exec(v.name) || /\b(\d+)[\s-]month\b/i.exec(v.name);
+  return m ? `Month ${m[1]}` : "";
+}
+
+/** The days a visit may take place on when the protocol gives a range: "Day -21 to 0", "from Day 30", "up to Day 0". */
+function dayRange(v: BOutline["visits"][number]): string {
+  if (v.day_from != null && v.day_to != null) return v.day_from === v.day_to ? `Day ${v.day_from}` : `Day ${v.day_from} to ${v.day_to}`;
+  return v.day_from != null ? `from Day ${v.day_from}` : v.day_to != null ? `up to Day ${v.day_to}` : "";
+}
+
+/** The line under a visit's name: its range of days, its window, or that the day is exact or not fixed. */
+function dayText(v: BOutline["visits"][number]): string {
+  const range = v.day == null ? dayRange(v) : "";
+  const shown = nominal(v);
+  return [range && range !== shown ? range : "", windowText(v)].filter(Boolean).join(" · ")
+    || (v.day != null || (range && !/to|from/.test(range)) ? "Exact day" : range ? "A range of days" : shown ? "" : "No fixed day");
 }
 
 function windowText(v: BOutline["visits"][number]): string {
-  if (v.window_before == null && v.window_after == null) return "";
+  if (!v.window_before && !v.window_after) return "";
   if (v.window_before === v.window_after) return `±${v.window_before} days`;
   return `−${v.window_before ?? 0}/+${v.window_after ?? 0} days`;
 }
 
+/** An assessment in readable words, its first letter a capital: "vital_signs" is "Vital signs". */
+export function plainName(name: string): string {
+  const text = name.replace(/[_\s]+/g, " ").trim();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A test with what the protocol says about who gets it: "Urine pregnancy test, only women who can become pregnant
+ * (footnote, p. 1)" (owner, 2026-12-28, no. 246). Without a stated condition only its name. */
+export const testName = (a: { activity: string; variant: string | null; condition?: string | null }) =>
+  plainName(a.activity) + (a.variant ? ` (${words(a.variant)})` : "") + (a.condition ? `, ${a.condition}` : "");
+
 /** What is done at a visit, as the patient view lists it ("4 assessments", tap to see them). */
 function assessments(o: BOutline, visit: string): string[] {
-  return [...new Set(o.activities.filter((a) => a.visits.includes(visit))
-    .map((a) => (a.variant ? `${a.activity} (${a.variant})` : a.activity)))];
+  return [...new Set(o.activities.filter((a) => a.visits.includes(visit)).map(testName))];
 }
 
 /** Inputs asked at a visit (their stage is that visit's id). An input that only records an event ("the day the
@@ -106,6 +155,32 @@ export function askedAt(o: BOutline, visit: string, notAsked: readonly string[] 
   const eventOnly = (i: BInput) => (i.triggers || []).length > 0 && (i.triggers || []).every((t) => events.has(t));
   // `moved`: where this patient is asked an input staged at another schedule's visit (the template's inputs_at)
   return o.inputs.filter((i) => (moved[i.id] ?? i.stage) === visit && !eventOnly(i) && !notAsked.includes(i.id));
+}
+
+/** When this patient is asked an input, so that a changed answer replaces the right one (record.changeInput): with each
+ * time its event was logged, at every visit it is asked at (a repeating visit, or the visits its note names), or once. */
+export function whenAsked(o: BOutline, result: Pick<BResult, "visits" | "askedAt"> | null | undefined, input: BInput,
+  inputs: Readonly<Record<string, readonly { value: unknown; date: string }[]>>): { kind: "once" | "visits" | "events" | "open"; days: string[] } {
+  const logged = o.events.filter((e) => e.inputs?.includes(input.id)).flatMap((e) => (inputs[e.id] ?? []).map((x) => String(x.value).slice(0, 10)));
+  if (logged.length) return { kind: "events", days: [...new Set(logged)].sort() };
+  if (input.stage === "initial") return { kind: "once", days: [] };
+  const at = new Set([result?.askedAt?.[input.id] ?? input.stage]);
+  const note = input.note || "";
+  const again = input.type !== "date" && /\basked\b|\bagain\b|\beach\b|\bevery\b/i.test(note);
+  if (again) {
+    const named = o.visits.map((v) => ({ id: v.id, at: note.search(new RegExp(`(?<![\\w.])${v.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\w)`)) }))
+      .map((v, i) => ({ ...v, i })).filter((v) => v.at >= 0);
+    for (const v of named) at.add(v.id);
+    // "asked at V3-V6" names the visits between them too
+    for (const a of named) for (const b of named) {
+      if (a.i < b.i && /^\s*(-|–|to)\s*$/.test(note.slice(a.at + a.id.length, b.at))) o.visits.slice(a.i, b.i).forEach((v) => at.add(v.id));
+    }
+  }
+  const days = (result?.visits ?? []).filter((e) => at.has(e.visit) && e.status !== "cancelled" && e.status !== "not_applicable")
+    .map((e) => (e.date || e.earliest || e.latest || "").slice(0, 10)).filter(Boolean);
+  if (new Set(days).size > 1) return { kind: "visits", days: [...new Set(days)].sort() };
+  const stage = o.visits.find((v) => v.id === input.stage);
+  return { kind: !stage || (again && !/^asked at \S+$/i.test(note.trim()) ) || at.size > 1 || repeats(stage.note) ? "open" : "once", days: [] };
 }
 
 /** The first warning the template put on a visit (a date entered outside its window or out of order, a window that
@@ -140,14 +215,14 @@ export function protocolSections(o: BOutline): BSection[] {
     // A site visit says nothing about its mode; a phone/remote one gets a phone symbol (`remote`); any other mode is named.
     const site = v.mode === "onsite" || !v.mode || /not specified|site|clinic|hospital/i.test(v.mode);
     const meta = [isPhone(v.mode) || site ? "" : capital(v.mode),
-      windowText(v) || (v.day == null && v.day_from == null ? "No fixed day" : "Exact day")]
+      dayText(v)]
       .filter(Boolean).join(" · ");
     const tags: BTag[] = [];
     if (done.length) tags.push({ text: plural(done.length, "assessment"), tone: "green", list: done });
     if (repeats(v.note)) tags.push({ text: "Repeats", tone: "green" });
     const asked = o.decisions.filter((x) => x.at === v.id && x.changes_dates).length;
     if (asked) tags.push({ text: `${asked} decision${asked === 1 ? "" : "s"} here`, tone: "violet" });
-    const noDay = v.day == null && v.day_from == null && !nominal(v);
+    const noDay = !nominal(v);
     sec.rows.push({ key: v.id, visit: v.id, n: 1, day: nominal(v), mon: "", year: null, name: `${v.id} · ${v.name}`, meta,
       why: null, dot: noDay ? "wait" : repeats(v.note) ? "repeat" : isPhone(v.mode) ? "phone" : "site", tags, inputs: askedAt(o, v.id),
       pages: v.pages || [], remote: isPhone(v.mode) });
@@ -155,8 +230,9 @@ export function protocolSections(o: BOutline): BSection[] {
   for (const sec of sections) {
     const visits = sec.rows.filter((r) => r.visit);
     const dated = visits.filter((r) => r.day);
-    const span = !dated.length ? "" : dated.length === 1 || dated[0].day === dated[dated.length - 1].day ? dated[0].day
-      : `${dated[0].day} – ${dated[dated.length - 1].day}`;
+    const [first, last] = [dated[0]?.day ?? "", dated[dated.length - 1]?.day ?? ""];
+    const span = dated.length < 2 || first === last ? first
+      : `${first.replace(/^(Day -?\d+) to .*/, "$1")} – ${last.replace(/^Day -?\d+ to /, "Day ")}`;
     sec.range = visits.length ? [span, plural(visits.length, "visit")].filter(Boolean).join(" · ") : "";
   }
   const anytime = o.decisions.filter((d) => d.at === "any" && d.changes_dates);
@@ -168,11 +244,35 @@ export function protocolSections(o: BOutline): BSection[] {
   return sections;
 }
 
+// Which events of a protocol end the patient's schedule, read from what the brief says each one does. Before 2026-12-27
+// any "end" counted, also inside "suspend", "extend" or "depending on".
+const WHO = "(all|the|any|their|his|her|subject|participant|patient|study|future|further|scheduled|remaining|ordinary|routine|dosing|treatment and|and)";
+const DRUG = "(?! (drug|medication|treatment|agent|dos))";
+
+const ENDS = [
+  `\\b(leaves?|left|removed from|withdrawn from|withdraws? from|discontinued from|exits?) (the )?(study|trial|pms)\\b${DRUG}`,
+  `\\bremoved? (the )?(patient|subject|participant)s? from (the )?(study|trial)\\b${DRUG}`,
+  `\\b(end|stop|discontinue|terminate)s?( ${WHO})* (participation|follow-?ups?|visits?|study|trial|schedule)\\b${DRUG}`,
+  "\\b(participation|follow-?ups?|visits|study|trial|schedule)( \\([^)]*\\))? (then )?(ends?|stops?|is discontinued|is over|are discontinued)\\b",
+  "\\b(patient|subject|participant)s?( is| are)?( considered)? (withdrawn|a drop-?out)\\b(?! from (the )?(study )?(drug|medication|treatment))",
+  // Later cycle or treatment visits cancelled is a stopped treatment, not the end of the schedule.
+  "\\b(every|all|remaining|later|scheduled)\\b(?![^.;]{0,60}\\b(cycles?|treatment|dosing|infusion)\\b)[^.;]{0,60}\\bvisits?\\b[^.;]{0,90}\\bcancelled\\b",
+  "(?<!treatment )\\bvisits? (and (contacts?|calls?) )?(not (yet )?(done|attended)|after)\\b[^.;]{0,60}\\b(cancelled|not done|do not happen)\\b",
+  "\\bno (further|later|more|study) (study )?(follow-?up |clinic )?(visits?|follow-?up)\\b",
+  "^ends?$",
+].map((p) => new RegExp(p));
+
+/** Does this effect (all its cases together) end the schedule? */
+export function endsSchedule(effect: string): boolean {
+  const text = effect.toLowerCase().replace(/\bincl\./g, "incl").trim();
+  return ENDS.some((p) => p.test(text));
+}
+
 /** "If something happens": each event and what it does to the schedule. */
 export function eventRows(o: BOutline): { id: string; name: string; what: string; tag: BTag; pages: number[] }[] {
   return o.events.map((e) => {
     const text = e.effects.map((x) => x.effect).join(" ").toLowerCase();
-    const tag: BTag = /end|withdraw|discontinu|stop.*(study|participation)|terminat/.test(text) ? { text: "Ends schedule", tone: "red" }
+    const tag: BTag = endsSchedule(text) ? { text: "Ends schedule", tone: "red" }
       : /add|extra|new visit|unscheduled/.test(text) ? { text: "Adds visits", tone: "green" }
       : e.changes_dates ? { text: "Changes dates", tone: "amber" } : { text: "Dates unchanged", tone: "grey" };
     return { id: e.id, name: plain(e.name, 50), what: plain(e.effects[0]?.effect || e.trigger, 90), tag, pages: e.pages || [] };
@@ -208,9 +308,16 @@ export function inLine<T>(entries: T[], day: (e: T) => string, hint: (e: T) => s
     .map(({ e }) => e);
 }
 
+/** "2 of 5 visits done"; cancelled visits are said apart, never counted as visits still to do. */
+export function doneText({ done, total, cancelled }: { done: number; total: number; cancelled: number }): string {
+  const text = cancelled && done === total ? `${done} visit${done === 1 ? "" : "s"} done` : `${done} of ${total} visits done`;
+  return cancelled ? `${text}, ${cancelled} cancelled` : text;
+}
+
 /** One patient's schedule (dates from the server's template) in the same sections, with the next visit highlighted,
- * overdue in red, waiting ones dashed, cancelled struck through, and the inputs asked at each visit after it. */
-export function patientSections(o: BOutline, result: BResult): { sections: BSection[]; next: BRow | null; done: number; total: number } {
+ * overdue in red, waiting ones dashed, cancelled struck through, and the inputs asked at each visit after it. `answers` are
+ * the answers already given: those questions are not counted as still to answer. */
+export function patientSections(o: BOutline, result: BResult, answers: Record<string, readonly unknown[]> = {}): { sections: BSection[]; next: BRow | null; done: number; total: number; cancelled: number } {
   const asOf = result.asOf;
   const live = (result.visits || []).filter((e) => e.status !== "not_applicable");
   const day = (e: BEntry) => e.date || e.earliest || e.latest || "";
@@ -235,10 +342,11 @@ export function patientSections(o: BOutline, result: BResult): { sections: BSect
       : overdue ? "Overdue" : !iso ? "Waiting" : "", win]
       .filter(Boolean).join(" · ");
     const tags: BTag[] = [];
-    if ((e.activities || []).length) tags.push({ text: plural((e.activities || []).length, "assessment"), tone: "green", list: e.activities || [] });
+    const tests = e.tests ?? e.activities ?? [];
+    if (tests.length) tags.push({ text: plural(tests.length, "assessment"), tone: "green", list: tests });
     const notAsked = result.notAsked || [];
     const moved = result.askedAt || {};
-    const qs = (e.n ?? 1) === 1 && e.status !== "done" && e.status !== "cancelled" ? askedAt(o, e.visit, notAsked, moved).length : 0;
+    const qs = (e.n ?? 1) === 1 && e.status !== "done" && e.status !== "cancelled" ? askedAt(o, e.visit, notAsked, moved).filter((i) => !answers[i.id]?.length).length : 0;
     if (qs) tags.push({ text: `${qs} to answer`, tone: "amber" });
     // Protocol rules stay on the row (events offered at a visit come from them) but are not shown to site staff.
     const conds = e.conditions || [];
@@ -247,7 +355,7 @@ export function patientSections(o: BOutline, result: BResult): { sections: BSect
     if (e.status === "cancelled") tags.length = 0;
     const row: BRow = { key: `${e.visit}#${e.n ?? 1}`, visit: e.visit, n: e.n ?? 1, day: d ? String(+d) : "?",
       mon: m ? MONTHS[+m - 1] : "", year: y && y !== asOf.slice(0, 4) ? y : null,
-      name: (e.name || v?.name || e.visit) + ((e.n ?? 1) > 1 ? ` (${e.n})` : ""), meta, remote: isPhone(v?.mode || ""),
+      name: (e.name || v?.name || e.visit) + ((e.n ?? 1) > 1 ? ` (${e.n})` : ""), meta, plain: e.plain, remote: isPhone(v?.mode || ""),
       why: warning ? capital(warning) : plain(!iso && e.waiting && e.status !== "cancelled" ? e.waiting : "", 60) || null, dot, tags,
       // A cancelled visit asks nothing: its questions only mattered if it took place.
       inputs: (e.n ?? 1) === 1 && e.status !== "cancelled" ? askedAt(o, e.visit, notAsked, moved) : [], conditions: conds, iso: iso ? iso.slice(0, 10) : null };
@@ -259,7 +367,8 @@ export function patientSections(o: BOutline, result: BResult): { sections: BSect
     const label = (r: BRow) => `${r.day} ${r.mon}${r.year ? ` ${r.year}` : ""}`;
     sec.range = !dated.length ? "dates pending" : dated.length === 1 ? label(dated[0]) : `${label(dated[0])} – ${label(dated[dated.length - 1])}`;
   }
-  return { sections, next, done: live.filter((e) => e.status === "done").length, total: live.length };
+  const cancelled = live.filter((e) => e.status === "cancelled").length;
+  return { sections, next, done: live.filter((e) => e.status === "done").length, total: live.length - cancelled, cancelled };
 }
 
 /** Whether the patient's participation is over (not eligible, screen failure, withdrawal...): it has ended on or

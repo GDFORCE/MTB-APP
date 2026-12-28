@@ -40,6 +40,15 @@ test('without internet a screen shows its last answer, also after a change and a
   await wait(60);
 });
 
+test('a page that was never loaded says so, and it still counts as no connection', async () => {
+  up = false; cache.setInternet(false);
+  const said = (e: any) => e.response.data.detail;
+  await assert.rejects(get('/first'), (e) => said(e) === 'This page is not loaded yet. Connect to the internet to see it.' && cache.unreachable(e));
+  cache.setInternet(true);
+  await assert.rejects(get('/first'), (e) => /MyTrialBoard cannot be reached/.test(said(e)));
+  await assert.rejects(send('post', '/x'), (e: any) => !e.response);      // a save has its own words
+});
+
 test('a refusal by the server is never hidden behind an old answer', async () => {
   await get('/trials'); await send('post', '/x'); refuse = 403;
   await assert.rejects(get('/trials'));

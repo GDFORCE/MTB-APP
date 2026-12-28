@@ -1,3 +1,4 @@
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator, Pressable, ScrollView, StatusBar, StyleSheet, Text,
@@ -81,6 +82,7 @@ export default function OwnershipTransferScreen() {
   useEffect(() => {
     void load();
   }, [load]);
+  useReconnect(load);
 
   const accept = async () => {
     if (!orgId || !transfer) return;
@@ -237,8 +239,13 @@ export default function OwnershipTransferScreen() {
                   placeholder={transfer.by_mtb ? "Add a short reason for My Trial Board" : "Add a short reason for the current administrator"}
                   placeholderTextColor={C.mutedFg}
                   multiline
+                  maxLength={1000}
                   style={s.input}
                 />
+                <View style={{ flexDirection: "row", justifyContent: "space-between", gap: 10 }}>
+                  <Text testID="ownership-transfer-decline-short" style={[s.reasonNote, { color: C.warning }]}>{declineReason.trim().length < 5 ? "Write at least 5 letters." : ""}</Text>
+                  <Text testID="ownership-transfer-decline-count" style={s.reasonNote}>{declineReason.length} of 1,000</Text>
+                </View>
                 <View style={s.actionRow}>
                   <Pressable onPress={() => setDeclineMode(false)} disabled={!!busy} style={s.secondaryButton}>
                     <Text style={s.secondaryButtonText}>Cancel</Text>
@@ -314,6 +321,7 @@ const s = StyleSheet.create({
   notice: { marginTop: 5, flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 11, borderRadius: 14, backgroundColor: "rgba(45,108,181,0.08)" },
   noticeText: { flex: 1, fontFamily: fonts.regular, fontSize: 11.5, lineHeight: 17, color: C.info },
   input: { minHeight: 92, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: C.border, backgroundColor: C.background, color: C.foreground, fontFamily: fonts.regular, fontSize: 13, textAlignVertical: "top" },
+  reasonNote: { fontFamily: fonts.semibold, fontSize: 12, color: C.mutedFg },
   actionRow: { flexDirection: "row", gap: 10 },
   primaryButton: { flex: 1, minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7, paddingHorizontal: 15, borderRadius: 999, backgroundColor: C.primary },
   primaryButtonText: { fontFamily: fonts.bold, fontSize: 13, color: C.primaryFg },

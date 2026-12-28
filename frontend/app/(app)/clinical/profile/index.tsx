@@ -1,15 +1,20 @@
+import { ContactMark } from "@/src/features/account/ContactMark";
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Image, Modal, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Image, Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { Redirect, useRouter } from "expo-router";
 import {
-  AlertTriangle, BarChart2, Bell, Building2, Camera, ChevronRight, FileText, FlaskConical,
-  HelpCircle, KeyRound, Lock, LogOut, ScrollText, ShieldCheck,
-  UserPen, Users,
+  BarChart2, Bell, Building2, Camera, ChevronRight, FileText, FlaskConical,
+  HelpCircle, Lock, LogOut, ScrollText, ShieldCheck,
+  UserPen, Users, Info, MonitorSmartphone,
 } from "lucide-react-native";
+import { FingerprintSwitch } from "@/src/features/account/FingerprintSwitch";
+import { SignOutPopup } from "@/src/features/account/SignOutPopup";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { useAvatarUpload } from "@/src/hooks/use-avatar-upload";
 import { AvatarPickerSheet } from "@/src/components/AvatarPickerSheet";
 import { fetchFileUri } from "@/src/lib/upload";
@@ -26,12 +31,11 @@ const TYPE_LABEL: Record<string, string> = {
 
 export default function ClinicalProfile() {
   const router = useRouter();
-  const { user, signOut, refresh } = useAuth();
+  const { user, refresh } = useAuth();
   const unread = useUnreadCount();
   const [organization, setOrganization] = useState<Organization>({});
   const [loading, setLoading] = useState(true);
   const [confirmSignOut, setConfirmSignOut] = useState(false);
-  const [signingOut, setSigningOut] = useState(false);
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
   const avatar = useAvatarUpload({
     onUploaded: async (uri) => { setAvatarUri(uri); await refresh(); },
@@ -57,6 +61,8 @@ export default function ClinicalProfile() {
     return () => { cancelled = true; };
   }, [user?.avatar_file_id]);
 
+  // A sponsor or CRO who lands here has a profile page of their own.
+  if (user && ["sponsor", "cro"].includes(user.role)) return <Redirect href={"/(app)/sponsor/profile" as never} />;
   if (!user) return null;
   const isPi = user.role === "pi";
   const isCrc = user.role === "crc";
@@ -74,6 +80,7 @@ export default function ClinicalProfile() {
       { icon: UserPen, label: "Edit Profile", route: "/(app)/clinical/profile/edit" },
       { icon: Building2, label: "Organization Details", route: "/(app)/clinical/profile/entity-change" },
       { icon: Lock, label: "Change Password", route: "/(app)/clinical/profile/change-password" },
+      { icon: MonitorSmartphone, label: "Signed-in devices", route: "/(app)/devices" },
       { icon: Bell, label: "Notification Preferences", route: "/(app)/clinical/profile/notifications" },
     ] },
     { title: "TRIAL MANAGEMENT", rows: [
@@ -82,31 +89,26 @@ export default function ClinicalProfile() {
       { icon: Users, label: "Organization Members", route: "/(app)/clinical/team" },
       // Whoever registered the organization runs it, whatever their own role is.
       ...(user.org_admin && organization.type ? [{ icon: ShieldCheck, label: "Organization Admin", route: consoleRouteForType(organization.type) }] : []),
-      ...(user.org_admin || user.role === "pi" ? [{ icon: KeyRound, label: "Trial Access", route: "/(app)/org-admin/trial-access-requests" }] : []),
     ] },
     { title: "REPORTS & SUPPORT", rows: [
       { icon: BarChart2, label: "Reports", route: "/(app)/clinical/profile/reports" },
       { icon: ScrollText, label: "Audit Trail", route: "/(app)/audit-trail" },
       { icon: FileText, label: "Terms & Privacy", route: "/(app)/clinical/profile/tnc" },
       { icon: HelpCircle, label: "Help & Support", route: "/(app)/clinical/profile/help" },
+      { icon: Info, label: "About and security", route: "/(app)/about" },
     ] },
   ];
 
-  const logout = async () => {
-    if (signingOut) return;
-    setSigningOut(true);
-    try { await signOut(); setConfirmSignOut(false); router.replace("/(auth)/welcome" as never); }
-    finally { setSigningOut(false); }
-  };
-  const closeSignOut = () => { if (!signingOut) setConfirmSignOut(false); };
   return (
     <View style={s.page}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
       <SafeAreaView edges={["top"]} style={s.header}>
         <View style={s.headerIdentity}><Text numberOfLines={1} style={s.headerEyebrow}>{roleLabel}{user.organization ? ` · ${user.organization.toUpperCase()}` : ""}</Text><Text style={s.headerTitle}>Profile</Text></View>
-        <Pressable onPress={() => router.push("/(app)/notifications")} style={({ pressed }) => [s.headerButton, pressed && s.pressed]}><Bell size={19} color={colors.white} />{!!unread && <View style={s.badge}><Text style={s.badgeText}>{unread > 9 ? "9+" : unread}</Text></View>}</Pressable>
+        <OfflineSign />
+        <Pressable onPress={() => router.push("/(app)/notifications")} style={({ pressed }) => [s.headerButton, pressed && s.pressed]}><Bell size={19} color={colors.white} />{!!unread && <View style={s.badge}><Text style={s.badgeText}>{unread}</Text></View>}</Pressable>
         <View style={s.headerButton}><Text style={s.headerAvatarText}>{initials}</Text></View>
       </SafeAreaView>
+      <MessageAnchor />
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
         <View style={s.profileHeader}>
@@ -121,14 +123,16 @@ export default function ClinicalProfile() {
         </View>
 
         <View style={s.details}>
-          {loading ? <ActivityIndicator style={{ marginVertical: 28 }} color={colors.primary} /> : [
-            { label: "Phone Number", value: user.phone || "—", verified: user.phone ? user.phone_verified === true : undefined }, { label: "Email ID", value: user.email, verified: user.email_verified === true },
+          {loading ? <ActivityIndicator style={{ marginVertical: 28 }} color={colors.primary} /> : ([
+            { label: "Phone Number", value: user.phone || "—", mark: "phone" }, { label: "Email ID", value: user.email, mark: "email" },
             { label: "Entity Type", value: entity }, { label: "Org. Name", value: user.organization || "—" },
+            // An SMO's people: which of its hospitals.
+            ...(organization.type === "smo" && (user.sites?.length || user.site) ? [{ label: "Works at", value: user.sites?.length ? user.sites.join(", ") : user.site! }] : []),
             { label: "Org. Address", value: organization.address || "—" },
-          ].map((row, index) => <View key={row.label} style={[s.detailRow, index > 0 && s.detailBorder]}><View style={s.detailLabelRow}><Text style={s.detailLabel}>{row.label}</Text>{row.verified && <View accessible accessibilityLabel="Verified"><ShieldCheck size={12} color={colors.success} /></View>}{row.verified === false && <Pressable testID={`not-verified-${row.label === "Email ID" ? "email" : "phone"}`} accessibilityRole="button" accessibilityLabel={`${row.label} not verified. Open Edit Profile to verify.`} hitSlop={12} onPress={() => router.push("/(app)/clinical/profile/edit" as never)} style={({ pressed }) => [s.notVerified, pressed && s.pressed]}><AlertTriangle size={11} color={colors.warning} /><Text style={s.notVerifiedText}>Not verified</Text><ChevronRight size={12} color={colors.warning} /></Pressable>}</View><Text style={s.detailValue}>{row.value}</Text></View>)}
+          ] as { label: string; value: string; mark?: "phone" | "email" }[]).map((row, index) => <View key={row.label} style={[s.detailRow, index > 0 && s.detailBorder]}><View style={s.detailLabelRow}><Text style={s.detailLabel}>{row.label}</Text>{row.mark && <ContactMark field={row.mark} />}</View><Text style={s.detailValue}>{row.value}</Text></View>)}
         </View>
 
-        {sections.map(section => <View key={section.title} style={s.section}><Text style={s.sectionTitle}>{section.title}</Text><View style={s.menu}>{section.rows.map((row, index) => { const Icon = row.icon; return <Pressable key={row.label} onPress={() => router.push(row.route as never)} style={({ pressed }) => [s.menuRow, index > 0 && s.menuBorder, pressed && s.menuPressed]}><View style={s.menuIcon}><Icon size={17} color={colors.mutedFg} /></View><Text style={s.menuLabel}>{row.label}</Text><ChevronRight size={17} color={colors.border} /></Pressable>; })}</View></View>)}
+        {sections.map(section => <View key={section.title} style={s.section}><Text style={s.sectionTitle}>{section.title}</Text><View style={s.menu}>{section.rows.map((row, index) => { const Icon = row.icon; return <Pressable key={row.label} onPress={() => router.push(row.route as never)} style={({ pressed }) => [s.menuRow, index > 0 && s.menuBorder, pressed && s.menuPressed]}><View style={s.menuIcon}><Icon size={17} color={colors.mutedFg} /></View><Text style={s.menuLabel}>{row.label}</Text><ChevronRight size={17} color={colors.border} /></Pressable>; })}</View>{section.title === "ACCOUNT" && <FingerprintSwitch />}</View>)}
 
         <Pressable testID="sign-out" accessibilityRole="button" onPress={() => setConfirmSignOut(true)} style={({ pressed }) => [s.logout, pressed && s.menuPressed]}><LogOut size={17} color={colors.destructive} /><Text style={s.logoutText}>Sign Out</Text></Pressable>
       </ScrollView>
@@ -140,20 +144,7 @@ export default function ClinicalProfile() {
         />
       )}
 
-      <Modal visible={confirmSignOut} transparent animationType="fade" onRequestClose={closeSignOut}>
-        <View style={s.dialogOverlay}>
-          <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={closeSignOut} />
-          <View style={s.dialog} accessibilityViewIsModal>
-            <View style={s.dialogIcon}><LogOut size={21} color={colors.destructive} /></View>
-            <Text style={s.dialogTitle}>Sign out?</Text>
-            <Text style={s.dialogText}>Are you sure? You will need to sign in again to use the app.</Text>
-            <View style={s.dialogActions}>
-              <Pressable testID="sign-out-cancel" accessibilityRole="button" onPress={closeSignOut} disabled={signingOut} style={({ pressed }) => [s.dialogButton, s.dialogCancel, pressed && s.pressed]}><Text style={s.dialogCancelText}>Cancel</Text></Pressable>
-              <Pressable testID="sign-out-confirm" accessibilityRole="button" onPress={logout} disabled={signingOut} style={({ pressed }) => [s.dialogButton, s.dialogConfirm, pressed && s.pressed]}>{signingOut ? <ActivityIndicator size="small" color={colors.white} /> : <Text style={s.dialogConfirmText}>Sign Out</Text>}</Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
+      <SignOutPopup visible={confirmSignOut} onClose={() => setConfirmSignOut(false)} />
 
       <AvatarPickerSheet
         visible={avatar.sheetOpen}
@@ -178,12 +169,6 @@ const s = StyleSheet.create({
   cameraBadge: { position: "absolute", right: 0, bottom: 4, width: 26, height: 26, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, ...shadows.sm },
   name: { color: colors.foreground, fontFamily: fonts.bold, fontSize: 18 }, designation: { marginTop: 5, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, backgroundColor: colors.info + "18" }, designationText: { color: colors.info, fontFamily: fonts.semibold, fontSize: 10 }, avatarErrText: { marginTop: 8, color: colors.destructive, fontFamily: fonts.regular, fontSize: 10.5, textAlign: "center" },
   details: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, ...shadows.sm }, detailRow: { paddingVertical: 9 }, detailBorder: { borderTopWidth: 1, borderTopColor: colors.border + "99" }, detailLabelRow: { flexDirection: "row", alignItems: "center", gap: 4 }, detailLabel: { color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 11 }, detailValue: { color: colors.foreground, fontFamily: fonts.medium, fontSize: 13, marginTop: 2 },
-  notVerified: { marginLeft: 4, flexDirection: "row", alignItems: "center", gap: 3 }, notVerifiedText: { color: colors.warning, fontFamily: fonts.semibold, fontSize: 11 },
   section: { marginTop: 18 }, sectionTitle: { color: colors.mutedFg, fontFamily: fonts.bold, fontSize: 9, letterSpacing: 1.2, marginBottom: 7, marginLeft: 4 }, menu: { overflow: "hidden", borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, ...shadows.sm }, menuRow: { minHeight: 51, paddingHorizontal: 13, flexDirection: "row", alignItems: "center", gap: 10 }, menuBorder: { borderTopWidth: 1, borderTopColor: colors.border }, menuPressed: { opacity: 0.65 }, menuIcon: { width: 30, height: 30, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface }, menuLabel: { flex: 1, color: colors.foreground, fontFamily: fonts.medium, fontSize: 13 },
   logout: { marginTop: 20, minHeight: 50, borderRadius: 18, borderWidth: 1, borderColor: colors.destructive + "45", backgroundColor: colors.card, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }, logoutText: { color: colors.destructive, fontFamily: fonts.bold, fontSize: 13 }, pressed: { opacity: 0.7 },
-  dialogOverlay: { flex: 1, alignItems: "center", justifyContent: "center", padding: 24, backgroundColor: "rgba(13,27,42,0.55)" }, dialog: { width: "100%", maxWidth: 360, padding: 22, borderRadius: 22, backgroundColor: colors.card },
-  dialogIcon: { width: 46, height: 46, borderRadius: 23, alignItems: "center", justifyContent: "center", backgroundColor: colors.destructive + "14", marginBottom: 12 },
-  dialogTitle: { color: colors.foreground, fontFamily: fonts.heading, fontSize: 18 }, dialogText: { marginTop: 6, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 13, lineHeight: 19 },
-  dialogActions: { marginTop: 20, flexDirection: "row", gap: 10 }, dialogButton: { flex: 1, minHeight: 46, borderRadius: 14, alignItems: "center", justifyContent: "center" }, dialogCancel: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card }, dialogConfirm: { backgroundColor: colors.destructive },
-  dialogCancelText: { color: colors.foreground, fontFamily: fonts.semibold, fontSize: 14 }, dialogConfirmText: { color: colors.white, fontFamily: fonts.bold, fontSize: 14 },
 });

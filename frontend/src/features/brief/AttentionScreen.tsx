@@ -10,15 +10,20 @@ import { colors, fonts, spacing } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import type { ClinicalDashboardTask } from "@/src/features/clinical/dashboard";
+import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { deviceToday } from "./recordApi";
 import { visitTiming } from "./visitUpdate";
-import { SavedToast, VisitSheet, type Saved, type SheetTarget } from "./VisitSheet";
+import { VisitSheet, type SheetTarget } from "./VisitSheet";
+import { say } from "@/src/lib/messages";
+import { TeamRequestCard } from "@/src/features/trial-team/TeamRequestCard";
 
 // "Needs attention" for a PI or CRC: their own patients' visits today, overdue
 // visits and questions the schedule is waiting on (GET /api/brief/attention),
 // plus the visits of patients on older trials (GET /api/tasks), so nothing the
 // dashboard counts is missing here. A row opens that visit in VisitSheet, where
 // it can be updated; an older trial's patient opens their own page.
+// A hospital's or SMO's staff see the same cards for the patients they may see (GET /api/site/attention), by patient
+// number and with the PI to ask; only that PI and CRC open a patient, so these rows have no button.
 
 type VisitRow = { visit: string; n: number; name: string; date?: string | null; earliest?: string | null; latest?: string | null };
 type Decision = { input: string; name: string; askedAt?: string | null };
@@ -30,7 +35,7 @@ type Attention = { asOf: string; patients: PatientRow[]; checked: number };
 type Item = {
   key: string; patientId: string; patient: string; under: string; what: string; when: string; color: string;
   /** Sorts within a section: smaller first. */
-  order: number; target?: SheetTarget; open?: () => void; action?: string;
+  order: number; target?: SheetTarget; readOnly?: boolean;
 };
 
 const RED = colors.destructive, BLUE = colors.primary, AMBER = "#8F5500", GREY = colors.mutedFg;
@@ -40,33 +45,36 @@ export default function AttentionScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const staff = user?.role === "pi" || user?.role === "crc";
+  const crc = user?.role === "crc";   // for a CRC this page is the "Actions" tab
   const [older, setOlder] = useState<ClinicalDashboardTask[]>([]);
-  const [access, setAccess] = useState<ClinicalDashboardTask[]>([]);
+  const [asked, setAsked] = useState<ClinicalDashboardTask[]>([]);
+  const [replaced, setReplaced] = useState<ClinicalDashboardTask[]>([]);
   const [data, setData] = useState<Attention | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [all, setAll] = useState<Record<string, boolean>>({});
   const [target, setTarget] = useState<SheetTarget | null>(null);
-  const [saved, setSaved] = useState<Saved | null>(null);
 
   const load = useCallback(async () => {
-    setError("");
+    if (!user?.role) return;   // which list to ask for depends on who is signed in
     try {
       const [r, t, a] = await Promise.all([
-        api.get<Attention>("/brief/attention", { params: { asOf: deviceToday() } }),
-        staff ? api.get<ClinicalDashboardTask[]>("/tasks") : null,
+        staff ? api.get<Attention>("/brief/attention", { params: { asOf: deviceToday() } }) : null,
+        api.get<ClinicalDashboardTask[]>(staff ? "/tasks" : "/site/attention"),
         api.get<ClinicalDashboardTask[]>("/trial-access/attention"),
       ]);
-      setData(r.data);
-      setAccess(a.data || []);
-      setOlder((t?.data || []).filter((x) => x.source !== "brief" && x.patient_id));
+      setError("");      // only now: while it is asked again, the page never says that nothing needs attention
+      setData(r?.data ?? { asOf: deviceToday(), patients: [], checked: 0 });
+      setAsked((a.data || []).filter((x) => x.type === "team_request"));
+      setReplaced((a.data || []).filter((x) => x.type === "schedule_confirm"));
+      setOlder((t.data || []).filter((x) => (!staff || x.source !== "brief") && x.patient_id));
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Couldn't load what needs attention. Pull down to try again.");
     } finally {
       setLoading(false);
     }
-  }, [staff]);
+  }, [staff, user?.role]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
   useReconnect(load);
 
@@ -87,27 +95,21 @@ export default function AttentionScreen() {
         when: d.askedAt ? `Asked at ${d.askedAt}` : "", color: AMBER, order: 0, target: { ...sheet, input: d.input, inputName: d.name } }));
     }
     for (const t of older) {
-      const item = { key: t.id, patientId: t.patient_id!, patient: t.subtitle, under: "", what: t.visit_name || t.title };
+      const item = { key: t.id, patientId: t.patient_id!, patient: t.subtitle, what: t.visit_name || t.title, readOnly: !staff,
+        under: staff ? "" : [t.pi_name || "No PI", t.trial_name].filter(Boolean).join(" · ") };
       if (t.type === "overdue_visit") overdue.push({ ...item, when: `${t.days_overdue || 1} day${t.days_overdue === 1 || !t.days_overdue ? "" : "s"} late`, color: RED, order: -(t.days_overdue || 1) });
       else if (t.type === "window_closes_today") today.push({ ...item, when: "Last day today", color: RED, order: 0 });
-      else if (t.type === "visit_today") today.push({ ...item, when: "Today", color: BLUE, order: 1 });
+      else if (t.type === "visit_today") today.push({ ...item, when: t.due_label === "Window open" ? "Window open" : "Today", color: t.due_label === "Window open" ? GREY : BLUE, order: t.due_label === "Window open" ? 2 : 1 });
     }
     const sorted = (list: Item[]) => list.sort((a, b) => a.order - b.order);
     const g = [
       { id: "today", label: "Visits today", tint: BLUE, action: "Open", items: sorted(today) },
       { id: "overdue", label: "Overdue visits", tint: RED, action: "Update", items: sorted(overdue) },
       { id: "questions", label: "Questions to answer", tint: AMBER, action: "Answer", items: questions },
-      { id: "access", label: "Trial access", tint: BLUE, action: "Open", items: access.map((x): Item => {
-        const asked = x.type === "trial_access_request";
-        return { key: x.id, patientId: "", patient: x.subtitle, under: "", what: x.title, order: 0,
-          when: asked ? "Waiting for your answer" : "New", color: asked ? AMBER : colors.success, action: asked ? "Answer" : "Open",
-          open: () => router.push(asked ? { pathname: "/(app)/org-admin/trial-access-requests", params: { tab: "others" } }
-            : { pathname: "/(app)/clinical/trial-summary", params: { id: x.trial_id } }) };
-      }) },
     ];
     const items = g.flatMap((x) => x.items);
-    return { groups: g, total: items.length, patients: new Set(items.map((i) => i.patientId).filter(Boolean)).size };
-  }, [access, data, older, router]);
+    return { groups: g, total: items.length + asked.length + replaced.length, patients: new Set(items.map((i) => i.patientId).filter(Boolean)).size };
+  }, [asked.length, data, older, replaced.length, staff]);
 
   const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
   const openPatient = (id: string, brief: boolean) =>
@@ -119,7 +121,7 @@ export default function AttentionScreen() {
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator color={colors.primary} />
-          <Small style={{ marginTop: 10 }}>Checking your patients' schedules…</Small>
+          <Small style={{ marginTop: 10 }}>{staff ? "Checking your patients' schedules…" : "Checking the patients' schedules…"}</Small>
         </View>
       ) : (
         <ScrollView
@@ -138,7 +140,7 @@ export default function AttentionScreen() {
             <Card style={styles.empty}>
               <CheckCircle2 size={30} color={colors.primary} />
               <Body weight="700" style={{ marginTop: 10 }}>Nothing needs you today</Body>
-              <Small style={styles.message}>No visits today, no overdue visits and no questions waiting.</Small>
+              <Small style={styles.message}>{staff ? "No visits today, no overdue visits and no questions waiting." : "No visits today and no overdue visits."}</Small>
             </Card>
           )}
           {groups.filter((g) => g.items.length).map((g) => (
@@ -151,9 +153,10 @@ export default function AttentionScreen() {
                 <Pressable
                   key={item.key}
                   testID={`attention-${g.id}-${item.key}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${item.action || g.action}: ${item.patient}, ${item.what}, ${item.when}`}
-                  onPress={() => item.open ? item.open() : (item.target ? setTarget(item.target) : openPatient(item.patientId, false))}
+                  disabled={item.readOnly}
+                  accessibilityRole={item.readOnly ? "text" : "button"}
+                  accessibilityLabel={`${item.readOnly ? "" : `${g.action}: `}${item.patient}, ${item.what}, ${item.when}`}
+                  onPress={() => item.target ? setTarget(item.target) : openPatient(item.patientId, false)}
                   style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.background }]}
                 >
                   <View style={{ flex: 1, minWidth: 0 }}>
@@ -162,7 +165,7 @@ export default function AttentionScreen() {
                     {!!item.when && <Text style={[styles.when, { color: item.color }]}>{item.when}</Text>}
                     {!!item.under && <Text style={styles.under} numberOfLines={1}>{item.under}</Text>}
                   </View>
-                  <View style={[styles.button, { backgroundColor: `${g.tint}14` }]}><Text style={[styles.buttonText, { color: g.tint }]}>{item.action || g.action}</Text></View>
+                  {!item.readOnly && <View style={[styles.button, { backgroundColor: `${g.tint}14` }]}><Text style={[styles.buttonText, { color: g.tint }]}>{g.action}</Text></View>}
                 </Pressable>
               ))}
               {g.items.length > SHOWN && (
@@ -172,14 +175,38 @@ export default function AttentionScreen() {
               )}
             </View>
           ))}
+          {!!replaced.length && (
+            <View style={styles.card}>
+              <View style={styles.head}>
+                <Text style={[styles.label, { color: BLUE }]}>New schedules</Text>
+                <View style={[styles.badge, { backgroundColor: BLUE }]}><Text style={styles.badgeText}>{replaced.length}</Text></View>
+              </View>
+              {replaced.map((x) => <Pressable key={x.id} testID={`attention-${x.id}`} accessibilityRole="button"
+                onPress={() => router.push({ pathname: "/(app)/sponsor/schedule-changes", params: { id: x.trial_id || "" } } as never)}
+                style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.background }]}>
+                <View style={{ flex: 1, minWidth: 0 }}><Text style={styles.patient}>{x.title}</Text><Text style={styles.what}>{x.subtitle}</Text></View>
+                <View style={[styles.button, { backgroundColor: `${BLUE}14` }]}><Text style={[styles.buttonText, { color: BLUE }]}>Open</Text></View>
+              </Pressable>)}
+            </View>
+          )}
+          {!!asked.length && (
+            <View style={styles.card}>
+              <View style={styles.head}>
+                <Text style={[styles.label, { color: BLUE }]}>New people</Text>
+                <View style={[styles.badge, { backgroundColor: BLUE }]}><Text style={styles.badgeText}>{asked.length}</Text></View>
+              </View>
+              {asked.map((x) => <TeamRequestCard key={x.id} id={x.request_id || x.id} title={x.title} under={x.subtitle} email={x.email || ""}
+                problem={x.problem} name={x.name || "this person"} asker={x.asker || "They"} onAnswered={load} />)}
+            </View>
+          )}
         </ScrollView>
       )}
-      {!!saved && !target && <SavedToast saved={saved} onDone={() => setSaved(null)} />}
+      {crc && <PiBottomNav active="actions" calendarRole="crc" role="crc" />}
       {!!target && (
         <VisitSheet
           target={target}
           onClose={() => setTarget(null)}
-          onSaved={(s, close) => { setSaved(s); if (close) setTarget(null); void load(); }}
+          onSaved={(s, close) => { say(s.title, { detail: s.detail }); if (close) setTarget(null); void load(); }}
           onFullSchedule={() => { const id = target.patientId; setTarget(null); openPatient(id, true); }}
         />
       )}

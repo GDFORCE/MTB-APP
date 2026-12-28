@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { View, Text, ScrollView, Pressable, TextInput, Alert, Share, ActivityIndicator, StyleSheet } from "react-native";
+import { View, Text, ScrollView, Pressable, TextInput, Share, ActivityIndicator, StyleSheet } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
-  X, Pencil, Check, UserPlus, Link2, Search, Users, Bell, Timer, Lock,
-  ShieldCheck, Copy, Trash2, LogOut, ThumbsDown, ChevronRight, AlertTriangle, RefreshCcw,
+  X, Pencil, Check, UserPlus, Link2, Search, Users, Bell, Lock,
+  ShieldCheck, Copy, Trash2, UserMinus, UserX, LogOut, ThumbsDown, ChevronRight, AlertTriangle, RefreshCcw,
   FileText, Image as ImageIcon, Mic,
 } from "lucide-react-native";
 import { colors, spacing, radii, fonts, shadows, heroGradient } from "@/src/theme/tokens";
@@ -16,8 +16,15 @@ import { downloadFile } from "@/src/lib/upload";
 import { AddMemberSheet } from "@/src/components/AddMemberSheet";
 import { BlurCard } from "@/src/components/BlurCard";
 import { SoftBackground } from "@/src/components/SoftBackground";
+import { MessageAnchor } from "@/src/components/MessageLayer";
+import { LeaveGroupSheet } from "@/src/features/chat/LeaveGroupSheet";
 import { GoneChatCard, goneChat, type GoneChat } from "@/src/features/chat/GoneChat";
 import { PATIENTS_TOGETHER, patientsWillSeeEachOther } from "@/src/features/chat/groups";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
+import { errorText } from "@/src/api/errorText";
+import { whyNotOpened } from "@/src/lib/uploadRules";
+import { ABOUT_MOST, leftOutQuestion, NAME_MOST, roleLine, roleName, tooLong, type LeftOut } from "@/src/features/chat/roleNames";
 
 function formatSize(bytes?: number): string {
   if (!bytes) return "";
@@ -48,14 +55,6 @@ function roleTone(role: string) {
   return { bg: colors.mutedFg + "1A", fg: colors.mutedFg, ring: colors.border, dot: colors.mutedFg + "80" };
 }
 
-const AUTO_DELETE_OPTIONS: { label: string; days: number | null }[] = [
-  { label: "Off", days: null },
-  { label: "1 day", days: 1 },
-  { label: "7 days", days: 7 },
-  { label: "30 days", days: 30 },
-  { label: "90 days", days: 90 },
-];
-
 export default function ConversationInfo() {
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -71,14 +70,19 @@ export default function ConversationInfo() {
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [showMemberSearch, setShowMemberSearch] = useState(false);
   const [memberQuery, setMemberQuery] = useState("");
-  const [autoDeleteOpen, setAutoDeleteOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
   const [reportReason, setReportReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [previewFiles, setPreviewFiles] = useState<any[]>([]);
   // Patients who would see each other: what to do once staff confirm it.
   const [together, setTogether] = useState<{ label: string; go: () => Promise<void> } | null>(null);
   const [togetherError, setTogetherError] = useState("");
+  const [leftOut, setLeftOut] = useState<{ out: LeftOut[]; people: any[] } | null>(null);     // who cannot be in a similar group
+  const [removing, setRemoving] = useState<any | null>(null);
+  const [clearing, setClearing] = useState(false);
+  const [cardError, setCardError] = useState("");
+  const [editError, setEditError] = useState("");
   const isPatient = user?.role === "patient";
 
   const refresh = () => api.get(`/conversations/${id}`).then((r) => setConv(r.data)).catch(() => {});
@@ -90,13 +94,14 @@ export default function ConversationInfo() {
       setConv(r.data);
     } catch (e) {
       setGone(goneChat(e));
-      setError("Couldn't load this channel. Check your connection and retry.");
+      setError(errorText(e, "Couldn't load this chat. Try again in a moment."));
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => { load(); }, [id]);
+  useReconnect(load);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,17 +114,21 @@ export default function ConversationInfo() {
   const startEdit = () => {
     setEditTitle(conv.title || "");
     setEditDescription(conv.description || "");
+    setEditError("");
     setEditing(true);
   };
 
+  const nameLong = tooLong("name", editTitle), aboutLong = tooLong("description", editDescription);
   const saveEdit = async () => {
-    setSavingEdit(true);
+    if (nameLong || aboutLong) return;
+    if (!editTitle.trim()) { setEditError("Give the group a name."); return; }
+    setSavingEdit(true); setEditError("");
     try {
       await api.patch(`/conversations/${id}/settings`, { title: editTitle.trim(), description: editDescription.trim() });
       setConv((prev: any) => ({ ...prev, title: editTitle.trim(), description: editDescription.trim() }));
       setEditing(false);
-    } catch {
-      Alert.alert("Couldn't save", "Try again in a moment.");
+    } catch (e) {
+      setEditError(errorText(e, "Not saved. Try again in a moment."));
     } finally {
       setSavingEdit(false);
     }
@@ -130,21 +139,8 @@ export default function ConversationInfo() {
     try {
       const r = await api.post(`/conversations/${id}/flags`, { muted: !conv.muted });
       setConv((prev: any) => ({ ...prev, muted: r.data.muted }));
-    } catch {
-      Alert.alert("Couldn't update notifications", "Try again in a moment.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const setAutoDelete = async (days: number | null) => {
-    setAutoDeleteOpen(false);
-    setBusy(true);
-    try {
-      await api.patch(`/conversations/${id}/settings`, { auto_delete_days: days });
-      setConv((prev: any) => ({ ...prev, auto_delete_days: days }));
-    } catch {
-      Alert.alert("Couldn't update auto-delete", "Try again in a moment.");
+    } catch (e) {
+      refused("Couldn't update notifications.", { detail: errorText(e, "Try again in a moment.") });
     } finally {
       setBusy(false);
     }
@@ -155,8 +151,8 @@ export default function ConversationInfo() {
     try {
       const r = await api.get(`/conversations/${id}/invite-link`);
       await Share.share({ message: `Join "${conv.title}" on My Trial Board: ${r.data.link || `mytrialboard://conversations/join/${r.data.token}`}` });
-    } catch {
-      Alert.alert("Couldn't create invite link", "Try again in a moment.");
+    } catch (e) {
+      refused("Couldn't create invite link.", { detail: errorText(e, "Try again in a moment.") });
     } finally {
       setBusy(false);
     }
@@ -170,41 +166,44 @@ export default function ConversationInfo() {
     finally { setBusy(false); }
   };
 
+  // Somebody of this group may not be allowed in a new one: the person is told who and why, and decides.
   const setupSimilarChannel = async () => {
-    const others = (conv.participants || []).filter((p: any) => p.id !== user?.id);
-    if (patientsWillSeeEachOther(others)) { askTogether("Create group", () => copyChannel(others, true)); return; }
     setBusy(true);
-    try { await copyChannel(others, false); }
-    catch { Alert.alert("Couldn't set up a similar channel", "Try again in a moment."); }
+    try {
+      const { data } = await api.get(`/conversations/${id}/similar`);
+      if (data.out.length) { setCardError(""); setLeftOut(data); return; }
+      await makeWith(data.people);
+    } catch (e) { refused("Couldn't set up a similar channel.", { detail: errorText(e, "Try again in a moment.") }); }
+    finally { setBusy(false); }
+  };
+  const makeWith = async (people: any[]) => {
+    if (patientsWillSeeEachOther(people)) { setLeftOut(null); askTogether("Create group", () => copyChannel(people, true)); return; }
+    setBusy(true); setCardError("");
+    try { await copyChannel(people, false); setLeftOut(null); }
+    catch (e) {
+      const words = errorText(e, "The group was not made. Try again in a moment.");
+      if (leftOut) setCardError(words); else refused("Couldn't set up a similar channel.", { detail: words });
+    }
     finally { setBusy(false); }
   };
 
   const copyChannel = async (others: any[], patientsOk: boolean) => {
     const r = await api.post("/conversations", {
       participant_ids: others.map((p) => p.id), is_group: true, patients_ok: patientsOk,
-      title: `${conv.title} (copy)`, description: conv.description, trial_id: conv.trial_id,
+      title: `${String(conv.title || "Group").slice(0, NAME_MOST - 7)} (copy)`, description: conv.description, trial_id: conv.trial_id,
     });
     router.replace({ pathname: "/(app)/conversation/[id]", params: { id: r.data.id } });
   };
 
-  const clearMessages = () => {
-    Alert.alert("Clear messages", "This clears your view of this channel's history. Other members keep theirs.", [
-      { text: "Cancel", style: "cancel" },
-      { text: "Clear", style: "destructive", onPress: async () => {
-        try { await api.post(`/conversations/${id}/clear`); Alert.alert("Cleared", "Your message history for this channel has been cleared."); }
-        catch { Alert.alert("Couldn't clear messages", "Try again in a moment."); }
-      } },
-    ]);
-  };
-
-  const leaveGroup = () => {
-    Alert.alert("Leave group", "You'll stop receiving messages from this channel.", [
-      { text: "Cancel", style: "cancel" },
-      { text: "Leave", style: "destructive", onPress: async () => {
-        try { await api.delete(`/conversations/${id}/members/${user?.id}`); router.replace("/(app)/chat"); }
-        catch { Alert.alert("Couldn't leave", "Try again in a moment."); }
-      } },
-    ]);
+  const clearMessages = async () => {
+    setBusy(true); setCardError("");
+    try {
+      await api.post(`/conversations/${id}/clear`);
+      setClearing(false); setPreviewFiles([]);
+      setConv((prev: any) => ({ ...prev, media_count: 0 }));
+      say("Your message history for this channel is cleared.");
+    } catch (e) { setCardError(errorText(e, "Not cleared. Try again in a moment.")); }
+    finally { setBusy(false); }
   };
 
   const submitReport = async () => {
@@ -212,24 +211,27 @@ export default function ConversationInfo() {
     try {
       const r = await api.post(`/conversations/${id}/report`, { reason: reportReason.trim() || undefined });
       setReportOpen(false); setReportReason("");
-      Alert.alert("Reported", `Support ticket ${r.data.ticket_id} was opened for review.`);
+      say("Reported.", { detail: `Support ticket ${r.data.ticket_id} was opened for review.` });
     } catch {
-      Alert.alert("Couldn't report this channel", "Try again in a moment.");
+      refused("Couldn't send your report.", { detail: "Try again in a moment." });
     } finally {
       setBusy(false);
     }
   };
 
-  const removeMember = (memberId: string, memberName: string) => {
-    Alert.alert(`Remove ${memberName}?`, "They will lose access to this channel.", [
-      { text: "Cancel", style: "cancel" },
-      { text: "Remove", style: "destructive", onPress: async () => {
-        try {
-          await api.delete(`/conversations/${id}/members/${memberId}`);
-          setConv((prev: any) => ({ ...prev, participants: (prev.participants || []).filter((p: any) => p.id !== memberId) }));
-        } catch { Alert.alert("Couldn't remove member", "Try again in a moment."); }
-      } },
-    ]);
+  const removeMember = async () => {
+    const person = removing;
+    if (!person) return;
+    setBusy(true); setCardError("");
+    try {
+      await api.delete(`/conversations/${id}/members/${person.id}`);
+      setConv((prev: any) => ({ ...prev, participants: (prev.participants || []).filter((p: any) => p.id !== person.id) }));
+      setRemoving(null);
+      say(`${person.full_name} was removed from the group.`);
+    } catch (e: any) {
+      if (e?.response?.status === 404) { setRemoving(null); void refresh(); return; }     // somebody else removed them already
+      setCardError(errorText(e, "Not removed. Try again in a moment."));
+    } finally { setBusy(false); }
   };
 
   if (loading) {
@@ -251,7 +253,7 @@ export default function ConversationInfo() {
         <Card>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <AlertTriangle size={18} color={colors.destructive} />
-            <Body weight="600" style={{ flex: 1 }}>{error || "Channel not found."}</Body>
+            <Body weight="600" style={{ flex: 1 }}>{error || "Chat not found."}</Body>
           </View>
           <Pressable testID="conv-info-retry" onPress={load} style={s.retryBtn}>
             <RefreshCcw size={14} color={colors.primary} />
@@ -266,17 +268,19 @@ export default function ConversationInfo() {
   const onlineCount = participants.filter((p) => p.is_online).length;
   const memberQ = memberQuery.trim().toLowerCase();
   const roster = memberQ
-    ? participants.filter((p) => `${p.full_name || ""} ${p.role || ""}`.toLowerCase().includes(memberQ))
+    ? participants.filter((p) => `${p.full_name || ""} ${roleName(p)}`.toLowerCase().includes(memberQ))
     : participants;
-  const autoDeleteLabel = AUTO_DELETE_OPTIONS.find((o) => o.days === (conv.auto_delete_days ?? null))?.label || "Off";
   const complianceStandard = !!conv.trial_id;
+  const group = !!conv.is_group;
+  // A private chat is about the other person: their name, their role and where they work.
+  const other = group ? null : participants.find((p) => p.id !== user?.id);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
       <LinearGradient colors={heroGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ borderBottomLeftRadius: 32, borderBottomRightRadius: 32, overflow: "hidden" }}>
         <View style={s.header}>
           <Pressable testID="conv-info-close" onPress={() => router.back()} hitSlop={12}><X size={22} color={colors.primaryFg} /></Pressable>
-          <Eyebrow style={{ flex: 1, textAlign: "center" }} color={colors.primaryFg + "CC"}>Team channel</Eyebrow>
+          <Eyebrow style={{ flex: 1, textAlign: "center" }} color={colors.primaryFg + "CC"}>{group ? "Team channel" : "Chat"}</Eyebrow>
           {conv.is_group && conv.is_admin ? (
             editing ? (
               <Pressable testID="conv-info-save" onPress={saveEdit} disabled={savingEdit} hitSlop={12}>
@@ -287,17 +291,22 @@ export default function ConversationInfo() {
             )
           ) : <View style={{ width: 22 }} />}
         </View>
+        <MessageAnchor />
 
         <View style={{ alignItems: "center", paddingTop: spacing.md, paddingBottom: 56, paddingHorizontal: spacing.lg }}>
-          <View style={s.bigAvatar}><Users size={30} color={colors.primaryFg} /></View>
+          <View style={s.bigAvatar}>{group ? <Users size={30} color={colors.primaryFg} /> : <H1 color={colors.primaryFg}>{other?.avatar_initials || "?"}</H1>}</View>
           {editing ? (
             <>
-              <TextInput testID="conv-info-title-input" value={editTitle} onChangeText={setEditTitle} style={s.titleInput} placeholder="Channel name" placeholderTextColor={colors.primaryFg + "99"} />
-              <TextInput testID="conv-info-desc-input" value={editDescription} onChangeText={setEditDescription} style={s.descInput} placeholder="Description" placeholderTextColor={colors.primaryFg + "99"} multiline />
+              <TextInput testID="conv-info-title-input" value={editTitle} onChangeText={setEditTitle} maxLength={NAME_MOST * 5} style={[s.titleInput, !!nameLong && { borderColor: colors.destructive }]} placeholder="Group name" placeholderTextColor={colors.primaryFg + "99"} />
+              <TextInput testID="conv-info-desc-input" value={editDescription} onChangeText={setEditDescription} maxLength={ABOUT_MOST * 5} style={s.descInput} placeholder="Description" placeholderTextColor={colors.primaryFg + "99"} multiline />
+              {!!(nameLong || aboutLong || editError) && <View testID="conv-info-edit-error" style={s.editError}>
+                {[nameLong, aboutLong, editError].filter(Boolean).map((words) => <Small key={words} color={colors.destructive} style={{ textAlign: "center" }}>{words}</Small>)}
+              </View>}
             </>
           ) : (
             <>
-              <H1 style={{ marginTop: 10, textAlign: "center" }} color={colors.primaryFg}>{conv.title || "Conversation"}</H1>
+              <H1 style={{ marginTop: 10, textAlign: "center" }} color={colors.primaryFg}>{conv.title || other?.full_name || "Conversation"}</H1>
+              {!!other && <Small testID="conv-info-person" style={{ marginTop: 6, textAlign: "center" }} color={colors.primaryFg + "CC"}>{roleLine(other)}</Small>}
               {conv.protocol_id ? (
                 <View style={s.protocolTag}>
                   <FileText size={12} color={colors.primaryFg} />
@@ -307,7 +316,7 @@ export default function ConversationInfo() {
               {conv.description ? <Small style={{ marginTop: 8, textAlign: "center", maxWidth: 280 }} color={colors.primaryFg + "CC"}>{conv.description}</Small> : null}
             </>
           )}
-          {participants.length > 0 && (
+          {group && participants.length > 0 && (
             <View style={{ flexDirection: "row", alignItems: "center", marginTop: 14, gap: 10 }}>
               <View style={{ flexDirection: "row" }}>
                 {participants.slice(0, 4).map((p, i) => (
@@ -354,8 +363,8 @@ export default function ConversationInfo() {
         )}
 
         <View style={{ flexDirection: "row", alignItems: "center", marginTop: spacing.md }}>
-          <Eyebrow style={{ flex: 1 }}>Who&apos;s in this channel</Eyebrow>
-          <Small>{roster.length} of {participants.length}</Small>
+          <Eyebrow style={{ flex: 1 }}>{group ? "Who’s in this channel" : "In this chat"}</Eyebrow>
+          {group && <Small>{roster.length} of {participants.length}</Small>}
         </View>
         {showMemberSearch && (
           <View style={s.memberSearchBox}>
@@ -387,18 +396,14 @@ export default function ConversationInfo() {
             return (
               <View key={p.id}>
                 {i > 0 && <View style={s.memberDivider} />}
-                <Pressable
-                  testID={`conv-info-member-${p.id}`}
-                  onLongPress={() => (conv.is_admin && p.id !== user?.id ? removeMember(p.id, p.full_name) : undefined)}
-                  style={s.memberRow}
-                >
+                <View testID={`conv-info-member-${p.id}`} style={s.memberRow}>
                   <View style={[s.avatar, { backgroundColor: tone.bg, borderWidth: 2, borderColor: tone.ring }]}>
                     <Small color={tone.fg} style={{ fontFamily: fonts.bold, fontSize: 12 }}>{p.avatar_initials || "?"}</Small>
                   </View>
                   <View style={{ flex: 1, minWidth: 0 }}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <Body weight="600" numberOfLines={1} style={{ flexShrink: 1 }}>{p.full_name}{p.id === user?.id ? " (you)" : ""}</Body>
-                      {p.admin ? (
+                      {group && p.admin ? (
                         <View style={s.adminBadge}>
                           <ShieldCheck size={10} color={colors.accent} />
                           <Small color={colors.accent} style={{ fontSize: 9, fontFamily: fonts.semibold }}>Admin</Small>
@@ -407,12 +412,17 @@ export default function ConversationInfo() {
                     </View>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
                       <View style={[s.roleDot, { backgroundColor: tone.dot }]} />
-                      <Small numberOfLines={1} style={{ flexShrink: 1 }}>{String(p.role || "").toUpperCase()}{p.organization ? ` · ${p.organization}` : ""}</Small>
+                      <Small numberOfLines={1} style={{ flexShrink: 1 }}>{roleLine(p)}</Small>
                     </View>
                   </View>
                   {p.is_online && <View style={s.onlineDot} />}
-                  <ChevronRight size={16} color={colors.mutedFg + "4D"} />
-                </Pressable>
+                  {group && conv.is_admin && p.id !== user?.id && (
+                    <Pressable testID={`conv-info-remove-${p.id}`} accessibilityRole="button" accessibilityLabel={`Remove ${p.full_name}`} hitSlop={8}
+                      onPress={() => { setCardError(""); setRemoving(p); }} style={{ paddingVertical: 8, paddingLeft: 8 }}>
+                      <Small color={colors.destructive} weight="700">Remove</Small>
+                    </Pressable>
+                  )}
+                </View>
               </View>
             );
           })}
@@ -435,7 +445,7 @@ export default function ConversationInfo() {
                   key={row.message_id}
                   testID={`conv-info-file-${row.message_id}`}
                   disabled={!row.file_id}
-                  onPress={() => downloadFile({ id: row.file_id, name: row.name, content_type: row.content_type }).catch(() => Alert.alert("Couldn't open file", "Try again in a moment."))}
+                  onPress={() => downloadFile({ id: row.file_id, name: row.name, content_type: row.content_type }).catch((e) => refused("Couldn't open this file.", { detail: whyNotOpened(e) }))}
                   style={s.fileTile}
                 >
                   <View style={[s.fileIcon, { backgroundColor: tint.bg }]}><Icon size={17} color={tint.fg} /></View>
@@ -447,26 +457,17 @@ export default function ConversationInfo() {
           </ScrollView>
         )}
 
-        <Eyebrow style={{ marginTop: spacing.md }}>Channel controls</Eyebrow>
+        <Eyebrow style={{ marginTop: spacing.md }}>{group ? "Channel controls" : "Chat controls"}</Eyebrow>
         <Card padded={false} style={{ borderRadius: radii.lg }}>
           <Pressable testID="conv-info-notifications" onPress={toggleNotifications} disabled={busy} style={[s.controlRow]}>
             <View style={[s.controlIcon, { backgroundColor: colors.warning + "26" }]}><Bell size={17} color={colors.warning} /></View>
             <View style={{ flex: 1, marginLeft: 12 }}>
               <Body weight="600">Notifications</Body>
-              <Small style={{ fontSize: 11 }}>{conv.muted ? "Muted — mentions only" : "Every message"}</Small>
+              <Small style={{ fontSize: 11 }}>{conv.muted ? "No messages ring your phone" : "Every message rings your phone"}</Small>
             </View>
             <View style={[s.toggleTrack, !conv.muted && s.toggleTrackOn]}>
               <View style={[s.toggleThumb, !conv.muted && s.toggleThumbOn]} />
             </View>
-          </Pressable>
-          <View style={s.controlDivider} />
-          <Pressable testID="conv-info-auto-delete" onPress={() => setAutoDeleteOpen(true)} style={s.controlRow}>
-            <View style={[s.controlIcon, { backgroundColor: colors.info + "1F" }]}><Timer size={17} color={colors.info} /></View>
-            <View style={{ flex: 1, marginLeft: 12 }}>
-              <Body weight="600">Auto-delete timer</Body>
-              <Small style={{ fontSize: 11 }}>Messages stay until deleted</Small>
-            </View>
-            <View style={s.pill}><Small color={colors.mutedFg} style={{ fontSize: 11, fontFamily: fonts.semibold }}>{autoDeleteLabel}</Small></View>
           </Pressable>
           <View style={s.controlDivider} />
           <View style={s.controlRow}>
@@ -479,30 +480,19 @@ export default function ConversationInfo() {
           </View>
         </Card>
 
-        {autoDeleteOpen && (
-          <Card>
-            {AUTO_DELETE_OPTIONS.map((opt) => (
-              <Pressable key={opt.label} testID={`auto-delete-${opt.days ?? "off"}`} onPress={() => setAutoDelete(opt.days)} style={{ paddingVertical: 10, flexDirection: "row", alignItems: "center" }}>
-                <Body weight={opt.days === (conv.auto_delete_days ?? null) ? "700" : "400"} style={{ flex: 1 }}>{opt.label}</Body>
-                {opt.days === (conv.auto_delete_days ?? null) && <Check size={16} color={colors.primary} />}
-              </Pressable>
-            ))}
-          </Card>
-        )}
-
         <View style={s.encryptionCard}>
           <View style={s.encryptionIcon}><Lock size={15} color={colors.success} /></View>
           <View style={{ flex: 1, minWidth: 0 }}>
-            <Body weight="600" style={{ fontSize: 13 }}>Encrypted in transit and at rest</Body>
+            <Body weight="600" style={{ fontSize: 13 }}>Sent over a protected connection</Body>
             <Small style={{ fontSize: 11, marginTop: 2, lineHeight: 16 }}>
-              Every message here is covered by MTB&apos;s data-protection policy.{" "}
+              In the app only the members of this chat can read the messages.{" "}
               <Text testID="conv-info-view-policy" onPress={() => router.push("/(app)/data-policy")} style={{ fontFamily: fonts.semibold, fontSize: 11, color: colors.success }}>View policy</Text>
             </Small>
           </View>
         </View>
 
         {conv.is_group && !isPatient && (
-          <Pressable testID="conv-info-duplicate" onPress={setupSimilarChannel} disabled={busy}>
+          <Pressable testID="conv-info-duplicate" onPress={() => void setupSimilarChannel()} disabled={busy}>
             <Card style={{ flexDirection: "row", alignItems: "center", gap: 12, borderRadius: radii.lg, borderStyle: "dashed", borderColor: colors.primary + "4D", backgroundColor: colors.card + "99" }}>
               <View style={[s.controlIcon, { backgroundColor: colors.primary + "1A" }]}><Copy size={17} color={colors.primary} /></View>
               <View style={{ flex: 1 }}>
@@ -516,12 +506,12 @@ export default function ConversationInfo() {
         {conv.is_group && (
           <>
             <Card padded={false} style={{ marginTop: spacing.sm, borderRadius: radii.lg }}>
-              <Pressable testID="conv-info-clear" onPress={clearMessages} style={s.dangerRow}>
+              <Pressable testID="conv-info-clear" onPress={() => { setCardError(""); setClearing(true); }} style={s.dangerRow}>
                 <View style={s.dangerIcon}><Trash2 size={17} color={colors.destructive} /></View>
                 <Body weight="600" color={colors.destructive} style={{ fontSize: 14 }}>Clear messages</Body>
               </Pressable>
               <View style={s.controlDivider} />
-              <Pressable testID="conv-info-leave" onPress={leaveGroup} style={s.dangerRow}>
+              <Pressable testID="conv-info-leave" onPress={() => setLeaveOpen(true)} style={s.dangerRow}>
                 <View style={s.dangerIcon}><LogOut size={17} color={colors.destructive} /></View>
                 <Body weight="600" color={colors.destructive} style={{ fontSize: 14 }}>Leave group</Body>
               </Pressable>
@@ -531,9 +521,9 @@ export default function ConversationInfo() {
                 <Body weight="600" color={colors.destructive} style={{ fontSize: 14 }}>Report group</Body>
               </Pressable>
             </Card>
-            <Small style={{ fontSize: 10, textAlign: "center", marginTop: 4 }} color={colors.mutedFg + "99"}>
-              Channel created for {conv.protocol_id || "this trial"} · actions here are recorded in the audit trail
-            </Small>
+            {!!conv.created_by_name && <Small style={{ fontSize: 11, textAlign: "center", marginTop: 4 }} color={colors.mutedFg}>
+              Group made by {conv.created_by_name}
+            </Small>}
           </>
         )}
       </ScrollView>
@@ -553,6 +543,29 @@ export default function ConversationInfo() {
           });
         }}
       />
+
+      {leftOut && (
+        <BlurCard testID="left-out" icon={UserX} tone={colors.warning} {...leftOutQuestion(leftOut.out, leftOut.people.length)} error={cardError} busy={busy}
+          onBack={() => { if (!busy) setLeftOut(null); }}
+          actions={leftOut.people.length
+            ? [{ label: busy ? "Making the group…" : "Make the group", go: () => void makeWith(leftOut.people) }, { label: "Cancel", go: () => setLeftOut(null) }]
+            : [{ label: "OK", go: () => setLeftOut(null) }]} />
+      )}
+      {removing && (
+        <BlurCard testID="remove-member" icon={UserMinus} tone={colors.destructive} title={`Remove ${removing.full_name}?`} message="They no longer see this group or its messages." error={cardError} busy={busy}
+          onBack={() => { if (!busy) setRemoving(null); }}
+          actions={[{ label: busy ? "Removing…" : "Remove", tone: colors.destructive, go: () => void removeMember() }, { label: "Cancel", go: () => setRemoving(null) }]} />
+      )}
+      {clearing && (
+        <BlurCard testID="clear-messages" icon={Trash2} tone={colors.destructive} title="Clear messages?" message="The messages so far go away for you. The others keep theirs." error={cardError} busy={busy}
+          onBack={() => { if (!busy) setClearing(false); }}
+          actions={[{ label: busy ? "Clearing…" : "Clear", tone: colors.destructive, go: () => void clearMessages() }, { label: "Cancel", go: () => setClearing(false) }]} />
+      )}
+
+      {leaveOpen && user ? (
+        <LeaveGroupSheet conversationId={String(id)} userId={user.id} onClose={() => setLeaveOpen(false)}
+          onLeft={() => { setLeaveOpen(false); router.replace("/(app)/chat"); }} />
+      ) : null}
 
       {together && (
         <BlurCard testID="patients-together" icon={Users} tone={colors.violet} title={PATIENTS_TOGETHER.title} message={PATIENTS_TOGETHER.message} error={togetherError} busy={busy}
@@ -604,6 +617,7 @@ const s = StyleSheet.create({
   memberSearchBox: { flexDirection: "row", alignItems: "center", gap: 10, borderRadius: radii.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, paddingHorizontal: 14 },
   adminBadge: { flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radii.pill, backgroundColor: colors.accent + "26" },
   roleDot: { width: 6, height: 6, borderRadius: 3 },
+  editError: { alignSelf: "stretch", marginTop: 12, gap: 4, borderRadius: radii.md, backgroundColor: colors.card, paddingHorizontal: 12, paddingVertical: 10 },
   onlineDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.success },
   controlRow: { flexDirection: "row", alignItems: "center", paddingVertical: 12, paddingHorizontal: spacing.md },
   controlIcon: { width: 36, height: 36, borderRadius: radii.md, alignItems: "center", justifyContent: "center" },

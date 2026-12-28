@@ -2,7 +2,7 @@
 // section heads as flowmap/FlowTimeline.tsx (kit Focus look, styles copied so flow-map and kit screens stay
 // unchanged), plus the design's site / phone / repeat markers, violet decision rows, and the cards for what is asked
 // at a visit placed right after that visit (TlInputs: "each card sits between visits").
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Phone } from "lucide-react-native";
 import { fonts } from "@/src/theme/tokens";
@@ -42,7 +42,14 @@ export function Tags({ tags }: { tags: BTag[] }) {
   </View>;
 }
 
-function Row({ row, last, onPress, after }: { row: BRow; last: boolean; onPress?: (row: BRow) => void; after?: React.ReactNode }) {
+/** "p. 12", tapped to read that place in the protocol. */
+function PageLink({ pages, onPress, id }: { pages?: number[]; onPress: () => void; id: string }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={`Open the protocol, ${pagesText(pages).replace("p. ", "page ")}`} testID={`brief-page-${id}`} onPress={onPress} hitSlop={12}>
+    <Text style={s.pageLink}>{pagesText(pages)}</Text>
+  </Pressable>;
+}
+
+function Row({ row, last, onPress, after, onPage }: { row: BRow; last: boolean; onPress?: (row: BRow) => void; after?: React.ReactNode; onPage?: (id: string) => void }) {
   const rail = row.dot === "wait" ? s.railWait : row.dot === "done" ? s.railDone : row.dot === "decision" ? s.railDecision : s.rail;
   return <View>
     <Pressable disabled={!onPress} onPress={onPress ? () => onPress(row) : undefined} testID={`brief-row-${row.key}`}
@@ -61,9 +68,11 @@ function Row({ row, last, onPress, after }: { row: BRow; last: boolean; onPress?
         {(!!row.meta || !!pagesText(row.pages) || !!row.remote) && <View style={s.metaRow}>
           {!!row.remote && <Phone size={13} color={G.muted} strokeWidth={2} accessibilityLabel="Phone call" />}
           <Text style={[s.meta, { marginTop: 0, flexShrink: 1 }, row.dot === "overdue" && { color: G.redInk }]}>
-            {row.meta}<Text style={s.page}>{pagesText(row.pages) ? `${row.meta ? " · " : ""}${pagesText(row.pages)}` : ""}</Text>
+            {row.meta}{!onPage && <Text style={s.page}>{pagesText(row.pages) ? `${row.meta ? " · " : ""}${pagesText(row.pages)}` : ""}</Text>}
           </Text>
+          {!!onPage && !!pagesText(row.pages) && <PageLink id={row.key} pages={row.pages} onPress={() => onPage(row.visit ?? row.key)} />}
         </View>}
+        {!!row.plain && <Text testID={`patient-sees-${row.key}`} style={s.meta}>{`Patient sees: ${row.plain}`}</Text>}
         {!!row.why && <Text style={[s.meta, s.why]}>{row.why}</Text>}
         <Tags tags={row.tags} />
       </View>
@@ -73,7 +82,9 @@ function Row({ row, last, onPress, after }: { row: BRow; last: boolean; onPress?
 }
 
 /** Sections of rows; `after(row)` places cards right after a row (what is asked at that visit). */
-export function BriefTimeline({ sections, onPressRow, after }: {
+export function BriefTimeline({ sections, onPressRow, after, onPage }: {
+  /** A page number tapped: the visit whose place in the protocol is asked for. */
+  onPage?: (visit: string) => void;
   sections: BSection[]; onPressRow?: (row: BRow) => void; after?: (row: BRow) => React.ReactNode;
 }) {
   return <View>
@@ -83,7 +94,7 @@ export function BriefTimeline({ sections, onPressRow, after }: {
         <Text style={s.range}>{section.range}</Text>
       </View>
       {section.rows.map((row, i) => <Row key={row.key} row={row} last={i === section.rows.length - 1}
-        onPress={onPressRow} after={after?.(row) || undefined} />)}
+        onPress={onPressRow} after={after?.(row) || undefined} onPage={onPage} />)}
     </View>)}
   </View>;
 }
@@ -109,7 +120,8 @@ export function Legend() {
 }
 
 /** "If something happens": events and what they do to the schedule. */
-export function EventsList({ events, onPress, compact }: {
+export function EventsList({ events, onPress, compact, onPage }: {
+  onPage?: (event: string) => void;
   events: { id: string; name: string; what: string; tag: BTag; pages?: number[] }[]; onPress?: (id: string) => void; compact?: boolean;
 }) {
   if (!events.length) return null;
@@ -118,7 +130,8 @@ export function EventsList({ events, onPress, compact }: {
     <Text style={[s.sectionTitle, s.compactHead]}>If something happens</Text>
     {events.map((e) => <View key={e.id} style={s.eventLine} testID={`brief-event-${e.id}`}>
       <Text style={[s.name, { flex: 1, fontSize: 14, fontFamily: fonts.medium }]}>{e.name}
-        {!!pagesText(e.pages) && <Text style={s.page}>{`  ${pagesText(e.pages)}`}</Text>}</Text>
+        {!onPage && !!pagesText(e.pages) && <Text style={s.page}>{`  ${pagesText(e.pages)}`}</Text>}</Text>
+      {!!onPage && !!pagesText(e.pages) && <PageLink id={e.id} pages={e.pages} onPress={() => onPage(e.id)} />}
       <Text style={[s.tag, { backgroundColor: TONE[e.tag.tone].bg, color: TONE[e.tag.tone].fg }]}>{e.tag.text}</Text>
     </View>)}
   </View>;
@@ -137,13 +150,18 @@ export function EventsList({ events, onPress, compact }: {
 }
 
 /** A question or input asked at a visit, as the design's card between visits: its kind, the question, the answer
- * control for its type and what the answer does. `onSave` absent = read-only (the protocol view). */
+ * control for its type and what the answer does. `onSave` absent = read-only (the protocol view). It answers "" once
+ * saved, else why not: the answer typed stays in the card with that reason. */
 export function InputCard({ input, onSave, saving, answered, inset = true }: {
-  input: BInput; onSave?: (value: unknown, date: string) => void; saving?: boolean; answered?: string | null; inset?: boolean;
+  input: BInput; onSave?: (value: unknown, date: string) => Promise<string | null>; saving?: boolean; answered?: string | null; inset?: boolean;
 }) {
   const [value, setValue] = useState("");
   const [day, setDay] = useState("");
   const [changing, setChanging] = useState(false);  // an answered question being changed
+  const [problem, setProblem] = useState("");
+  // Saved here, or in the pop-up this answer opened: the card is empty again.
+  const clear = () => { setValue(""); setDay(""); setChanging(false); setProblem(""); };
+  useEffect(clear, [answered]);
   const type = input.type === "bool" ? "yes_no" : input.type;
   const spec = { id: input.id, name: inputLabel(input), type, choices: input.choices ?? null };
   const isDate = type === "date";
@@ -157,7 +175,7 @@ export function InputCard({ input, onSave, saving, answered, inset = true }: {
     {!!answered && <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
       <Text style={[s.meta, { flex: 1, color: G.accent, fontFamily: fonts.semibold }]} testID={`brief-input-entered-${input.id}`}>{`Entered: ${answered}`}</Text>
       {onSave && <Pressable accessibilityRole="button" hitSlop={8} testID={`brief-input-change-${input.id}`}
-        onPress={() => { setChanging((v) => !v); setValue(""); setDay(""); }}>
+        onPress={() => { const on = !changing; clear(); setChanging(on); }}>
         <Text style={{ color: G.accent, fontFamily: fonts.semibold, fontSize: 13 }}>{changing ? "Cancel" : "Change"}</Text>
       </Pressable>}
     </View>}
@@ -165,10 +183,11 @@ export function InputCard({ input, onSave, saving, answered, inset = true }: {
     {onSave && (!answered || changing) && <>
       <ValueField spec={spec} value={value} onChange={setValue} />
       {!isDate && <DateField label="The day it happened or was decided" value={day} onChange={setDay} />}
+      {!!problem && <Text style={s.problem} testID={`brief-input-problem-${input.id}`}>{problem}</Text>}
       <Pressable accessibilityRole="button" disabled={!ready || saving} testID={`brief-input-save-${input.id}`}
-        onPress={() => { if (dayIso) { onSave(isDate ? valueIso : type === "number" ? Number(value) : value, dayIso); setValue(""); setDay(""); setChanging(false); } }}
+        onPress={() => { if (dayIso) { setProblem(""); void onSave(isDate ? valueIso : type === "number" ? Number(value) : value, dayIso).then((why) => { if (why) setProblem(why); else if (why === "") clear(); }); } }}
         style={[s.save, (!ready || saving) && { opacity: 0.4 }]}>
-        <Text style={s.saveText}>Save</Text>
+        <Text style={s.saveText}>{problem ? "Try again" : "Save"}</Text>
       </Pressable>
     </>}
   </View>;
@@ -211,6 +230,7 @@ const s = StyleSheet.create({
   meta: { color: G.muted, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17, marginTop: 2 },
   metaRow: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 2 },
   page: { color: "#6B778A", fontFamily: fonts.regular, fontSize: 11 },
+  pageLink: { color: G.accent, fontFamily: fonts.semibold, fontSize: 12, lineHeight: 17 },
   why: { fontStyle: "italic" },
   tags: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 },
   tag: { fontFamily: fonts.medium, fontSize: 11, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, overflow: "hidden" },
@@ -226,6 +246,7 @@ const s = StyleSheet.create({
   cardKind: { fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.2, textTransform: "uppercase" },
   cardTitle: { color: G.ink, fontFamily: fonts.semibold, fontSize: 16, lineHeight: 22 },
   save: { minHeight: 44, borderRadius: 10, backgroundColor: G.accent, alignItems: "center", justifyContent: "center", marginTop: 4 },
+  problem: { color: G.redInk, fontFamily: fonts.medium, fontSize: 13, lineHeight: 18 },
   saveText: { color: "#FFFFFF", fontFamily: fonts.semibold, fontSize: 15 },
   more: { marginLeft: 70, marginTop: -6, marginBottom: 16, minHeight: 36, justifyContent: "center" },
   moreText: { color: G.accent, fontFamily: fonts.semibold, fontSize: 13 },

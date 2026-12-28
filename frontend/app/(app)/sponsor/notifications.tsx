@@ -7,7 +7,12 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { NoticePopup } from "@/src/components/NoticePopup";
+import { OfflineSign } from "@/src/components/OfflineSign";
+import { targetOf } from "@/src/notifications/notice";
+import { groupOf as categoryOf, groupsShown } from "@/src/features/sponsor/notices";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { colors, dawnGradient, fonts, shadows } from "@/src/theme/tokens";
 
 type Notification = {
@@ -17,19 +22,11 @@ type Notification = {
   message?: string;
   kind?: string;
   category?: string;
+  code?: string;
   read?: boolean;
   created_at?: string;
   route?: string | null;
   params?: Record<string, string>;
-};
-
-const filters = ["All", "Trials", "Sites", "Recruitment", "System"];
-const categoryOf = (item: Notification) => {
-  const kind = `${item.category || ""} ${item.kind || ""}`.toLowerCase();
-  if (kind.includes("trial") || kind.includes("schedule") || kind.includes("protocol")) return "Trials";
-  if (kind.includes("site") || kind.includes("pi")) return "Sites";
-  if (kind.includes("recruit") || kind.includes("enrol") || kind.includes("visit") || kind.includes("overdue")) return "Recruitment";
-  return "System";
 };
 
 const iconOf = (category: string) => {
@@ -47,11 +44,12 @@ export default function SponsorNotifications() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [open, setOpen] = useState<Notification | null>(null);
 
   const load = useCallback(async () => {
-    setError("");
     try {
       const response = await api.get("/notifications");
+      setError("");
       setItems(Array.isArray(response.data) ? response.data : []);
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Couldn't load notifications.");
@@ -59,6 +57,7 @@ export default function SponsorNotifications() {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
   const unread = items.filter((item) => !item.read).length;
   const roleLabel = user?.role === "cro" ? "CRO" : "Sponsor";
   const organization = user?.organization || "";
@@ -70,6 +69,8 @@ export default function SponsorNotifications() {
     setItems((previous) => previous.map((item) => item.id === id ? { ...item, read: true } : item));
     try { await api.post(`/notifications/${id}/read`); } catch { load(); }
   };
+  const close = useCallback(() => setOpen(null), []);
+  const target = open ? targetOf(open, user?.role) : null;
   const markAll = async () => {
     setItems((previous) => previous.map((item) => ({ ...item, read: true })));
     try { await api.post("/notifications/read-all"); } catch { load(); }
@@ -83,27 +84,28 @@ export default function SponsorNotifications() {
           <Text style={s.headerEyebrow} numberOfLines={1}>{roleLabel}{organization ? ` · ${organization}` : ""}</Text>
           <Text style={s.headerTitle}>Notifications</Text>
         </View>
+        <OfflineSign />
         <View style={s.iconButton} accessibilityLabel={`${unread} unread notifications`}>
           <Bell size={18} color={colors.primaryFg} />
-          {unread > 0 && <View style={s.notifBadge}><Text style={s.notifBadgeText}>{Math.min(9, unread)}</Text></View>}
+          {unread > 0 && <View style={s.notifBadge}><Text style={s.notifBadgeText}>{unread}</Text></View>}
         </View>
         <Pressable onPress={() => router.push("/(app)/sponsor/profile" as never)} style={s.iconButton} accessibilityLabel="Open profile">
           <Text style={s.avatarText}>{initials}</Text>
         </Pressable>
       </SafeAreaView>
 
-      <View style={s.summary}>
+      {!loading && !error && <View style={s.summary}>
         <LinearGradient colors={dawnGradient as any} style={s.summaryRail} />
         <View style={s.summaryTop}>
           <Text style={s.summaryLabel}>{unread ? `${unread} UNREAD` : "ALL CAUGHT UP"}</Text>
           {unread > 0 && <Pressable testID="notifications-mark-all" onPress={markAll} style={s.markAll}><CheckCheck size={13} color={colors.info} /><Text style={s.markAllText}>Mark all read</Text></Pressable>}
         </View>
         {!unread && <Text style={s.summaryText}>You have reviewed every portfolio update.</Text>}
-      </View>
+      </View>}
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.filtersScroll} contentContainerStyle={s.filters}>
-        {filters.map((value) => {
-          const count = value === "All" ? items.length : items.filter((item) => categoryOf(item) === value).length;
+        {groupsShown(items, filter).map((value) => {
+          const count = loading || error ? "–" : value === "All" ? items.length : items.filter((item) => categoryOf(item) === value).length;
           const active = filter === value;
           return (
             <Pressable key={value} onPress={() => setFilter(value)} style={s.filterPressable}>
@@ -136,7 +138,7 @@ export default function SponsorNotifications() {
             const category = categoryOf(item);
             const { Icon, fg, bg } = iconOf(category);
             return (
-              <Pressable key={item.id} onPress={() => { if (!item.read) markRead(item.id); if (item.route) router.push({ pathname: item.route as any, params: item.params || {} }); }} style={[s.card, !item.read && s.cardUnread]}>
+              <Pressable key={item.id} testID={`notif-${item.id}`} accessibilityRole="button" onPress={() => { if (!item.read) markRead(item.id); setOpen(item); }} style={[s.card, !item.read && s.cardUnread]}>
                 {!item.read && <LinearGradient colors={dawnGradient as any} style={s.unreadRail} />}
                 <View style={[s.icon, { backgroundColor: bg }]}><Icon size={18} color={fg} /></View>
                 <View style={{ flex: 1 }}>
@@ -164,6 +166,8 @@ export default function SponsorNotifications() {
         </ScrollView>
       )}
       <SponsorBottomNav active="notifs" unread={unread} />
+      {!!open && <NoticePopup notice={{ ...open, body: open.body || open.message }} target={target} onClose={close}
+        onOpen={() => { close(); if (target) router.push({ pathname: target.pathname as any, params: target.params }); }} />}
     </View>
   );
 }

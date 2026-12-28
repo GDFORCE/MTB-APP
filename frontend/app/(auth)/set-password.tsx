@@ -30,8 +30,8 @@ export default function SetPassword() {
   const goBack = useSignUpStep(registration_id, restartRouteFor(invited));
   const loginIdentifier = String(email || phone || "");
   const channelCount = (() => { try { return (JSON.parse(channels || "[]") as string[]).length || 1; } catch { return 1; } })();
-  const totalSteps = channelCount + 4;
-  const stepNumber = channelCount + 4;
+  const totalSteps = channelCount + 3;
+  const stepNumber = totalSteps;
 
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -80,7 +80,7 @@ export default function SetPassword() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
-        <AuthHeader eyebrow={`Step ${stepNumber} of ${totalSteps}`} title="Set your password" subtitle="This is the last step — your account is created right after." onBack={goBack} step={stepNumber} totalSteps={totalSteps} />
+        <AuthHeader eyebrow={`Step ${stepNumber} of ${totalSteps}`} title="Choose your password" subtitle="This is the last step. If you forget your password, you get a code by SMS or email." onBack={goBack} step={stepNumber} totalSteps={totalSteps} />
 
         <ScrollView contentContainerStyle={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm, paddingBottom: spacing.lg }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           {!!loginIdentifier && (
@@ -187,7 +187,7 @@ export default function SetPassword() {
           </Springy>
         </View>
       </KeyboardAvoidingView>
-      {stop && <SignUpStoppedPopup stop={stop} registrationId={registration_id || ""} invited={invited} screensToForm={channelCount + 2} />}
+      {stop && <SignUpStoppedPopup stop={stop} registrationId={registration_id || ""} invited={invited} screensToForm={channelCount + 1} />}
     </SafeAreaView>
   );
 }

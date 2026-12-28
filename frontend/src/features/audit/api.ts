@@ -39,6 +39,11 @@ export function params(filters: Filters, area: Area | "", q: string, now = new D
   return out;
 }
 
+/** How many actions the download would hold. */
+export const countEntries = async (query: Record<string, string>): Promise<number> => (await api.get("/audit/count", { ...live, params: query })).data.count;
+/** 7340 as "7,340". */
+export const thousands = (n: number) => String(n).replace(/\B(?=(\d{3})+$)/g, ",");
+
 /** How many filters are on (the dates count as one). */
 export const active = (f: Filters) => (f.preset !== "all" ? 1 : 0) + (["trial", "patient", "person", "organization", "role"] as const).filter((k) => f[k]).length;
 

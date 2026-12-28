@@ -34,7 +34,9 @@ from zoneinfo import ZoneInfo
 
 from starlette.concurrency import run_in_threadpool
 
+import notice_tries
 import push_service
+import system_alerts
 
 log = logging.getLogger(__name__)
 
@@ -45,9 +47,11 @@ VISIT_CODES = {"P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10", "P11", "P1
 # the staff "Visit alerts" switch (``visit_push``) covers them.
 STAFF_VISIT_CODES = {"S2", "S3", "S4", "S5", "S7"}
 MESSAGE_CODES = {"P13", "S16"}
-TRIAL_CODES = {"P1", "P14", "P15", "S8", "S13", "S14", "S15", "S17", "S19", "S20"}
+TRIAL_CODES = {"P1", "P14", "P15", "S8", "S13", "S14", "S15", "S17", "S19", "S20", "S25", "S27", "S29", "S30", "S34"}
 # Staff email: only these (plus urgent notices) - an email for every notice would bury the ones that matter.
 STAFF_EMAIL_CODES = {"S1", "S13", "S14", "S21"}
+# About the account itself: everybody gets it by email too, whatever kinds they switched off.
+ACCOUNT_CODES = {"S28"}
 PATIENT_EMAIL_CODES = {"P2", "P3", "P5", "P9", "P10", "P14"}
 
 
@@ -81,6 +85,8 @@ def push_wanted(prefs: dict, code: str, urgent: bool = False) -> bool:
 
 
 def email_wanted(prefs: dict, user: dict, code: str, urgent: bool = False) -> bool:
+    if code in ACCOUNT_CODES:
+        return bool(user.get("email"))
     if not user.get("email") or not _kind_allowed(prefs, code, urgent):
         return False
     if user.get("role") == "patient":
@@ -115,7 +121,8 @@ async def send_email(to: str, title: str, body: str) -> dict:
         return {"sent": True}
     except Exception as error:  # noqa: BLE001 - the in-app row is already there
         log.warning("Notification email failed: %s", error)
-        return {"sent": False, "error": str(error)[:200]}
+        return {"sent": False, "error": str(error)[:200], "whole": getattr(error, "whole", False),
+                "again": push_service.not_sent(error.__cause__ or error) is True}
 
 
 def zone(name: Any) -> ZoneInfo:
@@ -155,7 +162,13 @@ async def send_push(db, user_id: str, title: str, body: str, data: dict, *, urge
     for r in results:
         if r["dead"]:
             await db.push_tokens.delete_many({"token": r["token"]})
-    return {"sent": sum(1 for r in results if r["ok"]), "failed": sum(1 for r in results if not r["ok"])}
+    bad = [r for r in results if not r["ok"]]
+    return {"sent": len(results) - len(bad), "failed": len(bad), "tickets": [{"id": r["id"], "token": r["token"]} for r in results if r.get("id")],
+            **({"error": bad[0]["error"], "again": all(r.get("again") for r in bad), "maybe": any(r.get("maybe") for r in bad)} if bad else {})}
+
+
+# Set by the server: tells the person's open apps that a new notice is there, so the bell counts it at once.
+tell: Optional[Any] = None
 
 
 async def deliver(db, user_id: Optional[str], *, code: str, title: str, body: str,
@@ -192,15 +205,42 @@ async def deliver(db, user_id: Optional[str], *, code: str, title: str, body: st
         if "duplicate" in str(error).lower() or "E11000" in str(error):
             return None
         raise
+    if in_app and tell:
+        await tell(user_id, {"type": "notices:changed"})
     if wants_push and not hold:
         await _push_row(db, doc, at)
+    if push and not wants_push:
+        await notice_tries.not_wanted(db, doc)
     if push and email_wanted(prefs, user, code, urgent) and email_enabled():
-        outcome = await send_email(user["email"], push_title or title, push_body or body)
-        await db.notifications.update_one({"id": doc["id"]}, {"$set": {"email_result": outcome}})
+        doc["mail"] = {"title": push_title or title, "body": push_body or body}
+        await _email_row(db, doc, user, at)
     return doc
 
 
-async def _push_row(db, doc: dict, at: datetime) -> None:
+async def _email_row(db, doc: dict, user: dict, at: datetime) -> None:
+    outcome = await send_email(user["email"], doc["mail"]["title"], doc["mail"]["body"])
+    if outcome.get("whole"):
+        await system_alerts.service_failed(db, system_alerts.EMAILS, RuntimeError())
+    elif outcome["sent"]:
+        await system_alerts.works_if_open(db, system_alerts.EMAILS)
+    await db.notifications.update_one({"id": doc["id"]}, {"$set": {
+        "mail": doc["mail"], **notice_tries.after_email(doc, outcome, at, local_now(user, at).date().isoformat())}})
+
+
+async def try_again(db, at: Optional[datetime] = None) -> None:
+    """The worker's step for what did not go out before: pushes are in ``flush_pending``, emails here, then Expo's receipts."""
+    at = at or datetime.now(timezone.utc)
+    for row in await db.notifications.find({"email_next_at": {"$lte": at}}, {"_id": 0}).to_list(2000):
+        # Taken first: a second server, or a stop in the middle, never sends it twice.
+        mine = await db.notifications.update_one({"id": row["id"], "email_next_at": row["email_next_at"]}, {"$set": {"email_next_at": None}})
+        user = await db.users.find_one({"id": row["user_id"]}, {"_id": 0, "timezone": 1, "email": 1, "role": 1}) or {}
+        if mine.modified_count and not row.get("withdrawn") and email_enabled() and notice_tries.of_use(row, at, local_now(user, at).date().isoformat()) \
+                and email_wanted(await _prefs(db, row["user_id"]), user, row["code"], bool(row.get("urgent"))):
+            await _email_row(db, row, user, at)
+    await notice_tries.check_receipts(db, at)
+
+
+async def _push_row(db, doc: dict, at: datetime) -> dict:
     data = {"notificationId": doc["id"], "route": doc.get("route"), "params": doc.get("params") or {},
             "code": doc.get("code")}
     try:
@@ -208,15 +248,38 @@ async def _push_row(db, doc: dict, at: datetime) -> None:
                                   urgent=bool(doc.get("urgent")))
     except Exception as error:  # noqa: BLE001 - the in-app row is already there
         log.warning("Push for notification %s failed: %s", doc["id"], error)
-        outcome = {"sent": 0, "failed": 1, "error": str(error)[:200]}
-    await db.notifications.update_one({"id": doc["id"]}, {"$set": {"push_pending": False, "push_result": outcome,
-                                                                    "pushed_at": at}})
+        outcome = {"sent": 0, "failed": 1, "error": str(error)[:200], "maybe": True}
+    user = await db.users.find_one({"id": doc["user_id"]}, {"_id": 0, "timezone": 1})
+    result = await notice_tries.after_push(db, doc, outcome, at, local_now(user, at).date().isoformat())
+    await db.notifications.update_one({"id": doc["id"]}, {"$set": result})
+    return outcome
+
+
+async def push_now(db, notice_id: str) -> str:
+    """An MTB administrator sends a reminder again that did not reach the phone; "" when it went out, else why it did not."""
+    row = await db.notifications.find_one({"id": notice_id}, {"_id": 0})
+    if not row or row.get("withdrawn"):
+        return "This reminder is no longer needed: the visit was changed or recorded."
+    at, user = datetime.now(timezone.utc), await db.users.find_one({"id": row["user_id"]}, {"_id": 0, "timezone": 1})
+    local = local_now(user, at)
+    if not notice_tries.of_use(row, at, local.date().isoformat()):
+        return "The day of this visit is over, so the reminder is not sent again."
+    if row.get("push_check_at") or row.get("push_pending"):
+        return "It is on its way already. In about 15 minutes we know whether it reached the phone."
+    if not await _push_allowed(db, row["user_id"], row["code"], bool(row.get("urgent"))):
+        return "This patient chose to have no notices on the phone."
+    if in_quiet_hours(local):
+        return "It is night for this patient. Try again after 7 in the morning."
+    outcome = await _push_row(db, row, at)
+    if outcome["sent"]:
+        return ""
+    return "No phone is registered for this patient, so nothing was sent." if not outcome["failed"] else "It did not go out again. The reason is on the alert."
 
 
 async def flush_pending(db, at: Optional[datetime] = None) -> int:
     """Send held pushes whose person is now outside quiet hours; drop those older than ``HOLD_HOURS``."""
     at = at or datetime.now(timezone.utc)
-    rows = await db.notifications.find({"push_pending": True}, {"_id": 0}).to_list(2000)
+    rows = await db.notifications.find({"push_pending": True, "$or": [{"push_next_at": None}, {"push_next_at": {"$lte": at}}]}, {"_id": 0}).to_list(2000)
     users: dict[str, Optional[dict]] = {}
     sent = 0
     for row in rows:
@@ -224,13 +287,19 @@ async def flush_pending(db, at: Optional[datetime] = None) -> int:
         if isinstance(created, datetime):
             created = created if created.tzinfo else created.replace(tzinfo=timezone.utc)
             if at - created > timedelta(hours=HOLD_HOURS):
+                await notice_tries.lost(db, row, notice_tries.LATE, int(row.get("push_tries") or 0))
                 await db.notifications.update_one({"id": row["id"]}, {"$set": {"push_pending": False,
                                                                                 "push_result": {"dropped": "too old"}}})
                 continue
         uid = row["user_id"]
         if uid not in users:
             users[uid] = await db.users.find_one({"id": uid}, {"_id": 0, "timezone": 1})
-        if not row.get("urgent") and in_quiet_hours(local_now(users[uid], at)):
+        local = local_now(users[uid], at)
+        if not row.get("urgent") and in_quiet_hours(local):
+            continue
+        if row.get("day") and local.date().isoformat() > row["day"]:        # a visit reminder never after its visit
+            await notice_tries.lost(db, row, notice_tries.LATE, int(row.get("push_tries") or 0))
+            await db.notifications.update_one({"id": row["id"]}, {"$set": {"push_pending": False, "push_result": {"dropped": "after the visit"}}})
             continue
         await _push_row(db, row, at)
         sent += 1
@@ -243,13 +312,16 @@ async def deliver_notice(db, n: dict, user_id: Optional[str], *, at: Optional[da
     return await deliver(db, user_id, code=n["kind"], title=n["title"], body=n["body"], push_title=n.get("push_title"),
                          push_body=n.get("push_body"), key=n.get("key"), push=n.get("push", True),
                          urgent=n.get("urgent", False), respect_quiet=respect_quiet, route=n.get("route"),
-                         params=n.get("params"), at=at, extra=extra)
+                         params=n.get("params"), at=at,
+                         extra={**(extra or {}), **{k: n[k] for k in ("visit", "day") if n.get(k)}})
 
 
 async def ensure_indexes(db) -> None:
     await db.notifications.create_index(
         [("user_id", 1), ("dedupe_key", 1)], unique=True,
         partialFilterExpression={"dedupe_key": {"$type": "string"}}, name="notice_dedupe")
+    await db.notifications.create_index([("push_check_at", 1)], partialFilterExpression={"push_check_at": {"$type": "date"}}, name="notice_receipts")
+    await db.notifications.create_index([("email_next_at", 1)], partialFilterExpression={"email_next_at": {"$type": "date"}}, name="notice_emails")
     await db.notifications.create_index([("push_pending", 1)], partialFilterExpression={"push_pending": True},
                                         name="notice_push_pending")
     await db.push_tokens.create_index([("token", 1)], name="push_token")

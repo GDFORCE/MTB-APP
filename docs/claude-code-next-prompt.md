@@ -1,5 +1,13 @@
 # Current continuation prompt
 
+**Current next action (28 December 2026):** [screens-71-to-100-prompt-2026-12-28.md](screens-71-to-100-prompt-2026-12-28.md): numbers 71 to 100 of the screens PDF in one job. It replaces the three prompts of the same day. **Built on 28 December 2026, not committed**; two yes/no answers about older data are open.
+
+**Now next:** read [handover-another-account-2026-12-28.md](handover-another-account-2026-12-28.md), then the prompt below.
+
+**After it:** [screens-101-to-319-prompt-2026-12-28.md](screens-101-to-319-prompt-2026-12-28.md), ready to use: numbers 101 to 319 (the end of the PDF) in one prompt. It replaces the three prompts for 101 to 131, 132 to 200 and 201 to 319.
+
+**Current next action (26 December 2026):** The screen-by-screen audit of every profile except the patient is finished ([its prompt](profile-audit-continuation-prompt-2026-12-26.md) is no longer needed). The owner picks what to fix from the report, which is kept outside the repository. The actions below are still open too.
+
 **Current next action (21 December 2026):** Ayutra sets up Firebase for push notifications by following [firebase-push-setup-ayutra-2026-12-21.md](firebase-push-setup-ayutra-2026-12-21.md) (Parts 1–4). The Android app ID is now `com.ayutra.mytrialboard`. Then Claude builds the new APK and tests every notification on a phone (Part 5). The notifications themselves are built ([plan and status](notifications-plan-2026-12-21.md)).
 
 **Current next action (19 December 2026):** Finish the [standalone Android APK release](android-render-apk-continuation-prompt-2026-12-19.md). Render and Atlas were reachable on the verified deploy. The Android preview profile is configured locally. Verify the current hosted authentication settings, Expo project access and signing, then build and test the APK.

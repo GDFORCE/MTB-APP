@@ -25,8 +25,8 @@ export default function ForgotPassword() {
   const router = useRouter();
   const [step, setStep] = useState<Step>("contact");
   // Opened from Change Password while signed in: the contact is filled in, and the old session ends after the reset.
-  const { user, signOut } = useAuth();
-  const { contact } = useLocalSearchParams<{ contact?: string }>();
+  const { user, signOutHere } = useAuth();
+  const { contact, locked } = useLocalSearchParams<{ contact?: string; locked?: string }>();
   const [email, setEmail] = useState(typeof contact === "string" ? contact : "");
   const [otp, setOtp] = useState("");
   const [newPw, setNewPw] = useState("");
@@ -72,6 +72,7 @@ export default function ForgotPassword() {
   const emailValid = !emailProblem(normalizedEmail, true);
   const contactValid = email.includes("@") ? emailValid : !!normalizedPhone;
   const otpValid = /^\d{6}$/.test(otp);
+  const expired = step === "otp" && seconds === 0;
   const rules = {
     length: Array.from(newPw).length >= 8,
     upper: /[A-Z]/.test(newPw),
@@ -117,7 +118,7 @@ export default function ForgotPassword() {
         otp,
         new_password: newPw,
       });
-      if (user) await signOut().catch(() => undefined);
+      if (user) await signOutHere().catch(() => undefined);      // the server ended every session with the new password
       setStep("success");
     } catch (e: any) {
       const message = errorText(e, "Password reset failed.");
@@ -172,8 +173,8 @@ export default function ForgotPassword() {
         {step === "contact" && (
           <>
             <Eyebrow color={colors.accent} style={s.eyebrow}>Account recovery</Eyebrow>
-            <H1>Forgot your password?</H1>
-            <Small style={s.subtitle}>{"Enter the email or phone number registered with your account and we'll send a verification code."}</Small>
+            <H1>{locked ? "Set a new password" : "Forgot your password?"}</H1>
+            <Small style={s.subtitle}>{locked ? "The current password was typed wrong 5 times. We'll send you a code to set a new one." : "Enter the email or phone number registered with your account and we'll send a verification code."}</Small>
             <Card style={s.card}>
               <Eyebrow style={s.label}>Registered contact</Eyebrow>
               <View style={s.inputWrap}>
@@ -214,6 +215,9 @@ export default function ForgotPassword() {
               ))}
               <CodeInput inputRef={otpRef} testID="forgot-otp" length={6} value={otp} onChangeText={(code) => { setOtp(code); setErr(""); }} />
             </View>
+            {expired && <Text testID="forgot-expired" accessibilityLiveRegion="polite" style={s.otpError}>
+              {resends >= MAX_RESENDS ? "This code has expired. Please try again later, or contact support." : "This code has expired. Tap “Resend OTP” to get a new one."}
+            </Text>}
 
             <Pressable
               testID="forgot-resend"
@@ -229,7 +233,7 @@ export default function ForgotPassword() {
             {showResendCount && (
               <Small style={s.resendCount}>{resends}/{MAX_RESENDS} resend attempts used</Small>
             )}
-            {!!err && <Text style={s.otpError}>{err}</Text>}
+            {!!err && !(expired && /expired/i.test(err)) && <Text style={s.otpError}>{err}</Text>}
             <View style={s.bottom}>
               <Button
                 testID="forgot-verify"

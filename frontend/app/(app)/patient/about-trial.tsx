@@ -1,7 +1,9 @@
+import { errorText } from "@/src/api/errorText";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
+  
   Linking,
   Pressable,
   ScrollView,
@@ -26,12 +28,15 @@ import {
 import { LinearGradient } from "expo-linear-gradient";
 import { api } from "@/src/api/client";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
+import { endedAs } from "@/src/features/clinical/trialFilters";
 import { activeTrialId, fetchMyTrials } from "@/src/features/patient/myTrials";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Card, Eyebrow, Small } from "@/src/components/ui";
 import { visitDays, visitStatus } from "@/src/features/patient/visitStatus";
+import { PlaceLine } from "@/src/features/patient/components/PlaceLine";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";
 import { colors, dawnGradient, radii, shadows, spacing } from "@/src/theme/tokens";
+import { refused } from "@/src/lib/messages";
 
 type Section = "overview" | "schedule" | "risks" | "contacts" | "faq";
 type Contact = {
@@ -141,7 +146,8 @@ export default function AboutTrial() {
     if (visitResult.status === "rejected" || trialResult.status === "rejected") {
       setVisits([]);
       setTrial(null);
-      setError("We couldn't load your enrolled study. Check your connection and try again.");
+      const failed = visitResult.status === "rejected" ? visitResult : trialResult as PromiseRejectedResult;
+      setError(errorText(failed.reason, "We couldn't load your enrolled study. Check your connection and try again."));
       setLoading(false);
       return;
     }
@@ -186,12 +192,13 @@ export default function AboutTrial() {
   useEffect(() => {
     load();
   }, [load]);
+  useReconnect(load);
 
   const openLink = async (url: string, label: string) => {
     try {
       await Linking.openURL(url);
     } catch {
-      Alert.alert(`Couldn't open ${label}`, `No compatible ${label} app is available on this device.`);
+      refused(`Couldn't open ${label}.`, { detail: `No compatible ${label} app is available on this device.` });
     }
   };
 
@@ -225,7 +232,7 @@ export default function AboutTrial() {
   const emergencyInstructions = text(trial?.emergency_contact?.instructions);
   const protocol = text(trial?.protocol_id) || "Your study";
   const duration = text(trial?.duration) || scheduleDuration(sortedVisits);
-  const recruitment = text(trial?.recruitment_status) || text(trial?.status);
+  const recruitment = trial ? endedAs(trial) || text(trial.recruitment_status) || text(trial.status) : "";
 
   const renderOverview = () => (
     <View style={s.sectionStack}>
@@ -241,6 +248,12 @@ export default function AboutTrial() {
           <View style={s.inline}>
             <Building2 size={14} color={colors.primaryFg} />
             <Small color={colors.primaryFg}>{text(trial.sponsor_name)}</Small>
+          </View>
+        )}
+        {!!text(trial?.cro_name) && (
+          <View style={s.inline}>
+            <Building2 size={14} color={colors.primaryFg} />
+            <Small color={colors.primaryFg}>CRO: {text(trial.cro_name)}</Small>
           </View>
         )}
       </LinearGradient>
@@ -289,7 +302,7 @@ export default function AboutTrial() {
     <View style={s.sectionStack}>
       <View>
         <Eyebrow style={s.sectionHeading}>Your visit schedule</Eyebrow>
-        <Small>Dates, visit types and locations below come from your enrolled schedule.</Small>
+        <Small>The dates below come from your own schedule.</Small>
       </View>
       {sortedVisits.length === 0 ? (
         <Card style={s.emptyCard}>
@@ -298,15 +311,6 @@ export default function AboutTrial() {
           <Small style={s.center}>Your study team has not published a visit schedule yet.</Small>
         </Card>
       ) : sortedVisits.map((visit, index) => {
-        const rawType = text(visit.visit_type || visit.type || visit.location_type);
-        const typeLower = rawType.toLowerCase();
-        const remote = typeLower.includes("tele") || typeLower.includes("phone") || typeLower.includes("remote");
-        const home = typeLower.includes("home");
-        const location = remote
-          ? "Remote visit"
-          : home
-            ? "Home visit"
-            : text(visit.location) || text(visit.site) || "Location pending";
         const days = visitDays(visit) || formatVisitTiming(visit, "");
         return (
           <View key={visit.id || `${visit.visit_number}-${index}`} style={s.timelineRow}>
@@ -325,10 +329,7 @@ export default function AboutTrial() {
               </View>
               <Small style={s.rowGap}>{formatDate(visit.scheduled_date)}</Small>
               {!!days && <Small style={s.rowGap} color={colors.mutedFg}>{days}</Small>}
-              <View style={[s.inline, s.rowGap]}>
-                {remote ? <Phone size={13} color={colors.mutedFg} /> : <MapPin size={13} color={colors.mutedFg} />}
-                <Small>{rawType ? `${rawType} · ${location}` : location}</Small>
-              </View>
+              <PlaceLine visit={visit} size={13} top={6} />
             </Card>
           </View>
         );

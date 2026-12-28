@@ -24,7 +24,16 @@ class OTPConfigError(RuntimeError):
 
 
 class OTPDeliveryError(RuntimeError):
-    """The provider accepted the request path but failed to deliver."""
+    """The provider accepted the request path but failed to deliver. ``whole``: nothing can be sent at all right now, not only
+    this one message (the service did not answer, or refused our account)."""
+
+    def __init__(self, message: str = "", whole: bool = False):
+        super().__init__(message)
+        self.whole = whole
+
+
+def _whole(status: int) -> bool:
+    return status in (401, 402, 403, 429) or status >= 500
 
 
 def generate_code(length: int = 6) -> str:
@@ -54,7 +63,7 @@ def send_sms(phone: str, code: str) -> None:
         )
     except requests.RequestException as e:
         log.error("MSG91 request failed for %s: %s", mobile, e)
-        raise OTPDeliveryError("Could not reach the SMS provider") from e
+        raise OTPDeliveryError("Could not reach the SMS provider", whole=True) from e
 
     ok = r.status_code == 200
     data = {}
@@ -64,7 +73,7 @@ def send_sms(phone: str, code: str) -> None:
         ok = False
     if not ok or str(data.get("type", "")).lower() == "error":
         log.error("MSG91 rejected SMS to %s: %s %s", mobile, r.status_code, data or r.text)
-        raise OTPDeliveryError("The SMS provider rejected the request")
+        raise OTPDeliveryError("The SMS provider rejected the request", whole=_whole(r.status_code))
 
 
 INVITATION_SMS_VALUE_MAX = 30   # longest value a DLT template variable takes
@@ -91,10 +100,10 @@ def send_invitation_sms(phone: str, invite_code: str, organization_name: str = "
         accepted = r.status_code == 200 and str(r.json().get("type", "")).lower() == "success"
     except (requests.RequestException, ValueError, AttributeError) as e:
         log.error("Invitation SMS to ...%s failed: %s", mobile[-4:], type(e).__name__)
-        raise OTPDeliveryError("Could not reach the SMS provider") from e
+        raise OTPDeliveryError("Could not reach the SMS provider", whole=True) from e
     if not accepted:
         log.error("MSG91 rejected the invitation SMS to ...%s: %s", mobile[-4:], r.status_code)
-        raise OTPDeliveryError("The SMS provider rejected the request")
+        raise OTPDeliveryError("The SMS provider rejected the request", whole=_whole(r.status_code))
 
 
 # ── Email via Brevo Transactional Email API ───────────────────────────────────
@@ -129,7 +138,8 @@ def _send_brevo_email(*, to_email: str, subject: str, text_content: str, html_co
         return response.json()["messageId"]
     except (requests.RequestException, KeyError, ValueError) as exc:
         log.error("Brevo email send to %s failed: %s", to_email, exc)
-        raise OTPDeliveryError("Could not send the email") from exc
+        answer = getattr(exc, "response", None)
+        raise OTPDeliveryError("Could not send the email", whole=answer is None or _whole(answer.status_code)) from exc
 
 
 def _single_line(value: str, fallback: str) -> str:
@@ -258,8 +268,10 @@ def build_invitation_email(
     recipient_name: str = "",
     inviter_name: str = "",
     organization_name: str = "",
+    work: dict | None = None,
 ) -> tuple[str, str, str]:
-    """Return the subject, plain text, and original MTB-card invite email."""
+    """Return the subject, plain text, and original MTB-card invite email. ``work``: the trials, role and hospitals of a new
+    member (``server._invitation_work``)."""
     recipient = _single_line(recipient_name, "there")
     inviter = _single_line(inviter_name, "the MTB team")
     organization = _single_line(organization_name, "My Trial Board")
@@ -269,9 +281,11 @@ def build_invitation_email(
     safe_organization = escape(organization)
     safe_code = escape(invite_code)
     subject = "You're invited to My Trial Board"
+    work_text, work_html = _work_line(work or {})
     text_content = (
         f"Hi {recipient},\n\n"
         f"You've been invited by {inviter} from {organization} to join My Trial Board.\n\n"
+        f"{work_text}"
         "Open the app, select Join with an invite, then enter this code:\n\n"
         f"{invite_code}\n\n"
         "This invitation expires in 3 days. If you did not expect it, you can safely ignore this email."
@@ -288,7 +302,7 @@ def build_invitation_email(
       <div style="max-width:560px;margin:auto;background:#FEFAF1;border-radius:18px;border:1px solid #E6D6C5;padding:28px;">
         <div style="color:#A6213F;font-size:13px;font-weight:700;letter-spacing:1px;">MY TRIAL BOARD</div>
         <h1 style="margin:12px 0 8px;font-size:24px;color:#2E1B33;">Hi {safe_recipient},</h1>
-        <p style="font-size:16px;line-height:24px;">You've been invited by <strong>{safe_inviter}</strong> from <strong>{safe_organization}</strong> to join My Trial Board.</p>
+        <p style="font-size:16px;line-height:24px;">You've been invited by <strong>{safe_inviter}</strong> from <strong>{safe_organization}</strong> to join My Trial Board.</p>{work_html}
         <p style="font-size:14px;line-height:21px;">Open the app, select <strong>Join with an invite</strong>, then enter this code:</p>
         <div style="margin:20px 0;padding:16px;background:#FDE8E1;border:1px dashed #A6213F;border-radius:12px;color:#A6213F;font-size:22px;font-weight:700;letter-spacing:2px;text-align:center;">{safe_code}</div>
         <p style="font-size:14px;line-height:21px;color:#7B5F73;">This invitation expires in 3 days. If you did not expect it, you can safely ignore this email.</p>
@@ -299,12 +313,29 @@ def build_invitation_email(
     return subject, text_content, html_content
 
 
+def _work_line(work: dict) -> tuple[str, str]:
+    """"You will work on SC-101, Sugar Care Study, as Study Coordinator." for the email, as text and as html."""
+    trials = [(_single_line(t.get("protocol_id"), ""), _single_line(t.get("title"), "")) for t in work.get("trials") or []]
+    if not trials and not work.get("hospitals"):
+        return "", ""
+
+    def line(strong, plain):
+        named = [strong(a or b) + (f", {plain(b)}" if a and b else "") for a, b in trials]
+        listed = named[0] if len(named) == 1 else f"{'; '.join(named[:-1])} and {named[-1]}" if named else ""
+        role = f"{',' if listed else ''} as {strong(work['role'])}" if work.get("role") else ""
+        at = f" at {plain(' and '.join(work['hospitals']))}" if work.get("hospitals") else ""
+        return f"You will work{f' on {listed}' if listed else ''}{at}{role}."
+    return f"{line(str, str)}\n\n", (
+        f'\n        <p style="font-size:16px;line-height:24px;">{line(lambda x: f"<strong>{escape(x)}</strong>", escape)}</p>')
+
+
 def send_invitation_email(
     email: str,
     invite_link: str,
     recipient_name: str = "",
     inviter_name: str = "",
     organization_name: str = "",
+    work: dict | None = None,
 ) -> None:
     """Deliver a personalized, time-limited My Trial Board invitation code."""
     subject, text_content, html_content = build_invitation_email(
@@ -312,6 +343,7 @@ def send_invitation_email(
         recipient_name,
         inviter_name,
         organization_name,
+        work,
     )
     _send_brevo_email(
         to_email=email,

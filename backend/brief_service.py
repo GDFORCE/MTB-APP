@@ -12,6 +12,7 @@ from collections import OrderedDict
 from itertools import zip_longest
 import hashlib
 import json
+import datetime
 import logging
 import os
 import re
@@ -23,6 +24,7 @@ from threading import Lock
 from typing import Any
 
 import brief_records
+import screening_again
 
 ENGINE = Path(__file__).resolve().parent / "brief_engine"
 RUN_TIMEOUT_S = int(os.getenv("BRIEF_TEMPLATE_RUN_TIMEOUT", "20"))
@@ -60,12 +62,42 @@ def _label(identifier: str) -> str:
     return re.sub(r"[_\s]+", " ", identifier).strip().capitalize()
 
 
+def _plain(name: str) -> str:
+    """An assessment in readable words, its first letter a capital: "vital_signs" -> "Vital signs"."""
+    text = re.sub(r"[_\s]+", " ", name).strip()
+    return text[:1].upper() + text[1:]
+
+
+def _label_of(a: dict) -> str:
+    return _plain(a["activity"]) + (f" ({a['variant'].replace('_', ' ')})" if a.get("variant") else "")
+
+
+def condition_words(a: dict) -> str:
+    """For whom a test is, as the protocol states it: "only women who can become pregnant (p. 1)"; "" when it says nothing
+    (2026-12-28, owner, no. 246). The page is the one the condition itself was read from, else the activity's only page."""
+    text = str(a.get("condition") or "")
+    pages = [int(n) for n in re.findall(r"\[p(\d+)_b\d+\]", text)] or [n for n in (a.get("src") or {}).get("pages") or [] if isinstance(n, int)]
+    text = " ".join(re.sub(r"\s*\[p\d+(?:_b\d+)?\]", "", text).replace("_", " ").split()).strip(" .;")
+    if not text or text.lower() in ("none", "always", "n/a", "all", "all patients"):
+        return ""
+    text = text[0].lower() + text[1:] if len(text) > 1 and text[1].islower() else text
+    pages = sorted(set(pages))
+    where = ", ".join(x for x in ("footnote" if re.search(r"\bfootnote", f"{a.get('note') or ''}", re.I) and "footnote" not in text.lower() else "",
+                                  f"p. {pages[0]}" if len(pages) == 1 else "") if x)
+    return f"{text} ({where})" if where else text
+
+
+#: What the app itself tells a template about a patient (``to_inputs``). A protocol's brief may list one of them as an
+#: input ("Missed visits"); nobody enters it, because a visit is marked done or missed on the visit itself (2026-12-27).
+KEPT_BY_APP = frozenset({"actual_visit_dates", "missed_visits"})
+
+
 def specs(brief: dict) -> dict:
     """{inputs: {id: spec}, visits: {id: {name}}}: the rule-book-like map brief_records.clean_record checks against.
-    Inputs = the brief's inputs (not actual_visit_dates: visits are entered as visits) + one date per event."""
+    Inputs = the brief's inputs (not ``KEPT_BY_APP``: visits are entered as visits) + one date per event."""
     inputs = {}
     for i in brief.get("inputs") or []:
-        if i["id"] == "actual_visit_dates":
+        if i["id"] in KEPT_BY_APP:
             continue
         inputs[i["id"]] = {"id": i["id"], "name": _label(i["id"]), "type": _type(i.get("type")),
                            "choices": i.get("choices") or None, "stage": i.get("stage"), "note": i.get("note")}
@@ -76,8 +108,76 @@ def specs(brief: dict) -> dict:
     return {"inputs": inputs, "visits": visits}
 
 
-def clean_record(brief: dict, raw: Any) -> dict:
-    return brief_records.clean_record(specs(brief), raw)
+def clean_record(brief: dict, raw: Any, old: dict | None = None) -> dict:
+    """``old``: the record stored now. Something entered before in place of what the app keeps is dropped with the next
+    save; a new one is refused."""
+    given = raw.get("inputs") if isinstance(raw, dict) else None
+    for iid in KEPT_BY_APP & set(given) if isinstance(given, dict) else ():
+        if given[iid] and given[iid] != ((old or {}).get("inputs") or {}).get(iid):
+            raise RecordError(f"{_label(iid)} cannot be typed in. Open the visit and mark it there as done or missed.")
+        raw = {**raw, "inputs": {k: v for k, v in raw["inputs"].items() if k != iid}}
+    out = brief_records.clean_record(specs(brief), raw)
+    # The screenings put aside are the server's own (``settle``): a save keeps the stored ones, whatever the phone sends.
+    again = (old if old is not None else raw if isinstance(raw, dict) else {}).get("again")
+    if again:
+        out["again"] = [_clean_again(brief, item) for item in again if isinstance(item, dict)]
+    return out
+
+
+def _clean_again(brief: dict, item: dict) -> dict:
+    kept = brief_records.clean_record(specs(brief), {k: item.get(k) or {} for k in ("inputs", "visits")} | {"left": item.get("left")})
+    day = brief_records.day(item.get("date"), "The day of the new screening")
+    if item.get("event") not in {e["id"] for e in brief.get("events") or []}:
+        raise RecordError(f"{item.get('event')} is not something this protocol records")
+    out = {"event": item["event"], "date": day, "inputs": kept["inputs"], "visits": kept["visits"]}
+    if item.get("failed"):
+        out["failed"] = brief_records.day(item["failed"], "The day the patient did not pass")
+    left = item.get("left")
+    return out | ({"left": kept.get("left") or left} if left else {})
+
+
+def settle(doc: dict, record: dict, as_of: str, root: Path) -> dict:
+    """The record with every earlier screening put aside, when the protocol's event that screens the patient again was
+    logged (``screening_again``). Without such an event nothing is run."""
+    code = (doc.get("template") or {}).get("code")
+
+    def run(rec: dict) -> dict | None:
+        ran = run_template(code, to_inputs(doc["brief"], rec), as_of, root)
+        return ran.get("value") if ran.get("ok") and isinstance(ran.get("value"), dict) else None
+
+    return screening_again.settle(doc["brief"], record or {}, run) if code else record
+
+
+#: The ways of leaving a study the PI and CRC choose from. "Study completed" is never chosen: it follows the last visit.
+LEFT_WORDS = {"screen_fail": "Screen failure", "withdrawn": "Withdrawn", "dropout": "Dropout"}
+LEFT_WHY = {"screen_fail": "The patient did not pass screening.",
+            "withdrawn": "The patient withdrew from the study.", "dropout": "The patient dropped out: they stopped coming."}
+
+
+def newly_recorded_ahead(old: dict, new: dict, today: str) -> str | None:
+    """The first day still to come ("24 Dec 2027") this save records a visit on, or None. A visit saved with such a
+    day before 2026-12-27 does not block the other changes to its record."""
+    for vid, rows in (new.get("visits") or {}).items():
+        was = {(int(row.get("n") or 1), row.get("date"), row.get("status")) for row in (old.get("visits") or {}).get(vid) or []}
+        for row in rows:
+            day = str(row.get("date") or "")
+            if day > today and (int(row.get("n") or 1), day, row.get("status")) not in was:
+                return f"{int(day[8:10])} {datetime.date.fromisoformat(day).strftime('%b %Y')}"
+    return None
+
+
+def open_items(brief: dict, result: dict) -> list[str]:
+    """What a patient's schedule asks for today, as keys: late and today's visits ("V3#1") and questions."""
+    found = attention(brief, result or {})
+    return sorted({f"{v['visit']}#{v.get('n') or 1}" for kind in ("overdue", "today") for v in found[kind]}
+                  | {d["input"] for d in found["decisions"]})
+
+
+def done_today(earlier: dict | None, before: list[str], after: list[str], today: str) -> dict:
+    """What was done today for one patient: kept with the day, so tomorrow it counts from nothing. Something undone is
+    asked for again, so it is taken out."""
+    kept = (earlier or {}).get("items") or [] if (earlier or {}).get("day") == today else []
+    return {"day": today, "items": sorted((set(kept) | (set(before) - set(after))) - set(after))}
 
 
 def record_changes(brief: dict, old: dict, new: dict, planned: dict | None = None) -> dict:
@@ -97,14 +197,19 @@ def record_changes(brief: dict, old: dict, new: dict, planned: dict | None = Non
             if a.get("status") != b.get("status"):
                 diff.append({"what": f"{name}: status", "from": words[a.get("status")], "to": words[b.get("status")]})
             if a.get("date") != b.get("date"):
-                day = a.get("date") or (planned or {}).get((vid, n)) or ""
-                if day != b.get("date"):
-                    diff.append({"what": f"{name}: date", "from": day, "to": b.get("date") or (planned or {}).get((vid, n)) or ""})
+                day, new_day = (o.get("date") or (planned or {}).get((vid, n)) or "" for o in (a, b))
+                if day != new_day:
+                    diff.append({"what": f"{name}: date", "from": day, "to": new_day})
             if a.get("time") != b.get("time"):
                 diff.append({"what": f"{name}: time", "from": a.get("time") or "", "to": b.get("time") or ""})
             titles.append(f"{name} marked as {b['status']}" if b and a.get("status") != b.get("status")
                           else f"{name} date changed" if b else f"{name} record removed")
     private, answers = [], 0
+    was, now = old.get("left"), new.get("left")
+    if was != now:
+        words = lambda x: f"{LEFT_WORDS[x['how']]} on {x['date']}" if x else "In the study"  # noqa: E731
+        diff.append({"what": "Taking part in the study", "from": words(was), "to": words(now), "private": True})
+        private.append(f"Patient marked as {LEFT_WORDS[now['how']].lower()}" if now else "Patient is back in the study")
     before, after = old.get("inputs") or {}, new.get("inputs") or {}
     show = lambda e: "" if e is None else str(e.get("value")).capitalize() if e.get("value") in ("yes", "no") else str(e.get("value"))
     for iid in [i for i in sp["inputs"] if (before.get(i) or []) != (after.get(i) or [])]:
@@ -119,18 +224,19 @@ def record_changes(brief: dict, old: dict, new: dict, planned: dict | None = Non
             a = a or (None if event or not before.get(iid) else before[iid][-1])
             diff.append({"what": name, "from": show(a), "to": show(b), "private": True})
         private.append((f"{name} recorded" if come else f"{name} removed") if event else f"{name} answered" if come else f"{name} cleared")
-    if visits and not answers:
+    if visits and not answers and was == now:
         return {"title": titles[0] if visits == 1 else f"{visits} visits updated", "diff": diff}
     title = "Patient record updated"
     if visits == 1:
         title = f"{titles[0]}, and more"
-    return {"title": title, "diff": diff} | ({"private_title": private[0]} if answers == 1 and not visits else {})
+    return {"title": title, "diff": diff} | ({"private_title": private[0]} if (answers == 1 or was != now) and not visits else {})
 
 
 def outline(brief: dict) -> dict:
     """What the timeline screens draw from the brief: phases, each visit's phase, kind and nominal timing, the
     decisions and events, and where each input is asked (its stage: a visit id, "initial", "any" or "ongoing")."""
-    known = {i["id"]: i.get("type") for i in brief.get("inputs") or [] if i.get("id") != "actual_visit_dates"}
+    known = {i["id"]: i.get("type") for i in brief.get("inputs") or [] if i.get("id") not in KEPT_BY_APP}
+    plain = _plain_names(brief)
     return {
         "periods": [{k: p.get(k) for k in ("id", "name", "from_visit", "to_visit")} for p in brief.get("periods") or []],
         "visits": [{k: v.get(k) for k in ("id", "name", "period", "mode", "week", "day", "day_from", "day_to",
@@ -144,9 +250,12 @@ def outline(brief: dict) -> dict:
                     "inputs": [k for k in e.get("inputs") or [] if k in known and known[k] != "map"]}
                    for e in brief.get("events") or []],
         "inputs": [{k: i.get(k) for k in ("id", "type", "stage", "choices", "triggers", "note")}
-                   for i in brief.get("inputs") or [] if i.get("id") != "actual_visit_dates"],
-        "activities": [{"activity": a.get("activity"), "variant": a.get("variant"), "visits": a.get("visits") or []}
+                   for i in brief.get("inputs") or [] if i.get("id") not in KEPT_BY_APP],
+        "activities": [{"activity": a.get("activity"), "variant": a.get("variant"), "condition": condition_words(a) or None, "visits": a.get("visits") or []}
                        for a in brief.get("activities") or []],
+        # What the protocol allows a patient who did not pass screening: its events and the answers that keep them in.
+        "screeningAgain": {k: [{**x, "text": plain(x["text"])} for x in found] for k, found in
+                           (("events", screening_again.events(brief)), ("answers", screening_again.answers(brief)))},
     }
 
 
@@ -173,6 +282,8 @@ def to_inputs(brief: dict, record: dict) -> dict:
     latest: dict[str, Any] = {}
     history: dict[str, list[dict]] = {}
     for iid, entries in (record.get("inputs") or {}).items():
+        if iid in out:                  # an entry never replaces what the app itself tells the template
+            continue
         ordered = sorted(entries, key=lambda e: e.get("date") or "")
         if not ordered:
             continue
@@ -415,11 +526,16 @@ def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None,
     words = _plain_names(brief)
     event_ids = {str(x.get("id")) for x in brief.get("events") or [] if x.get("id")}
     names = {v["id"]: v.get("name") or v["id"] for v in brief.get("visits") or []}
+    modes = {v["id"]: v.get("mode") for v in brief.get("visits") or []}
     acts: dict[str, list[str]] = {}
+    only_for: dict[tuple[str, str], str] = {}               # (visit, test) -> for whom it is
     for a in brief.get("activities") or []:
-        label = a["activity"].replace("_", " ") + (f" ({a['variant'].replace('_', ' ')})" if a.get("variant") else "")
+        label, condition = _label_of(a), condition_words(a)
         for vid in a.get("visits") or []:
             acts.setdefault(vid, []).append(label)
+            if condition:
+                only_for[vid, label.casefold()] = condition
+                only_for.setdefault((vid, _plain(a["activity"]).casefold()), condition)
     visits = []
     for e in value.get("visits") or []:
         if not isinstance(e, dict):
@@ -430,15 +546,17 @@ def normalize(brief: dict, value: dict, as_of: str, brief_md: str | None = None,
         note = words(str(e.get("note") or ""))
         dose = e.get("dose_status")
         visits.append({
-            "visit": visit, "n": n, "name": str(e.get("name") or names.get(visit) or raw_id), "status": status,
-            "date": e.get("actual") or e.get("target"), "earliest": e.get("window_start"), "latest": e.get("window_end"),
+            "visit": visit, "n": n, "name": str(e.get("name") or names.get(visit) or raw_id), "status": status, "mode": modes.get(visit),
+            "date": e.get("actual") or e.get("target"), "planned": e.get("target"), "earliest": e.get("window_start"), "latest": e.get("window_end"),
             "waiting": (note or "an entry") if status == "waiting" and not (e.get("target") or e.get("actual")) else None,
             "because": "; ".join(x for x in (note, f"dose: {dose}" if dose else "") if x), "rules": e.get("rules") or [],
             # the template's own list for this patient when it gives one (another arm's tests left out), else the brief's
-            "activities": ([str(x) for x in e["activities"]] if isinstance(e.get("activities"), list)
+            "activities": ([_plain(str(x)) for x in e["activities"]] if isinstance(e.get("activities"), list)
                            else acts.get(visit, [])),
             "conditions": visit_conditions(e, visit, rules, at, event_ids),
         })
+        # For the staff: the same list, each test with whom it is for when the protocol says so.
+        visits[-1]["tests"] = [f"{x}, {only_for[visit, x.casefold()]}" if (visit, x.casefold()) in only_for else x for x in visits[-1]["activities"]]
     notes = [words(f"{f.get('rule') or ''} {f.get('msg') or ''}".strip()) for f in value.get("flags") or [] if isinstance(f, dict)]
     notes += [f"Needed: {words(str(p.get('input')))} for {', '.join(p.get('needed_for') or [])}" for p in value.get("pending_inputs") or []
               if isinstance(p, dict) and p.get("input")]
@@ -480,8 +598,9 @@ def dates(doc: dict, record: dict, as_of: str, root: Path) -> dict:
     """One patient's schedule on ``as_of`` from the trial's saved brief + template."""
     tpl = doc.get("template") or {}
     if not tpl.get("code"):
-        return {"asOf": as_of, "error": "This trial's schedule template has not been generated yet", "visits": [],
+        return {"asOf": as_of, "error": "This schedule is not ready yet.", "visits": [],
                 "ended": None, "notes": []}
+    record = settle(doc, record or {}, as_of, root)
     ran = run_template(tpl["code"], to_inputs(doc["brief"], record or {}), as_of, root)
     if not ran.get("ok"):
         # The program's own words (KeyError ...) are for the server's log; people get what they can do about it.
@@ -489,18 +608,43 @@ def dates(doc: dict, record: dict, as_of: str, root: Path) -> dict:
         return {"asOf": as_of, "error": NOT_WORKED_OUT, "visits": [],
                 "ended": None, "notes": []}
     value, after_end = ran["value"], frozenset()
+    left = (record or {}).get("left")
+    ends = (value.get("ended") or {}).get("date") if isinstance(value.get("ended"), dict) else None
+    by_app = bool(left) and not left.get("event") and not (ends and str(ends)[:10] <= left["date"])
+    # The protocol's event that was chosen does not end the study (a stop of the treatment only), but the patient did
+    # leave: the app ends it here, and only what that event itself adds or moves still takes place (2026-12-27).
+    by_event = bool(left) and bool(left.get("event")) and not ends
+    if by_app or by_event:
+        # The protocol has no event for a patient who leaves: taking part simply stops on that day, and nothing after
+        # it takes place. With one, the protocol's own rules say which visits stay (2026-12-25).
+        value = {**value, "ended": {"date": left["date"], "why": LEFT_WHY[left["how"]]}}
     end = str((value.get("ended") or {}).get("date") or "")[:10] if isinstance(value.get("ended"), dict) else ""
-    if end and any(not d or d >= end for d in _open_rows(value).values()):
+    if end and not by_app and any(not d or d >= end for d in _open_rows(value).values()):
         earlier = run_template(tpl["code"], to_inputs(doc["brief"], _record_before(doc["brief"], record or {}, end)), as_of, root)
         before = earlier.get("value") if earlier.get("ok") else None
-        after_end = visits_after_end(value, before if isinstance(before, dict) and not before.get("ended") else None)
+        before = before if isinstance(before, dict) and not before.get("ended") else None
+        after_end = visits_after_end(value, before)
+        if by_event and before is not None:
+            was = _open_rows(before)
+            after_end = {k for k in after_end if was.get(k) != _open_rows(value)[k]}
     out = normalize(doc["brief"], value, as_of, doc.get("brief_md"), after_end)
-    if out["ended"] and last_done(value) and not _open_rows(value):
+    if left:
+        out["left"] = {"how": left["how"], "date": left["date"]}
+    if record.get("again"):
+        names = {i: spec["name"] for i, spec in specs(doc["brief"])["inputs"].items()}
+        out["again"] = screening_again.summary(doc["brief"], record, lambda i: names.get(i, _label(i)))
+    # Taking part ended while the patient was still being screened: the app then asks what the protocol allows.
+    out["endedAtScreening"] = bool(out["ended"]) and screening_again.only_screened(doc["brief"], record)
+    if out["ended"] and not left and last_done(value) and not _open_rows(value):
         cut = min(x for x in (end, last_done(value)) if x)
         then = _record_before(doc["brief"], record or {}, cut)
         then["visits"] = {k: [e for e in rows if str(e.get("date") or "")[:10] < cut] for k, rows in (then.get("visits") or {}).items()}
         earlier = run_template(tpl["code"], to_inputs(doc["brief"], then), as_of, root)
         out["finished"] = finished(value, earlier.get("value") if earlier.get("ok") else None)
+    if last_done(value) and study_status(out) == "completed":
+        out["completedOn"] = last_done(value)           # set by itself once the last visit is done
+    elif summary(out)["status"] == "last_missed":
+        out["lastMissedOn"] = brief_records.last_missed(out)
     return out
 
 
@@ -508,12 +652,27 @@ def for_patient(result: dict) -> dict:
     """The schedule as sent to the patient's own phone: their visits and dates. The protocol's rules, the arm or path,
     other arms' visits and the notes written for staff stay on the server (2026-12-24)."""
     out: dict[str, Any] = {"asOf": result.get("asOf"), "notes": [], "visits": [
-        {k: v.get(k) for k in ("visit", "n", "name", "status", "date", "earliest", "latest", "activities")}
+        {k: v.get(k) for k in ("visit", "n", "name", "status", "date", "earliest", "latest", "activities", "mode", "plain", "what")}
         for v in result.get("visits") or [] if v.get("status") != "not_applicable"]}
     ended = result.get("ended")
     out["ended"] = {"date": ended.get("date")} if isinstance(ended, dict) else None
     if result.get("error"):
         out["error"] = "Your visit dates cannot be shown right now. Contact your study team."
+    return out
+
+
+def for_sponsor(result: dict) -> dict:
+    """The schedule as a sponsor or CRO may read it (2026-12-26, owner: a patient's record is for their own PI and CRC):
+    the visits, their dates and states, and the day participation ended. Notes, reasons and rules can repeat an answer."""
+    out = for_patient(result)
+    for v in out["visits"]:                     # the simple names are for the patient
+        v.pop("plain"), v.pop("what")
+    if result.get("completedOn"):
+        out["completedOn"] = result["completedOn"]
+    if result.get("lastMissedOn"):
+        out["lastMissedOn"] = result["lastMissedOn"]
+    if result.get("error"):
+        out["error"] = NOT_WORKED_OUT
     return out
 
 
@@ -610,10 +769,37 @@ def first_overdue(result: dict) -> dict | None:
 
 
 def study_status(result: dict) -> str:
-    """Where one patient stands, for trial pages and dashboards: ``completed``, ``ended`` (left the study: withdrawn,
-    screening failure, lost to follow-up; the schedule does not say which) or ``active``."""
+    """Where one patient stands, for trial pages and dashboards: ``screen_fail``, ``withdrawn`` or ``dropout`` as the PI or CRC chose it,
+    ``completed``, ``ended`` (left the study another way: an answer or event without that choice; the
+    schedule does not say which; also when the last visit of the study was missed) or ``active``."""
+    if result.get("left"):          # read from the record, so it also counts when the schedule cannot be worked out
+        return result["left"]["how"]
     status = summary(result)["status"]
-    return status if status in ("completed", "ended") else "active"
+    return "ended" if status == "last_missed" else status if status in ("completed", "ended") else "active"
+
+
+def state_to_keep(old: dict, new: dict, before: dict | None, after: dict, revision: int) -> dict:
+    """What is kept beside a saved record, for the day its schedule cannot be worked out (2026-12-28): where the study
+    stood, with the record's revision. A record that fails right away keeps the state of the one before it, unless
+    something entered earlier was changed or removed (that may be what brought the patient back)."""
+    seen = after
+    if after.get("error"):
+        kept = all(e in (new.get("inputs") or {}).get(i, []) for i, rows in (old.get("inputs") or {}).items() for e in rows)
+        seen = before if kept and before else {}
+    status = seen.get("studyState") or (study_status(seen) if seen and not seen.get("error") else "active")
+    return {"status": status if status in ("completed", "ended") else "active", "revision": revision}
+
+
+def known_state(patient: dict) -> dict:
+    """What the record itself says of a patient whose schedule cannot be worked out: ``left`` as the PI or CRC recorded
+    it, else ``studyState`` (completed or ended) as it was when this same record was saved."""
+    left = ((patient.get("brief") or {}).get("record") or {}).get("left")
+    if left:
+        return {"left": {"how": left["how"], "date": left["date"]}}
+    kept = patient.get("brief_state") or {}
+    if kept.get("status") in ("completed", "ended") and int(kept.get("revision") or 0) == int(patient.get("brief_revision") or 0):
+        return {"studyState": kept["status"]}
+    return {}
 
 
 #: brief.json visit ``mode`` -> the reminder wording's visit mode (app.domain.schedule.models.VISIT_MODE_WORDING).
@@ -656,7 +842,9 @@ def summary(result: dict) -> dict:
     """The program engine's status + next visit; when nothing is plainly planned, the first dated visit that waits
     for an entry (a template holds later visits until a gate such as randomization is entered)."""
     out = brief_records.summary(result)
-    if out.get("next_visit") or result.get("error"):
+    nxt = out.get("next_visit")
+    # An overdue visit stands here only while nothing else is coming, so a dated waiting visit goes before it too.
+    if result.get("error") or nxt and str(nxt["window_end"] or nxt["scheduled_date"])[:10] >= str(result.get("asOf") or "")[:10]:
         return out
     waiting = sorted((e for e in result.get("visits") or [] if e.get("status") == "waiting" and e.get("date")
                       and e["date"] >= (result.get("asOf") or "")), key=lambda e: e["date"])

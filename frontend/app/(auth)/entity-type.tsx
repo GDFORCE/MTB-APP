@@ -25,11 +25,11 @@ export default function EntityType() {
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={["top", "bottom"]}>
       <AuthHeader
-        eyebrow="Step 1 of 6"
+        eyebrow="Step 1 of 5"
         title="I am joining as…"
         onBack={() => (router.canGoBack() ? router.back() : router.replace("/(auth)/welcome"))}
         step={1}
-        totalSteps={6}
+        totalSteps={5}
       />
 
       <ScrollView contentContainerStyle={{ paddingHorizontal: spacing.lg, paddingTop: spacing.sm }} showsVerticalScrollIndicator={false}>

@@ -11,7 +11,8 @@ export function MyTrialsCard({ mine, onChanged }: { mine: MyTrials | null; onCha
   const [asked, setAsked] = useState("");
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
-  if (!mine || (mine.trials.length < 2 && mine.invitations.length === 0)) return null;
+  const only = mine?.trials.length === 1 ? mine.trials[0].for_name : "";
+  if (!mine || (mine.trials.length < 2 && mine.invitations.length === 0 && !only)) return null;
 
   const run = async (id: string, action: () => Promise<unknown>, fallback: string) => {
     setBusy(id);
@@ -29,9 +30,10 @@ export function MyTrialsCard({ mine, onChanged }: { mine: MyTrials | null; onCha
 
   return (
     <View style={s.wrap}>
+      {!!only && <Small testID="for-name" weight="600" color={colors.mutedFg}>You use the app for {only}.</Small>}
       {mine.invitations.map((invitation) => (
         <Card key={invitation.id} style={s.card}>
-          <Small weight="700" color={colors.accent}>You are invited to another study</Small>
+          <Small weight="700" color={colors.accent}>{invitation.for_name ? `${invitation.for_name} is invited to a study` : "You are invited to another study"}</Small>
           <Body weight="700" style={s.title}>{invitation.title || invitation.protocol_id || "Clinical study"}</Body>
           <Small>{[invitation.protocol_id, invitation.hospital].filter(Boolean).join(" · ")}</Small>
           {!!invitation.invited_by && <Small>Invited by {invitation.invited_by}</Small>}
@@ -58,7 +60,7 @@ export function MyTrialsCard({ mine, onChanged }: { mine: MyTrials | null; onCha
               <FlaskConical size={16} color={trial.active ? colors.primary : colors.mutedFg} />
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Body weight="600" numberOfLines={2}>{trial.title || trial.protocol_id || "Clinical study"}</Body>
-                {!!trial.title && !!trial.protocol_id && <Small>{trial.protocol_id}</Small>}
+                {!!(trial.for_name || (trial.title && trial.protocol_id)) && <Small>{[trial.for_name && `For ${trial.for_name}`, trial.title && trial.protocol_id].filter(Boolean).join(" · ")}</Small>}
               </View>
               {busy === trial.patient_id ? <ActivityIndicator size="small" color={colors.primary} />
                 : trial.active ? <Check size={16} color={colors.primary} /> : null}

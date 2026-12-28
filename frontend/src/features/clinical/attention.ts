@@ -4,13 +4,15 @@ import type { ClinicalDashboardTask } from "./dashboard";
 // urgent item), most urgent patient first. Unread messages and schedule reviews
 // are not listed here.
 
-export type AttentionKind = "window_closes_today" | "overdue_visit" | "brief_decision" | "visit_today" | "trial_access_request" | "trial_access_allowed";
+export type AttentionKind = "window_closes_today" | "overdue_visit" | "brief_decision" | "visit_today" | "team_request" | "schedule_confirm";
 export type AttentionRow = {
   key: string; kind: AttentionKind; patientId: string; brief: boolean;
   subject: string; what: string; when: string;
   /** The brief visit ("V3#2") or question the row is about; for several overdue visits, the oldest. */
   visitKey?: string; input?: string;
-  /** Trial access rows are about an organization and a trial, not a patient. */
+  /** Somebody asks to invite a colleague: not about a patient. */
+  requestId?: string;
+  /** A new version of this trial's schedule to look at. */
   trialId?: string;
 };
 
@@ -45,20 +47,26 @@ export function attentionRows(tasks: ClinicalDashboardTask[]) {
       };
     });
 
-  // Trial access comes after every patient: it never pushes a visit off the first three rows.
-  const access = tasks.filter((t) => t.type === "trial_access_request" || t.type === "trial_access_allowed");
-  rows.push(...access.map((t): AttentionRow => ({
-    key: t.id, kind: t.type as AttentionKind, patientId: "", brief: false, trialId: t.trial_id || undefined,
-    subject: t.subtitle, what: t.title, when: t.type === "trial_access_request" ? "Answer needed" : "New",
+  // Requests come after every patient: they never push a visit off the first three rows.
+  const asked = tasks.filter((t) => t.type === "team_request");
+  rows.push(...asked.map((t): AttentionRow => ({
+    key: t.id, kind: "team_request", patientId: "", brief: false, requestId: t.request_id,
+    subject: t.title, what: t.subtitle, when: "Answer needed",
   })));
-  items.push(...access);
+  items.push(...asked);
+  const replaced = tasks.filter((t) => t.type === "schedule_confirm");
+  rows.push(...replaced.map((t): AttentionRow => ({
+    key: t.id, kind: "schedule_confirm", patientId: "", brief: false, trialId: t.trial_id, subject: t.title, what: t.subtitle, when: "Open",
+  })));
+  items.push(...replaced);
 
   const count = (kind: AttentionKind) => items.filter((t) => t.type === kind).length;
   const questions = count("brief_decision");
   const summary = ([
     [count("window_closes_today"), "closing today"], [count("overdue_visit"), "overdue"],
     [questions, questions === 1 ? "question" : "questions"], [count("visit_today"), "today"],
-    [access.length, "trial access"],
+    [asked.length, asked.length === 1 ? "request" : "requests"],
+    [replaced.length, replaced.length === 1 ? "new schedule" : "new schedules"],
   ] as [number, string][]).filter(([n]) => n).map(([n, label]) => `${n} ${label}`).join("  ·  ");
   return { rows, total: items.length, summary };
 }

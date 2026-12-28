@@ -181,7 +181,7 @@ def test_create_trial_persists_all_add_trial_fields(headers):
     run(exercise())
 
 
-def test_site_trial_creation_requires_active_delegation(site_headers):
+def test_site_trial_creation_is_for_its_administrator(site_headers):
     async def exercise():
         payload = {
             "title": "Delegated Site Trial",
@@ -191,20 +191,8 @@ def test_site_trial_creation_requires_active_delegation(site_headers):
             "sponsor_name": "Investigator Initiated",
         }
         async with client() as cli:
-            denied = await cli.post(
-                "/api/trials", headers=site_headers, json=payload)
-            assert denied.status_code == 403, denied.text
-            assert "not allowed your organization to add trials" in denied.json()["detail"]
-
             organization = await server.db.organizations.find_one(
                 {"name": SITE_ORG}, {"_id": 0})
-            request_id = str(uuid.uuid4())
-            await server.db.organizations.update_one(
-                {"id": organization["id"]},
-                {"$set": {
-                    "trial_creation_delegated": True,
-                    "trial_creation_delegation_request_id": request_id,
-                }})
             site_user = await server.db.users.find_one(
                 {"email": f"protocol-site-{RUN_ID}@example.com"}, {"_id": 0})
             await server.db.users.update_one(
@@ -215,15 +203,24 @@ def test_site_trial_creation_requires_active_delegation(site_headers):
             assert "administrator" in non_admin.json()["detail"].lower()
             await server.db.users.update_one(
                 {"id": site_user["id"]}, {"$set": {"org_admin": True}})
-            allowed = await cli.post(
+            # An administrator who is not a PI or CRC says who works on the trial; without that nobody could open it.
+            nobody = await cli.post(
                 "/api/trials", headers=site_headers, json=payload)
+            assert nobody.status_code == 422, nobody.text
+            assert not await server.db.trials.find_one({"protocol_id": payload["protocol_id"]})
+            pi_id = str(uuid.uuid4())
+            USER_IDS.append(pi_id)
+            await server.db.users.insert_one({
+                "id": pi_id, "email": f"protocol-pi-{RUN_ID}@example.com", "full_name": "Site PI",
+                "role": "pi", "organization": SITE_ORG, "status": "active", "org_admin": False})
+            allowed = await cli.post(
+                "/api/trials", headers=site_headers, json={**payload, "team": [pi_id]})
         assert allowed.status_code == 200, allowed.text
         trial = allowed.json()
         TRIAL_IDS.append(trial["id"])
         assert trial["owning_organization_id"] == organization["id"]
         assert trial["owning_organization_name"] == SITE_ORG
-        assert trial["created_under_delegation_request_id"] == request_id
         audit = await server.db.audit_logs.find_one({
             "action": "trial.create", "target_id": trial["id"]})
-        assert audit, "delegated trial creation must be audited"
+        assert audit, "trial creation must be audited"
     run(exercise())

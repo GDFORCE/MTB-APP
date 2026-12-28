@@ -3,6 +3,8 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FlaskConical, LayoutGrid, MessageCircle, UserRound } from "lucide-react-native";
+import { useTypingSideways } from "@/src/hooks/use-typing-sideways";
+import { useMessageUnread } from "@/src/hooks/use-message-unread";
 import { colors, fonts, shadows } from "@/src/theme/tokens";
 
 // Sites, patients, and notifications are reached from other sponsor screens.
@@ -19,15 +21,19 @@ const tabs = [
 export function SponsorBottomNav({
   active,
   unread = 0,
-  unreadMessages = 0,
+  unreadMessages,
 }: {
   active: SponsorTab;
   unread?: number;
+  /** Messages knows its own number; every other page asks for it. */
   unreadMessages?: number;
 }) {
   const router = useRouter();
+  const asked = useMessageUnread();
   const insets = useSafeAreaInsets();
+  const typing = useTypingSideways();
   const bottomInset = Math.max(insets.bottom, 10);
+  if (typing) return null;
   return (
     <View style={[styles.shell, { height: 58 + bottomInset, paddingBottom: bottomInset }]}>
       {tabs.map((tab) => {
@@ -36,7 +42,7 @@ export function SponsorBottomNav({
         // `unread` is still accepted and still drives the header bell on every
         // screen — it just no longer has a tab to badge, since Notifications
         // is not a tab any more.
-        const badgeCount = tab.key === "chat" ? unreadMessages : 0;
+        const badgeCount = tab.key === "chat" ? unreadMessages ?? asked ?? 0 : 0;
         return (
           <Pressable
             key={tab.key}
@@ -53,7 +59,7 @@ export function SponsorBottomNav({
               />
               {badgeCount > 0 ? (
                 <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{badgeCount > 9 ? "9+" : badgeCount}</Text>
+                  <Text style={styles.badgeText}>{badgeCount}</Text>
                 </View>
               ) : null}
             </View>

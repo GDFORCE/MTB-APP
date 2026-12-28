@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -10,11 +10,17 @@ import {
 } from "react-native";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { useRouter } from "expo-router";
+import { useLive } from "@/src/hooks/use-live";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { Bell, ChevronRight, Users } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
+import { FUNNEL } from "@/src/features/patient/studyState";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
+import { archivedLast, isArchived, patientsLine } from "@/src/features/sponsor/siteWords";
+import { stateTone } from "@/src/features/sponsor/stateTone";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import type {
   RecruitmentFunnel,
@@ -32,28 +38,8 @@ const EMPTY_FUNNEL: RecruitmentFunnel = {
   dropout: 0,
   follow_up: 0,
   completed: 0,
+  ended: 0,
 };
-
-const METRICS: { key: keyof RecruitmentFunnel; label: string; tone?: string }[] = [
-  { key: "screened", label: "Screened" },
-  { key: "screen_fail", label: "Screen Fail", tone: colors.destructive },
-  { key: "randomized", label: "Randomized" },
-  { key: "withdrawn", label: "Withdrawn", tone: colors.warning },
-  { key: "dropout", label: "Dropout", tone: colors.warning },
-  { key: "follow_up", label: "Follow-up", tone: colors.info },
-  { key: "completed", label: "Completed", tone: colors.success },
-];
-
-function statusTone(status: string) {
-  const normalized = status.toLowerCase();
-  if (normalized.includes("complete")) {
-    return { backgroundColor: "rgba(30,122,70,0.14)", color: colors.success };
-  }
-  if (normalized.includes("terminat")) {
-    return { backgroundColor: "rgba(194,48,48,0.12)", color: colors.destructive };
-  }
-  return { backgroundColor: "rgba(30,122,70,0.14)", color: colors.success };
-}
 
 function TrialCard({ trial, onPress }: { trial: SponsorTrial; onPress: () => void }) {
   const funnel = trial.recruitment || {
@@ -61,22 +47,22 @@ function TrialCard({ trial, onPress }: { trial: SponsorTrial; onPress: () => voi
     screened: trial.enrolled,
     randomized: trial.randomized,
   };
-  const tone = statusTone(trial.status);
+  const tone = stateTone(trial.status);
 
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={`Open ${trial.protocolId}`}
       onPress={onPress}
-      style={({ pressed }) => [styles.trialCard, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.trialCard, isArchived(trial) && styles.archived, pressed && styles.pressed]}
     >
       <View style={styles.cardTop}>
         <View style={styles.protocolPill}>
           <Text numberOfLines={1} style={styles.protocolText}>{trial.protocolId}</Text>
         </View>
-        <View style={[styles.statusPill, { backgroundColor: tone.backgroundColor }]}>
-          <View style={[styles.statusDot, { backgroundColor: tone.color }]} />
-          <Text style={[styles.statusText, { color: tone.color }]}>{trial.status || "Active"}</Text>
+        <View style={[styles.statusPill, { backgroundColor: tone.bg }]}>
+          {!isArchived(trial) && <View style={[styles.statusDot, { backgroundColor: tone.fg }]} />}
+          <Text style={[styles.statusText, { color: tone.fg }]}>{trial.status || "Active"}</Text>
         </View>
         <ChevronRight size={16} color={colors.mutedFg} />
       </View>
@@ -89,9 +75,9 @@ function TrialCard({ trial, onPress }: { trial: SponsorTrial; onPress: () => voi
 
       <Text style={styles.recruitmentLabel}>RECRUITMENT STATUS</Text>
       <View style={styles.metricGrid}>
-        {METRICS.map((metric) => (
+        {FUNNEL.map((metric) => (
           <View key={metric.key} style={styles.metric}>
-            <Text style={[styles.metricValue, metric.tone ? { color: metric.tone } : null]}>
+            <Text style={[styles.metricValue, { color: metric.color }]}>
               {funnel[metric.key]}
             </Text>
             <Text numberOfLines={1} style={styles.metricLabel}>{metric.label}</Text>
@@ -132,7 +118,8 @@ export default function SponsorPatients() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useLive(load, 0);
+  useReconnect(load);
 
   const fullName = user?.full_name || "";
   const initials = user?.avatar_initials
@@ -140,7 +127,7 @@ export default function SponsorPatients() {
     || "?";
   const role = user?.role === "cro" ? "CRO" : "SPONSOR";
   const organization = user?.organization || "";
-  const trials = dashboard?.trials || [];
+  const trials = archivedLast(dashboard?.trials || []);
 
   return (
     <View style={styles.screen}>
@@ -152,6 +139,7 @@ export default function SponsorPatients() {
           </Text>
           <Text style={styles.headerTitle}>Patient Stats</Text>
         </View>
+        <OfflineSign />
         <Pressable
           accessibilityLabel="Open notifications"
           onPress={() => router.push("/(app)/sponsor/notifications")}
@@ -159,7 +147,7 @@ export default function SponsorPatients() {
         >
           <Bell size={19} color={colors.white} />
           {!!unread && unread > 0 && (
-            <View style={styles.badge}><Text style={styles.badgeText}>{Math.min(9, unread)}</Text></View>
+            <View style={styles.badge}><Text style={styles.badgeText}>{unread}</Text></View>
           )}
         </Pressable>
         <Pressable
@@ -198,9 +186,7 @@ export default function SponsorPatients() {
           )}
         >
           <Text style={styles.pageTitle}>Patient Recruitment Status</Text>
-          <Text style={styles.pageSubtitle}>
-            {dashboard?.totals.subjects || 0} {dashboard?.totals.subjects === 1 ? "patient" : "patients"} enrolled across {trials.length} {trials.length === 1 ? "trial" : "trials"}
-          </Text>
+          <Text testID="patients-line" style={styles.pageSubtitle}>{patientsLine(trials)}</Text>
 
           {trials.length ? trials.map((trial) => (
             <TrialCard
@@ -269,6 +255,7 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     ...shadows.sm,
   },
+  archived: { opacity: 0.62 },
   pressed: { opacity: 0.72, transform: [{ scale: 0.995 }] },
   cardTop: { flexDirection: "row", alignItems: "center", gap: 8 },
   protocolPill: { maxWidth: "52%", paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, backgroundColor: colors.secondary },

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { Body, Button, Card, Small } from "@/src/components/ui";
 import { colors, spacing } from "@/src/theme/tokens";
 import { SimpleScheduleTable } from "./SimpleScheduleTable";

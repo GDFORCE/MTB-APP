@@ -6,35 +6,40 @@
 //   patch ........... PATCH /admin/organizations/{id}       {name?, type?, address?, …, status?}
 //   merge ........... POST  /admin/organizations/{id}/merge {target_org_id, justification(≥10)} — irreversible
 //   duplicates ...... GET   /admin/organizations/duplicates → [{key, organizations[]}]
-//   name-requests ... GET   /admin/organizations/name-requests
-//   approve name .... POST  /admin/organizations/name-requests/{id}/approve {finalName}
 //   admin of an org . GET /org/{id}/members + ownership-transfer/waiting; POST …/ownership-transfer, …/cancel
-//   reject name ..... POST  /admin/organizations/name-requests/{id}/reject  {reason}
 //
 // Every row is a real record; nothing is fabricated. Search/type filters run
 // client-side over the fetched list for snappiness.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, TextInput,
-  ActivityIndicator, Modal, Animated, Platform, KeyboardAvoidingView,
+  ActivityIndicator, Platform, KeyboardAvoidingView,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, Search, Building2, Plus, X, AlertTriangle, MapPin, Phone, Mail,
-  Globe, Users, FileText, ChevronRight, Merge, Ban, CheckCircle2, Pencil, ArrowRight,
-  Check, Layers,
+  RefreshCcw, Search, Building2, Plus, X, AlertTriangle, MapPin, Phone, Mail,
+  Globe, Users, FileText, ChevronRight, Merge, Ban, CheckCircle2, Pencil,
+  Layers,
 } from "lucide-react-native";
 import { useLocalSearchParams } from "expo-router";
 import { api } from "@/src/api/client";
 import { BlurCard } from "@/src/components/BlurCard";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
+import { MenuButton } from "./_layout";
 import type { OrgMember } from "@/src/components/org-admin-kit";
 import { ChangeAdminSheet, OrgAdmins } from "@/src/features/org-admin/ChangeAdmin";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
-import { indianMobileDigits, sanitizeAddress, sanitizeOrgName } from "@/src/lib/validators";
+import { sanitizeAddress, sanitizeOrgName } from "@/src/lib/validators";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
+import { errorText } from "@/src/api/errorText";
+import { bypassApiCache } from "@/src/api/cache";
+import { useLive } from "@/src/hooks/use-live";
+import { contactDigits, mergeAdmins } from "@/src/features/admin/words";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 const ORG_TYPES = ["sponsor", "cro", "smo", "site"] as const;
@@ -42,35 +47,35 @@ type OrgType = (typeof ORG_TYPES)[number];
 
 type Org = {
   id: string; name?: string; type?: OrgType; address?: string; contact?: string;
-  email?: string; website?: string; status?: string; users?: number; trials?: number;
+  email?: string; website?: string; status?: string; users?: number; /** Its people who can sign in. */ people?: number; trials?: number;
   created_at?: string; merged_into?: string;
+  /** The names of its administrators. */
+  admins?: string[];
 };
 const EMPTY_ORG_FORM = {
   name: "", type: "site" as OrgType, address: "", contact: "", email: "", website: "",
 };
-type NameRequest = {
-  id: string; org_id?: string; current_name?: string; requested_name?: string;
-  requested_by?: string; status?: string; created_at?: string;
-};
 const amount = (n: number | undefined, word: string) => `${n || 0} ${word}${n === 1 ? "" : "s"}`;
+/** What an organization takes part in, and who hears that it is suspended. */
+type Part = { people: number; trials: number; patients: number; told: string[] };
 type DuplicateGroup = { key: string; organizations: Org[] };
 
 const TYPE_FILTERS: { key: string; label: string }[] = [
   { key: "all", label: "All" }, { key: "sponsor", label: "Sponsor" }, { key: "cro", label: "CRO" },
   { key: "smo", label: "SMO" }, { key: "site", label: "Site" },
 ];
-const TABS: { key: "orgs" | "requests" | "duplicates"; label: string }[] = [
-  { key: "orgs", label: "Organizations" }, { key: "requests", label: "Name requests" },
-  { key: "duplicates", label: "Duplicates" },
-];
+/** Organizations that became part of another one: only shown when asked for, and never counted. */
+const MERGED = { key: "merged", label: "Merged" };
+type Tab = "orgs" | "duplicates";
+const TABS: { key: Tab; label: string }[] = [{ key: "orgs", label: "Organizations" }, { key: "duplicates", label: "Duplicates" }];
 
-const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
+const errMsg = errorText;
 
 function typeColors(t?: string): { fg: string; bg: string } {
   switch (t) {
     case "sponsor": return { fg: C.violet, bg: "rgba(94,77,178,0.14)" };
     case "cro": return { fg: C.info, bg: "rgba(45,108,181,0.14)" };
-    case "smo": return { fg: C.accentFg, bg: "rgba(11,128,116,0.18)" };
+    case "smo": return { fg: C.accent, bg: "rgba(11,128,116,0.18)" };
     case "site": return { fg: C.success, bg: "rgba(30,122,70,0.15)" };
     default: return { fg: C.mutedFg, bg: C.surface };
   }
@@ -85,15 +90,14 @@ function statusColors(status?: string): { fg: string; bg: string } {
 }
 
 export default function AdminOrganizations() {
-  const { open } = useAdminDrawer();
-  const [orgs, setOrgs] = useState<Org[]>([]);
-  const [requests, setRequests] = useState<NameRequest[]>([]);
+  const [every, setOrgs] = useState<Org[]>([]);
+  const [orgs, merged] = useMemo(() => [every.filter((o) => o.status !== "merged"), every.filter((o) => o.status === "merged")], [every]);
   const [duplicates, setDuplicates] = useState<DuplicateGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<"orgs" | "requests" | "duplicates">("orgs");
+  const [tab, setTab] = useState<Tab>("orgs");
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
 
@@ -104,30 +108,14 @@ export default function AdminOrganizations() {
   const [newAdmin, setNewAdmin] = useState<{ org: Org; members: OrgMember[] } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // ── Toast ──
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
-
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [o, r, d] = await Promise.all([
+      const [o, d] = await Promise.all([
         api.get("/admin/organizations"),
-        api.get("/admin/organizations/name-requests"),
         api.get("/admin/organizations/duplicates"),
       ]);
       setOrgs(Array.isArray(o.data) ? o.data : []);
-      setRequests(Array.isArray(r.data) ? r.data : []);
       setDuplicates(Array.isArray(d.data) ? d.data : []);
     } catch (e) {
       setError(errMsg(e, "Couldn't load organizations. Pull to retry."));
@@ -135,31 +123,31 @@ export default function AdminOrganizations() {
       setLoading(false);
     }
   }, []);
-  useEffect(() => { load(); }, [load]);
-  const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
+  useLive(load, 0);
+  useReconnect(load);
+  const onRefresh = async () => { setRefreshing(true); bypassApiCache(); await load(); setRefreshing(false); };
 
   // Global-search deep link: /admin/organizations?focus=<id> opens that record.
-  const { focus } = useLocalSearchParams<{ focus?: string }>();
+  const { focus, tab: asked } = useLocalSearchParams<{ focus?: string; tab?: string }>();
+  useEffect(() => { if (TABS.some((t) => t.key === asked)) setTab(asked as Tab); }, [asked]);
   const consumedFocus = useRef<string | null>(null);
   useEffect(() => {
     if (!focus || typeof focus !== "string" || focus === consumedFocus.current) return;
-    const hit = orgs.find((o) => o.id === focus);
+    const hit = every.find((o) => o.id === focus);
     if (hit) { consumedFocus.current = focus; setTab("orgs"); setSelected(hit); }
-  }, [focus, orgs]);
-
-  const pendingRequests = useMemo(() => requests.filter((r) => (r.status || "pending") === "pending"), [requests]);
+  }, [focus, every]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return orgs.filter((o) => {
+    return (typeFilter === MERGED.key ? merged : orgs).filter((o) => {
       const matchesSearch = !q ||
         (o.name || "").toLowerCase().includes(q) ||
         (o.address || "").toLowerCase().includes(q) ||
         (o.email || "").toLowerCase().includes(q);
-      const matchesType = typeFilter === "all" || o.type === typeFilter;
+      const matchesType = typeFilter === "all" || typeFilter === MERGED.key || o.type === typeFilter;
       return matchesSearch && matchesType;
     });
-  }, [orgs, search, typeFilter]);
+  }, [orgs, merged, search, typeFilter]);
 
   const tiles = useMemo(() => [
     { label: "Total", value: orgs.length },
@@ -168,44 +156,30 @@ export default function AdminOrganizations() {
     { label: "SMO", value: orgs.filter((o) => o.type === "smo").length },
     { label: "Sites", value: orgs.filter((o) => o.type === "site").length },
     { label: "Dup. groups", value: duplicates.length },
-    { label: "Name reqs", value: pendingRequests.length },
     { label: "Linked users", value: orgs.reduce((n, o) => n + (o.users || 0), 0) },
-  ], [orgs, duplicates, pendingRequests]);
+  ], [orgs, duplicates]);
 
   const [suspending, setSuspending] = useState<Org | null>(null);
+  // What stops with it: read when the question opens.
+  const [part, setPart] = useState<Part | null>(null);
+  const [partError, setPartError] = useState("");
+  const askSuspend = async (o: Org) => {
+    setSelected(null); setSuspending(o); setPart(null); setPartError("");
+    bypassApiCache();
+    try { setPart((await api.get<Part>(`/admin/organizations/${o.id}/suspending`)).data); }
+    catch (e) { setPartError(errMsg(e, "Couldn't check its trials.")); }
+  };
 
   // ── Actions ──
   const setStatus = async (o: Org, status: "active" | "suspended") => {
     setBusy(true);
     try {
       await api.patch(`/admin/organizations/${o.id}`, { status });
-      showToast(`${o.name || "Organization"} ${status === "suspended" ? "suspended" : "activated"}`);
+      say(`${o.name || "Organization"} ${status === "suspended" ? "suspended" : "activated"}`);
       setSelected(null);
       await load();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't update status"));
-    } finally { setBusy(false); }
-  };
-
-  const approveName = async (r: NameRequest, finalName: string) => {
-    if (!finalName.trim()) { showToast("A final name is required"); return; }
-    setBusy(true);
-    try {
-      await api.post(`/admin/organizations/name-requests/${r.id}/approve`, { finalName: finalName.trim() });
-      showToast(`Name correction applied: ${finalName.trim()}`);
-      await load();
-    } catch (e) {
-      showToast(errMsg(e, "Couldn't approve request"));
-    } finally { setBusy(false); }
-  };
-  const rejectName = async (r: NameRequest, reason: string) => {
-    setBusy(true);
-    try {
-      await api.post(`/admin/organizations/name-requests/${r.id}/reject`, { reason: reason.trim() || "Rejected by admin" });
-      showToast("Request rejected");
-      await load();
-    } catch (e) {
-      showToast(errMsg(e, "Couldn't reject request"));
+      refused(errMsg(e, "Couldn't update status"));
     } finally { setBusy(false); }
   };
 
@@ -218,7 +192,7 @@ export default function AdminOrganizations() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} onAdd={() => setAddOpen(true)} />
+        <Hero onRefresh={onRefresh} onAdd={() => setAddOpen(true)} />
 
         {loading ? (
           <Loading label="Loading organizations…" />
@@ -237,11 +211,8 @@ export default function AdminOrganizations() {
 
             <View style={st.tabRow}>
               {TABS.map((t) => (
-                <Pressable key={t.key} onPress={() => setTab(t.key)} style={[st.tab, tab === t.key && st.tabActive]}>
+                <Pressable key={t.key} testID={`orgs-tab-${t.key}`} onPress={() => setTab(t.key)} style={[st.tab, tab === t.key && st.tabActive]}>
                   <RNText style={[st.tabTxt, tab === t.key && st.tabTxtActive]}>{t.label}</RNText>
-                  {t.key === "requests" && pendingRequests.length > 0 && (
-                    <View style={st.tabDot}><RNText style={st.tabDotTxt}>{pendingRequests.length}</RNText></View>
-                  )}
                 </Pressable>
               ))}
             </View>
@@ -249,8 +220,8 @@ export default function AdminOrganizations() {
             {tab === "orgs" && (
               <>
                 <SearchBar value={search} onChange={setSearch} placeholder="Search name, address or email…" />
-                <ChipRow label="ENTITY TYPE" chips={TYPE_FILTERS} value={typeFilter} onChange={setTypeFilter} />
-                <RNText style={st.countLine}>{filtered.length} of {orgs.length} organizations</RNText>
+                <ChipRow label="ENTITY TYPE" chips={merged.length ? [...TYPE_FILTERS, MERGED] : TYPE_FILTERS} value={typeFilter} onChange={setTypeFilter} />
+                <RNText style={st.countLine}>{typeFilter === MERGED.key ? `${filtered.length} merged into another one` : `${filtered.length} of ${orgs.length} organizations`}</RNText>
                 {filtered.length === 0 ? (
                   <EmptyCard message="No organizations match the current filters." />
                 ) : (
@@ -281,25 +252,6 @@ export default function AdminOrganizations() {
                   </View>
                 )}
               </>
-            )}
-
-            {tab === "requests" && (
-              <View style={{ marginTop: 6 }}>
-                <View style={st.infoBanner}>
-                  <AlertTriangle size={15} color={C.info} />
-                  <RNText style={st.infoBannerTxt}>Approving a correction renames the organization and re-points every linked member.</RNText>
-                </View>
-                {pendingRequests.length === 0 ? (
-                  <EmptyCard message="No pending name-correction requests." />
-                ) : (
-                  <View style={{ gap: 10, marginTop: 10 }}>
-                    {pendingRequests.map((r) => (
-                      <NameRequestCard key={r.id} req={r} busy={busy}
-                        onApprove={(final) => approveName(r, final)} onReject={(reason) => rejectName(r, reason)} />
-                    ))}
-                  </View>
-                )}
-              </View>
             )}
 
             {tab === "duplicates" && (
@@ -347,48 +299,57 @@ export default function AdminOrganizations() {
         onEdit={(o) => { setSelected(null); setEditOrg(o); }}
         onMerge={(o) => { setSelected(null); setMergeSource(o); }}
         onChangeAdmin={(o, members) => { setSelected(null); setNewAdmin({ org: o, members }); }}
-        onSuspend={(o) => { setSelected(null); setSuspending(o); }}
+        onSuspend={(o) => void askSuspend(o)}
         onActivate={(o) => setStatus(o, "active")}
       />
       <OrgFormSheet
         open={addOpen || !!editOrg} org={editOrg}
         onClose={() => { setAddOpen(false); setEditOrg(null); }}
-        onSaved={(msg) => { setAddOpen(false); setEditOrg(null); showToast(msg); load(); }}
+        onSaved={(msg) => { setAddOpen(false); setEditOrg(null); say(msg); load(); }}
       />
       {newAdmin ? (
         <ChangeAdminSheet
           org={newAdmin.org} members={newAdmin.members}
           onClose={() => setNewAdmin(null)}
-          onAsked={(msg) => { setSelected(newAdmin.org); setNewAdmin(null); showToast(msg); }}
+          onAsked={(msg) => { setSelected(newAdmin.org); setNewAdmin(null); say(msg); }}
         />
       ) : null}
       <MergeSheet
         source={mergeSource} orgs={orgs}
         onClose={() => setMergeSource(null)}
-        onDone={(msg) => { setMergeSource(null); showToast(msg); load(); }}
+        onDone={(msg) => { setMergeSource(null); say(msg); load(); }}
       />
       {suspending ? <BlurCard testID="ask-suspend" icon={Ban} tone={C.destructive} title={`Suspend ${suspending.name}?`} onBack={() => setSuspending(null)}
-        message={`Its ${suspending.users || 0} people can no longer sign in until you activate it again.`}
-        actions={[{ label: "Yes, suspend", tone: C.destructive, go: () => { const o = suspending; setSuspending(null); void setStatus(o, "suspended"); } }, { label: "Keep it active", go: () => setSuspending(null) }]} /> : null}
-      <Toast text={toast} anim={toastAnim} />
+        message={(part?.people ?? suspending.people) === 1 ? "The one person who works there can no longer sign in until you activate it again." : `Its ${part?.people ?? suspending.people ?? 0} people can no longer sign in until you activate it again.`}
+        error={partError}
+        actions={[partError ? { label: "Try again", go: () => void askSuspend(suspending) }
+          : { label: "Yes, suspend", tone: C.destructive, disabled: !part, go: () => { const o = suspending; setSuspending(null); void setStatus(o, "suspended"); } },
+          { label: "Keep it active", go: () => setSuspending(null) }]}>
+        {part?.trials ? (
+          <View testID="suspend-part" style={st.partBox}><RNText style={st.partTxt}>
+            It takes part in <RNText style={{ fontFamily: fonts.bold }}>{amount(part.trials, "trial")} with {amount(part.patients, "patient")}</RNText>.
+            {part.told.length ? ` ${part.told.length > 4 ? `${part.told.slice(0, 3).join(", ")} and ${part.told.length - 3} more` : part.told.join(" and ")} will be told, and see the hospital as “Suspended”.` : ""}
+          </RNText></View>
+        ) : !part && !partError ? <ActivityIndicator color={C.primary} style={{ marginTop: 12 }} /> : null}
+      </BlurCard> : null}
     </View>
   );
 }
 
 // ── Hero ─────────────────────────────────────────────────────────────────────
-function Hero({ onMenu, onRefresh, onAdd }: { onMenu: () => void; onRefresh: () => void; onAdd: () => void }) {
+function Hero({ onRefresh, onAdd }: { onRefresh: () => void; onAdd: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Organizations</RNText>
           </View>
           <Pressable testID="orgs-refresh" onPress={onRefresh} style={st.iconBtn} hitSlop={8}><RefreshCcw size={18} color={C.primaryFg} /></Pressable>
         </View>
-        <RNText style={st.heroSub}>The organization master list — duplicates, merges and name-correction requests.</RNText>
+        <RNText style={st.heroSub}>The organization master list, duplicates and merges.</RNText>
         <View style={{ flexDirection: "row", gap: 10, marginTop: 14 }}>
           <Pressable testID="orgs-add" onPress={onAdd} style={st.heroBtnSolid}>
             <Plus size={15} color={C.primary} /><RNText style={st.heroBtnSolidTxt}>Add organization</RNText>
@@ -396,54 +357,6 @@ function Hero({ onMenu, onRefresh, onAdd }: { onMenu: () => void; onRefresh: () 
         </View>
       </SafeAreaView>
     </LinearGradient>
-  );
-}
-
-// ── Name-request card ────────────────────────────────────────────────────────
-function NameRequestCard({ req, busy, onApprove, onReject }: {
-  req: NameRequest; busy: boolean; onApprove: (final: string) => void; onReject: (reason: string) => void;
-}) {
-  const [final, setFinal] = useState(req.requested_name || "");
-  const [rejecting, setRejecting] = useState(false);
-  const [reason, setReason] = useState("");
-  return (
-    <View style={st.reqCard}>
-      <RNText style={st.reqBy}>{req.requested_by || "Unknown"} · {fmtDate(req.created_at)}</RNText>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
-        <RNText style={st.reqOld} numberOfLines={1}>{req.current_name || "—"}</RNText>
-        <ArrowRight size={13} color={C.mutedFg} />
-        <RNText style={st.reqNew} numberOfLines={1}>{req.requested_name || "—"}</RNText>
-      </View>
-      <RNText style={st.fieldLabel}>Final name</RNText>
-      <Input value={final} onChangeText={(v: string) => setFinal(sanitizeOrgName(v))} placeholder="Approved organization name" />
-      {rejecting && (
-        <>
-          <RNText style={st.fieldLabel}>Rejection reason</RNText>
-          <Input value={reason} onChangeText={setReason} placeholder="Why is this correction rejected?" multiline />
-        </>
-      )}
-      <View style={{ flexDirection: "row", gap: 8, marginTop: 10 }}>
-        {rejecting ? (
-          <>
-            <Pressable onPress={() => setRejecting(false)} style={[st.smallBtn, { backgroundColor: C.surface, flex: 1 }]}>
-              <RNText style={[st.smallBtnTxt, { color: C.mutedFg }]}>Back</RNText>
-            </Pressable>
-            <Pressable onPress={busy ? undefined : () => onReject(reason)} style={[st.smallBtn, { backgroundColor: C.destructive, flex: 1, opacity: busy ? 0.5 : 1 }]}>
-              <X size={14} color={C.destructiveFg} /><RNText style={[st.smallBtnTxt, { color: C.destructiveFg }]}>Confirm reject</RNText>
-            </Pressable>
-          </>
-        ) : (
-          <>
-            <Pressable onPress={busy ? undefined : () => onApprove(final)} style={[st.smallBtn, { backgroundColor: C.success, flex: 1, opacity: busy ? 0.5 : 1 }]}>
-              <Check size={14} color={C.successFg} /><RNText style={[st.smallBtnTxt, { color: C.successFg }]}>Approve</RNText>
-            </Pressable>
-            <Pressable onPress={() => setRejecting(true)} style={[st.smallBtn, { backgroundColor: C.card, borderWidth: 1, borderColor: "rgba(194,48,48,0.30)", flex: 1 }]}>
-              <RNText style={[st.smallBtnTxt, { color: C.destructive }]}>Reject</RNText>
-            </Pressable>
-          </>
-        )}
-      </View>
-    </View>
   );
 }
 
@@ -519,7 +432,9 @@ function OrgFormSheet({ open, org, onClose, onSaved }: {
   const [form, setForm] = useState(EMPTY_ORG_FORM);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [typeErr, setTypeErr] = useState("");             // why the type cannot be changed
   useEffect(() => {
+    setTypeErr("");
     if (open) {
       setForm(org ? {
         name: org.name || "", type: (org.type as OrgType) || "site", address: org.address || "",
@@ -535,7 +450,7 @@ function OrgFormSheet({ open, org, onClose, onSaved }: {
     // An email saved before this check does not stop the other details from being changed.
     const email = form.email === org?.email ? form.email : cleanEmail(form.email);
     if (email && email !== org?.email && emailProblem(email)) { setErr(emailProblem(email)); return; }
-    setSaving(true); setErr(null);
+    setSaving(true); setErr(null); setTypeErr("");
     const payload = {
       name: form.name.trim(), type: form.type, address: form.address.trim(),
       contact: form.contact.trim(), email, website: form.website.trim(),
@@ -549,7 +464,8 @@ function OrgFormSheet({ open, org, onClose, onSaved }: {
         onSaved(`${payload.name} created`);
       }
     } catch (e) {
-      setErr(errMsg(e, "Couldn't save organization"));
+      const why = errMsg(e, "Couldn't save organization");
+      if (why.startsWith("The type cannot be changed")) setTypeErr(why); else setErr(why);
     } finally { setSaving(false); }
   };
 
@@ -560,14 +476,15 @@ function OrgFormSheet({ open, org, onClose, onSaved }: {
         <FormField label="Type">
           <View style={st.chipWrap}>
             {ORG_TYPES.map((t) => (
-              <Pressable key={t} onPress={() => setForm({ ...form, type: t })} style={[st.chip, form.type === t && st.chipActive]}>
+              <Pressable key={t} testID={`org-type-${t}`} onPress={() => { setTypeErr(""); setForm({ ...form, type: t }); }} style={[st.chip, form.type === t && st.chipActive]}>
                 <RNText style={[st.chipTxt, form.type === t && st.chipTxtActive]}>{t}</RNText>
               </Pressable>
             ))}
           </View>
+          {!!typeErr && <View testID="type-error" style={st.typeErr}><RNText style={st.typeErrTxt}>{typeErr}</RNText></View>}
         </FormField>
         <FormField label="Address"><Input value={form.address} onChangeText={(v) => setForm({ ...form, address: sanitizeAddress(v) })} placeholder="Street, city, region" /></FormField>
-        <FormField label="Contact"><Input value={form.contact} onChangeText={(v) => setForm({ ...form, contact: indianMobileDigits(v) })} placeholder="+91-XXXXXXXXXX" keyboardType="phone-pad" /></FormField>
+        <FormField label="Contact"><Input testID="org-contact" value={form.contact} onChangeText={(v) => setForm({ ...form, contact: contactDigits(v) })} placeholder="+91 40 2345 6789" keyboardType="phone-pad" /></FormField>
         <FormField label="Email"><Input value={form.email} onChangeText={(v) => { setForm({ ...form, email: v }); setErr(null); }} placeholder="contact@org.com" keyboardType="email-address" autoCapitalize="none" /></FormField>
         <FormField label="Website"><Input value={form.website} onChangeText={(v) => setForm({ ...form, website: v })} placeholder="www.org.com" autoCapitalize="none" /></FormField>
         {err && <RNText style={st.errText}>{err}</RNText>}
@@ -585,9 +502,10 @@ function MergeSheet({ source, orgs, onClose, onDone }: {
   const [targetId, setTargetId] = useState<string | null>(null);
   const [justification, setJustification] = useState("");
   const [find, setFind] = useState("");
+  const [both, setBoth] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => { if (source) { setTargetId(null); setJustification(""); setFind(""); setErr(null); } }, [source]);
+  useEffect(() => { if (source) { setTargetId(null); setBoth(false); setJustification(""); setFind(""); setErr(null); } }, [source]);
 
   const candidates = useMemo(
     () => orgs.filter((o) => source && o.id !== source.id && o.status !== "merged" && o.type === source.type),
@@ -596,6 +514,7 @@ function MergeSheet({ source, orgs, onClose, onDone }: {
   // The chosen one stays on screen, whatever is typed next.
   const shown = candidates.filter((o) => o.id === targetId || (o.name || "").toLowerCase().includes(find.trim().toLowerCase()));
   const target = candidates.find((o) => o.id === targetId) || null;
+  const admins = mergeAdmins(target, source);
   const canMerge = !!targetId && justification.trim().length >= 10;
 
   const submit = async () => {
@@ -603,7 +522,7 @@ function MergeSheet({ source, orgs, onClose, onDone }: {
     setSaving(true); setErr(null);
     try {
       const res = await api.post(`/admin/organizations/${source.id}/merge`, {
-        target_org_id: targetId, justification: justification.trim(),
+        target_org_id: targetId, justification: justification.trim(), administrator: admins && both ? "both" : "target",
       });
       const mu = res.data?.moved_users ?? 0; const mt = res.data?.moved_trials ?? 0;
       onDone(`Merged into ${target?.name || "target"} · ${mu} users, ${mt} trials moved`);
@@ -643,12 +562,33 @@ function MergeSheet({ source, orgs, onClose, onDone }: {
                       <RNText style={st.pickName} numberOfLines={1}>{o.name}</RNText>
                       <RNText style={st.rowSub}>{(o.type || "—").toUpperCase()} · {amount(o.users, "user")}</RNText>
                     </View>
+                    {o.status === "suspended" ? <View testID={`merge-suspended-${o.id}`} style={st.suspendedChip}><RNText style={st.suspendedTxt}>Suspended</RNText></View> : null}
                   </Pressable>
                 );
               })}
               {shown.length > MERGE_SHOWN && <RNText style={st.rowSub}>{shown.length - MERGE_SHOWN} more. Type a name to find them.</RNText>}
             </View>
           )}
+
+          {target?.status === "suspended" ? (
+            <View testID="merge-into-suspended" style={st.typeErr}><RNText style={st.typeErrTxt}>
+              {target.name} is suspended. If you merge into it, {source.people === 1 ? "the one person" : `the ${source.people ?? 0} people`} of {source.name} cannot sign in either.
+            </RNText></View>
+          ) : null}
+
+          {admins ? (
+            <FormField label="Who is the administrator after this?">
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {[{ on: !both, title: admins.only, sub: admins.other }, { on: both, title: "Both", sub: "" }].map((c, i) => (
+                  <Pressable key={i} testID={i ? "merge-both" : "merge-one"} accessibilityRole="radio" accessibilityState={{ checked: c.on }} onPress={() => setBoth(!!i)}
+                    style={[st.pickRow, { flex: 1, alignItems: "flex-start" }, c.on && st.pickRowActive]}>
+                    <View style={[st.radio, c.on && { borderColor: C.primary }]}>{c.on && <View style={st.radioDot} />}</View>
+                    <View style={{ flex: 1, minWidth: 0 }}><RNText style={st.pickName}>{c.title}</RNText>{!!c.sub && <RNText style={st.rowSub}>{c.sub}</RNText>}</View>
+                  </Pressable>
+                ))}
+              </View>
+            </FormField>
+          ) : null}
 
           <FormField label="Admin justification (required, min 10 chars, logged)">
             <Input value={justification} onChangeText={setJustification} placeholder="Reason for merging these records…" multiline />
@@ -684,6 +624,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
           </View>
         </KeyboardAvoidingView>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }
@@ -766,16 +707,14 @@ function ErrorCard({ message, onRetry }: { message: string; onRetry: () => void 
 function EmptyCard({ message }: { message: string }) {
   return <View style={[st.card, { marginTop: 8 }]}><RNText style={st.emptyText}>{message}</RNText></View>;
 }
-function Toast({ text, anim }: { text: string; anim: Animated.Value }) {
-  if (text === "") return null;
-  return (
-    <Animated.View pointerEvents="none" style={[st.toast, { opacity: anim, transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] }]}>
-      <RNText style={st.toastTxt}>{text}</RNText>
-    </Animated.View>
-  );
-}
 
 const st = StyleSheet.create({
+  suspendedChip: { backgroundColor: C.warning + "1F", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  suspendedTxt: { fontFamily: fonts.semibold, fontSize: 11.5, color: C.warning },
+  partBox: { alignSelf: "stretch", marginTop: 14, padding: 12, borderRadius: 12, backgroundColor: C.warning + "1F" },
+  partTxt: { fontFamily: fonts.regular, fontSize: 13, lineHeight: 19, color: C.foreground },
+  typeErr: { backgroundColor: "rgba(194,48,48,0.10)", borderRadius: 12, padding: 12 },
+  typeErrTxt: { fontFamily: fonts.medium, fontSize: 13, lineHeight: 19, color: C.destructive },
   hero: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 40, borderBottomLeftRadius: 24, borderBottomRightRadius: 24 },
   heroTop: { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 8 },
   eyebrow: { color: W.w55, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.5 },
@@ -795,8 +734,6 @@ const st = StyleSheet.create({
   tabActive: { backgroundColor: C.card },
   tabTxt: { fontFamily: fonts.semibold, fontSize: 12, color: C.mutedFg },
   tabTxtActive: { color: C.primary },
-  tabDot: { minWidth: 18, height: 18, borderRadius: 9, backgroundColor: C.warning, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
-  tabDotTxt: { fontFamily: fonts.bold, fontSize: 10, color: C.warningFg },
 
   searchBar: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: C.card, borderRadius: 14, borderWidth: 1, borderColor: C.border, paddingHorizontal: 14, height: 46, marginTop: 16 },
   searchInput: { flex: 1, fontFamily: fonts.regular, fontSize: 14, color: C.foreground, padding: 0 },
@@ -818,10 +755,6 @@ const st = StyleSheet.create({
   badge: { flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 8, height: 22, borderRadius: 11, justifyContent: "center" },
   badgeTxt: { fontFamily: fonts.bold, fontSize: 11, textTransform: "capitalize" },
 
-  reqCard: { backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: "rgba(178,106,0,0.30)", padding: 14, gap: 6 },
-  reqBy: { fontFamily: fonts.regular, fontSize: 11, color: C.mutedFg },
-  reqOld: { fontFamily: fonts.medium, fontSize: 13, color: C.destructive, textDecorationLine: "line-through" },
-  reqNew: { fontFamily: fonts.semibold, fontSize: 13, color: C.success },
 
   dupCard: { backgroundColor: C.card, borderRadius: 16, borderWidth: 1, borderColor: C.border, padding: 14 },
   dupTitle: { fontFamily: fonts.semibold, fontSize: 13, color: C.foreground },
@@ -832,8 +765,6 @@ const st = StyleSheet.create({
   statValue: { fontFamily: fonts.display, fontSize: 20, color: C.foreground },
   statLabel: { fontFamily: fonts.regular, fontSize: 11, color: C.mutedFg },
 
-  smallBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, height: 40, borderRadius: 10 },
-  smallBtnTxt: { fontFamily: fonts.bold, fontSize: 13 },
 
   card: { backgroundColor: C.card, borderRadius: 18, borderWidth: 1, borderColor: C.border, paddingHorizontal: 16, paddingVertical: 16 },
   emptyText: { fontFamily: fonts.regular, fontSize: 13, color: C.mutedFg, paddingVertical: 20, textAlign: "center" },
@@ -876,6 +807,4 @@ const st = StyleSheet.create({
   confirmBtn: { paddingVertical: 14, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   confirmBtnTxt: { fontFamily: fonts.bold, fontSize: 15, color: C.primaryFg },
 
-  toast: { position: "absolute", left: 16, right: 16, bottom: 28, backgroundColor: C.foreground, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 16 },
-  toastTxt: { color: C.primaryFg, fontFamily: fonts.medium, fontSize: 13, textAlign: "center" },
 });

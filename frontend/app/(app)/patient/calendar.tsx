@@ -4,15 +4,22 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  ChevronLeft, ChevronRight, RotateCw, Settings, Building2, Check,
+  ChevronLeft, ChevronRight, RotateCw, Settings, Check,
   CalendarDays, Clock, Stethoscope, AlertTriangle,
 } from "lucide-react-native";
 import { colors, spacing, radii, fonts, shadows, dawnGradient } from "@/src/theme/tokens";
 import { useLive } from "@/src/hooks/use-live";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { useCalendarSettings } from "@/src/hooks/use-calendar-settings";
 import { visitStatus } from "@/src/features/patient/visitStatus";
+import { PlaceLine } from "@/src/features/patient/components/PlaceLine";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
+import { NOT_LOADED, OLD_CALENDAR } from "@/src/features/clinical/calendarMonths";
+import { MessageAnchor } from "@/src/components/MessageLayer";
+import { notLoaded, solved } from "@/src/lib/messages";
+import { bypassApiCache } from "@/src/api/cache";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
+import { today as thisDay } from "@/src/lib/today";
 
 // ── Date helpers ────────────────────────────────────────────────────────────
 // API dates are UTC ISO (midnight-anchored). We compare everything by a
@@ -41,27 +48,16 @@ type Visit = {
   id: string; name?: string; visit_number?: number; seq?: number;
   scheduled_date?: string; status?: string; due?: boolean;
   window_start?: string; window_end?: string;
-  site?: string; pi_name?: string;
+  site?: string; pi_name?: string; mode?: string | null; visit_type?: string | null;
   kit?: boolean; // computed from the reviewed protocol schedule; has no visit-detail page
 };
 
-// ── Status tone (token colours only) ────────────────────────────────────────
-function statusMeta(status?: string): { color: string; label: string } {
-  switch (status) {
-    case "completed": return { color: colors.success, label: "Completed" };
-    case "upcoming": return { color: colors.accent, label: "Upcoming" };
-    case "missed": return { color: colors.destructive, label: "Missed" };
-    case "overdue": return { color: colors.destructive, label: "Overdue" };
-    default: return { color: colors.info, label: "Scheduled" }; // scheduled
-  }
-}
 // Dominant status for a day → drives the date-cell colour.
 function dayStatusOf(all: Visit[]): string | null {
   const visits = all.filter(v => v.status !== "cancelled");
   if (!visits.length) return null;
   if (visits.some(v => v.status === "missed" || v.status === "overdue")) return "missed";
-  if (visits.some(v => v.status === "upcoming")) return "upcoming";
-  if (visits.some(v => v.status === "scheduled")) return "scheduled";
+  if (visits.some(v => v.status === "upcoming" || v.status === "scheduled")) return "scheduled";
   return "completed";
 }
 
@@ -71,10 +67,11 @@ export default function PatientCalendar() {
   const router = useRouter();
   const [visits, setVisits] = useState<Visit[]>([]);
   const [loading, setLoading] = useState(true);
+  const [known, setKnown] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const { view, setView, weekStartsOn } = useCalendarSettings();
 
-  const today = useMemo(() => startOfDay(new Date()), []);
+  const today = useMemo(() => startOfDay(thisDay()), []);
   const [selected, setSelected] = useState<Date>(today);
   const [month, setMonth] = useState<Date>(firstOfMonth(today));
   const anchored = useRef(false);
@@ -84,8 +81,10 @@ export default function PatientCalendar() {
     try {
       const r = await fetchMyVisits();
       setVisits(Array.isArray(r.data) ? r.data : []);
+      setKnown(true); solved("calendar");
     } catch {
-      // what is on the screen stays
+      // What is on the screen stays.
+      notLoaded(OLD_CALENDAR, { key: "calendar", again: () => { bypassApiCache(); void load(); } });
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -166,6 +165,7 @@ export default function PatientCalendar() {
               <Text style={s.eyebrowLight}>MY SCHEDULE</Text>
               <Text style={s.appbarTitle}>Calendar</Text>
             </View>
+            <OfflineSign />
             <Pressable
               testID="cal-refresh"
               accessibilityRole="button"
@@ -183,6 +183,7 @@ export default function PatientCalendar() {
           </View>
         </SafeAreaView>
       </View>
+      <MessageAnchor />
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: PATIENT_NAV_CONTENT_BOTTOM }} showsVerticalScrollIndicator={false}>
         {/* Period nav + segmented control */}
@@ -232,7 +233,7 @@ export default function PatientCalendar() {
                         const ds = dayStatusOf(v);
                         const isToday = ymdLocal(cellDate) === todayKey;
                         const isSelected = ymdLocal(cellDate) === ymdLocal(selected);
-                        const meta = ds ? statusMeta(ds) : null;
+                        const meta = ds ? visitStatus({ status: ds }) : null;
                         return (
                           <Pressable key={di} testID={`cal-day-${day}`} onPress={() => setSelected(cellDate)}
                             style={[
@@ -252,10 +253,10 @@ export default function PatientCalendar() {
                       })}
                     </View>
                   ))}
-                  <Legend />
+                  <Legend visits={visits} />
                 </View>
 
-                <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} variant="full" emptyText="No visits on this day" router={router} />
+                <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} variant="full" emptyText={known ? "No visits on this day" : NOT_LOADED} router={router} />
               </>
             )}
 
@@ -269,7 +270,7 @@ export default function PatientCalendar() {
                       const ds = dayStatusOf(v);
                       const isToday = ymdLocal(d) === todayKey;
                       const isSelected = ymdLocal(d) === ymdLocal(selected);
-                      const meta = ds ? statusMeta(ds) : null;
+                      const meta = ds ? visitStatus({ status: ds }) : null;
                       const chip = (
                         <View style={[
                           s.weekChip,
@@ -283,7 +284,7 @@ export default function PatientCalendar() {
                           {!isSelected && v.length > 0 && (
                             <View style={s.weekDotRow}>
                               {v.slice(0, 3).map((vv, vi) => (
-                                <View key={vi} style={[s.weekDot, { backgroundColor: statusMeta(vv.status).color }]} />
+                                <View key={vi} style={[s.weekDot, { backgroundColor: visitStatus({ status: vv.status }).color }]} />
                               ))}
                             </View>
                           )}
@@ -299,24 +300,24 @@ export default function PatientCalendar() {
                       );
                     })}
                   </View>
-                  <Legend />
+                  <Legend visits={visits} />
                 </View>
 
-                <View style={s.weekOverview}>
+                {known && <View style={s.weekOverview}>
                   <Text style={s.weekOverviewText}>
-                    This week: {completedThisWeek > 0 ? `${completedThisWeek} completed · ` : ""}
-                    {upcomingThisWeek > 0 ? `${upcomingThisWeek} upcoming · ` : ""}
+                    This week: {completedThisWeek > 0 ? `${completedThisWeek} done · ` : ""}
+                    {upcomingThisWeek > 0 ? `${upcomingThisWeek} scheduled · ` : ""}
                     {freeDays} free days
                   </Text>
-                </View>
+                </View>}
 
-                <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} variant="week" emptyText="No visits on this day" router={router} />
+                <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} variant="week" emptyText={known ? "No visits on this day" : NOT_LOADED} router={router} />
               </>
             )}
 
             {/* DAY VIEW */}
             {view === "day" && (
-              <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} variant="day" emptyText="No visits scheduled this day" router={router} />
+              <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} variant="day" emptyText={known ? "No visits scheduled this day" : NOT_LOADED} router={router} />
             )}
           </>
         )}
@@ -360,7 +361,6 @@ function SelectedDaySection({ title, visits, variant, emptyText, router }: {
 // ── Visit card — date tear-block + details (mirrors dashboard Next Visit) ─────
 function VisitCard({ v, variant, router }: { v: Visit; variant: "full" | "week" | "day"; router: ReturnType<typeof useRouter> }) {
   const meta = visitStatus(v);
-  const upcoming = v.status === "upcoming";
   const missed = v.status === "missed" || v.status === "overdue";
   const d = v.scheduled_date ? parseISO(v.scheduled_date) : null;
   const window = v.window_start && v.window_end ? `${fmtUTCShort(v.window_start)} – ${fmtUTCShort(v.window_end)}` : null;
@@ -369,17 +369,10 @@ function VisitCard({ v, variant, router }: { v: Visit; variant: "full" | "week" 
     <View style={s.visitCard}>
       <View style={{ flexDirection: "row", gap: spacing.md }}>
         {/* date tear-block */}
-        {upcoming ? (
-          <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.dateBlock}>
-            <Text style={s.dateBlockDay}>{d ? d.getUTCDate() : "–"}</Text>
-            <Text style={s.dateBlockMon}>{d ? MONTHS[d.getUTCMonth()].toUpperCase() : ""}</Text>
-          </LinearGradient>
-        ) : (
-          <View style={[s.dateBlock, { backgroundColor: meta.color }]}>
-            <Text style={s.dateBlockDay}>{d ? d.getUTCDate() : "–"}</Text>
-            <Text style={s.dateBlockMon}>{d ? MONTHS[d.getUTCMonth()].toUpperCase() : ""}</Text>
-          </View>
-        )}
+        <View style={[s.dateBlock, { backgroundColor: meta.color }]}>
+          <Text style={s.dateBlockDay}>{d ? d.getUTCDate() : "–"}</Text>
+          <Text style={s.dateBlockMon}>{d ? MONTHS[d.getUTCMonth()].toUpperCase() : ""}</Text>
+        </View>
 
         <View style={{ flex: 1, minWidth: 0 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm }}>
@@ -397,9 +390,7 @@ function VisitCard({ v, variant, router }: { v: Visit; variant: "full" | "week" 
           <Text style={s.visitName}>{v.name || "Visit"}</Text>
           {v.visit_number != null && <Text style={s.visitSub}>Visit {v.visit_number}</Text>}
 
-          {!!v.site && (
-            <View style={s.metaRow}><Building2 size={13} color={colors.mutedFg} /><Text style={s.metaText} numberOfLines={1}>{v.site}</Text></View>
-          )}
+          <PlaceLine visit={v} top={5} />
           {variant === "full" && !!v.pi_name && (
             <View style={s.metaRow}><Stethoscope size={13} color={colors.mutedFg} /><Text style={s.metaText} numberOfLines={1}>{v.pi_name}</Text></View>
           )}
@@ -408,9 +399,9 @@ function VisitCard({ v, variant, router }: { v: Visit; variant: "full" | "week" 
 
       {v.status === "completed" && variant !== "day" && d && (
         <View style={s.cardFooter}>
-          <Check size={13} color={colors.success} />
-          <Text style={[s.footerText, { color: colors.success }]}>
-            Completed on {d.getUTCDate()} {MONTHS[d.getUTCMonth()]} {d.getUTCFullYear()}
+          <Check size={13} color={meta.color} />
+          <Text style={[s.footerText, { color: meta.color }]}>
+            Done on {d.getUTCDate()} {MONTHS[d.getUTCMonth()]} {d.getUTCFullYear()}
           </Text>
         </View>
       )}
@@ -420,7 +411,7 @@ function VisitCard({ v, variant, router }: { v: Visit; variant: "full" | "week" 
           <Text style={[s.footerText, { color: colors.destructive }]}>Was due · Contact your care team</Text>
         </View>
       )}
-      {variant === "full" && (upcoming || v.status === "scheduled") && (
+      {variant === "full" && (v.status === "upcoming" || v.status === "scheduled") && (
         <Pressable
           testID={`visit-details-${v.id}`}
           onPress={() => router.push({ pathname: "/(app)/patient/visit-detail", params: { id: v.id } })}
@@ -434,12 +425,9 @@ function VisitCard({ v, variant, router }: { v: Visit; variant: "full" | "week" 
 }
 
 // ── Legend ──
-function Legend() {
-  const items = [
-    { color: colors.success, label: "Completed" },
-    { color: colors.accent, label: "Upcoming" },
-    { color: colors.info, label: "Scheduled" },
-  ];
+function Legend({ visits }: { visits: Visit[] }) {
+  const red = ["missed", "overdue"].filter((status) => visits.some((v) => v.status === status));
+  const items = ["completed", "scheduled", ...red].map((status) => visitStatus({ status }));
   return (
     <View style={s.legend}>
       {items.map(l => (
@@ -503,7 +491,7 @@ const s = StyleSheet.create({
   countPillText: { color: colors.primary, fontFamily: fonts.semibold, fontSize: 12 },
 
   emptyDay: { alignItems: "center", gap: 8, paddingVertical: 40 },
-  emptyText: { color: colors.mutedFg + "99", fontFamily: fonts.regular, fontSize: 14 },
+  emptyText: { textAlign: "center", paddingHorizontal: 16, color: colors.mutedFg + "99", fontFamily: fonts.regular, fontSize: 14 },
 
   visitCard: { backgroundColor: colors.card, borderRadius: radii.xl, borderWidth: 1, borderColor: colors.border, padding: spacing.md, ...shadows.sm },
   dateBlock: { paddingHorizontal: 14, paddingVertical: 12, borderRadius: radii.lg, alignItems: "center", justifyContent: "center", ...shadows.sm },

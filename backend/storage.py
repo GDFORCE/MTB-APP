@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import shutil
 from pathlib import Path
-from typing import Optional, Protocol, Tuple, runtime_checkable
+from typing import BinaryIO, Optional, Protocol, Tuple, runtime_checkable
 
 from starlette.concurrency import run_in_threadpool
 
@@ -31,7 +32,9 @@ UPLOADS_DIR = Path(__file__).resolve().parent / 'uploads'
 @runtime_checkable
 class Storage(Protocol):
     async def save(self, key: str, data: bytes, content_type: str) -> str: ...
+    async def save_file(self, key: str, file: BinaryIO, content_type: str) -> str: ...   # in pieces, never whole in memory
     async def open(self, key: str) -> Tuple[bytes, str]: ...
+    def path(self, key: str) -> Optional[Path]: ...    # a file on this disk, to send in pieces; None for S3
     async def exists(self, key: str) -> bool: ...
     async def delete(self, key: str) -> None: ...
     def url(self, key: str) -> Optional[str]: ...   # presigned for S3, None for local
@@ -74,6 +77,23 @@ class LocalDiskStorage:
                 fh.write(data)
         await run_in_threadpool(_write)
         return key
+
+    async def save_file(self, key: str, file: BinaryIO, content_type: str) -> str:
+        target = self._resolve(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+        def _copy():
+            try:
+                with open(target, 'wb') as fh:
+                    shutil.copyfileobj(file, fh, 1024 * 1024)
+            except OSError:             # no room left: half a file is not kept
+                target.unlink(missing_ok=True)
+                raise
+        await run_in_threadpool(_copy)
+        return key
+
+    def path(self, key: str) -> Optional[Path]:
+        return self._resolve(key)
 
     async def open(self, key: str) -> Tuple[bytes, str]:
         target = self._resolve(key)
@@ -134,6 +154,14 @@ class S3Storage:
                 Bucket=self.bucket, Key=key, Body=data,
                 ContentType=content_type or 'application/octet-stream'))
         return key
+
+    async def save_file(self, key: str, file: BinaryIO, content_type: str) -> str:
+        await run_in_threadpool(lambda: self._client.upload_fileobj(
+            file, self.bucket, key, ExtraArgs={'ContentType': content_type or 'application/octet-stream'}))
+        return key
+
+    def path(self, key: str) -> Optional[Path]:
+        return None
 
     async def open(self, key: str) -> Tuple[bytes, str]:
         def _get():

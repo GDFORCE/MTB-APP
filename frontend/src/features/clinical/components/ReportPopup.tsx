@@ -5,17 +5,27 @@ import { BlurView } from "expo-blur";
 import { AlertTriangle, CalendarDays, Check, ChevronLeft, ChevronRight, X } from "lucide-react-native";
 import { Body, Small } from "@/src/components/ui";
 import { monthDays } from "@/src/features/brief/visitUpdate";
+import { KEPT, WhatFor } from "@/src/features/downloads/WhatFor";
+import { said, sent, type Why } from "@/src/features/downloads/why";
 import { colors, fonts } from "@/src/theme/tokens";
 
 export type ReportTrial = { id: string; label: string };
+export type ReportPatient = { id: string; label: string; trial_id: string; trial: string };
+export type ReportChoice = { trialIds: string[]; hospitals: string[]; patients: string[]; from: string; to: string; why?: Why; format: "pdf" | "xlsx" };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const short = (iso: string) => `${+iso.slice(8)} ${MONTHS[+iso.slice(5, 7) - 1].slice(0, 3)} ${iso.slice(0, 4)}`;
 
-export function ReportPopup({ title, datesLabel, format, trials, trialsFailed, onRetryTrials, today, busy, error, onClose, onGenerate }: {
-  title: string; datesLabel: string; trialsFailed: boolean; onRetryTrials: () => void; format: "pdf" | "xlsx"; trials: ReportTrial[]; today: string; busy: boolean; error?: string;
-  onClose: () => void; onGenerate: (choice: { trialIds: string[]; from: string; to: string }) => void;
+export function ReportPopup({ title, datesLabel, format, trials, hospitals = [], ofPatients = false, patients, trialsFailed, onRetryTrials, today, busy, error, onClose, onGenerate }: {
+  /** An SMO's hospitals; with fewer than two nothing is asked. */
+  hospitals?: string[]; title: string; /** "" = this report has no dates to choose. */ datesLabel: string;
+  /** A file with patients in it: it asks what it is for. */ ofPatients?: boolean;
+  /** The patients to choose from; without them nothing is asked. */ patients?: ReportPatient[]; trialsFailed: boolean; onRetryTrials: () => void; format: "pdf" | "xlsx"; trials: ReportTrial[]; today: string; busy: boolean; error?: string;
+  onClose: () => void; onGenerate: (choice: ReportChoice) => void;
 }) {
   const [picked, setPicked] = useState<string[]>([]);       // none = all trials
+  const [at, setAt] = useState<string[]>([]);               // none = all hospitals
+  const [people, setPeople] = useState<string[]>([]);       // none = all patients
+  const [why, setWhy] = useState<Why | null>(null);
   const [dates, setDates] = useState({ from: "", to: "" });
   const [open, setOpen] = useState<"from" | "to" | null>(null);
   const [month, setMonth] = useState({ y: +today.slice(0, 4), m: +today.slice(5, 7) - 1 });
@@ -30,6 +40,9 @@ export function ReportPopup({ title, datesLabel, format, trials, trialsFailed, o
     setMonth({ y: +at.slice(0, 4), m: +at.slice(5, 7) - 1 });
     setOpen(open === side ? null : side);
   };
+  const generate = (form: "pdf" | "xlsx") => onGenerate({ trialIds: picked, hospitals: at, from: dates.from, to: dates.to, format: form,
+    // A patient of a trial that is not chosen any more is not meant.
+    patients: people.filter((id) => !picked.length || picked.includes(patients?.find((p) => p.id === id)?.trial_id ?? "")), ...(said(why) ? { why: sent(why) } : {}) });
   const row = (key: string, label: string, on: boolean, press: () => void, first = false) => (
     <Pressable key={key} testID={`report-trial-${key}`} accessibilityRole="checkbox" accessibilityState={{ checked: on }} disabled={busy} onPress={press} style={[s.row, !first && s.line]}>
       <Body weight="600" numberOfLines={1} style={{ flex: 1 }}>{label}</Body>
@@ -65,7 +78,22 @@ export function ReportPopup({ title, datesLabel, format, trials, trialsFailed, o
               <Small color={colors.destructive}>Couldn’t load your trials. <Small weight="700" color={colors.primary}>Try again</Small></Small>
             </Pressable>
           ) : null}
-          <View style={[s.between, { marginTop: 16 }]}>
+          {hospitals.length > 1 && !open ? <>
+            <Small weight="700" style={[s.label, { marginTop: 16 }]}>Hospitals</Small>
+            <ScrollView nestedScrollEnabled style={s.list}>
+              {row("all-hospitals", "All hospitals", !at.length, () => setAt([]), true)}
+              {hospitals.map((h) => row(h, h, at.includes(h), () => setAt((now) => now.includes(h) ? now.filter((x) => x !== h) : [...now, h])))}
+            </ScrollView>
+          </> : null}
+          {patients?.length && !open ? <>
+            <Small weight="700" style={[s.label, { marginTop: 16 }]}>Patients</Small>
+            <ScrollView nestedScrollEnabled style={s.list}>
+              {row("all-patients", "All patients", !people.length, () => setPeople([]), true)}
+              {patients.filter((p) => !picked.length || picked.includes(p.trial_id)).map((p) => row(p.id, `${p.label} · ${p.trial}`, people.includes(p.id),
+                () => setPeople((now) => now.includes(p.id) ? now.filter((x) => x !== p.id) : [...now, p.id])))}
+            </ScrollView>
+          </> : null}
+          {datesLabel ? <><View style={[s.between, { marginTop: 16 }]}>
             <Small weight="700" style={{ color: colors.foreground }}>{datesLabel}</Small>
             {dates.from || dates.to ? <Pressable testID="report-dates-clear" hitSlop={8} onPress={() => { setDates({ from: "", to: "" }); setOpen(null); }}><Small weight="700" color={colors.primary}>Clear</Small></Pressable> : null}
           </View>
@@ -79,7 +107,7 @@ export function ReportPopup({ title, datesLabel, format, trials, trialsFailed, o
                 <CalendarDays size={16} color={colors.primary} />
               </Pressable>
             ))}
-          </View>
+          </View></> : null}
           {open ? (
             <View style={s.month}>
               <View style={s.between}>
@@ -101,11 +129,23 @@ export function ReportPopup({ title, datesLabel, format, trials, trialsFailed, o
               </View>
             </View>
           ) : null}
+          {ofPatients && !open ? <View style={{ marginTop: 18, gap: 10 }}>
+            <WhatFor value={why} onChange={setWhy} disabled={busy} />
+            <Small>{KEPT}</Small>
+          </View> : null}
         </ScrollView>
         {error ? <View testID="report-popup-error" style={s.error}><AlertTriangle size={15} color={colors.destructive} /><Small color={colors.destructive} style={{ flex: 1 }}>{error}</Small></View> : null}
-        <Pressable testID="report-generate-configured" accessibilityRole="button" disabled={busy} onPress={() => onGenerate({ trialIds: picked, from: dates.from, to: dates.to })} style={s.main}>
+        {ofPatients ? <View style={s.both}>
+          {(["pdf", "xlsx"] as const).map((form) => {
+            const off = busy || !said(why), first = form === format;
+            return <Pressable key={form} testID={`report-make-${form}`} accessibilityRole="button" accessibilityState={{ disabled: off }} disabled={off} onPress={() => generate(form)}
+              style={[s.main, { flex: 1 }, !first && s.second, !said(why) && { opacity: 0.45 }]}>
+              {busy && first ? <ActivityIndicator color={colors.white} /> : <Body weight="700" color={first ? colors.white : colors.primary}>{form === "pdf" ? "PDF" : "Excel"}</Body>}
+            </Pressable>;
+          })}
+        </View> : <Pressable testID="report-generate-configured" accessibilityRole="button" disabled={busy} onPress={() => generate(format)} style={s.main}>
           {busy ? <ActivityIndicator color={colors.white} /> : <Body weight="700" color={colors.white}>{`Generate ${format === "pdf" ? "PDF" : "Excel"}`}</Body>}
-        </Pressable>
+        </Pressable>}
       </View>
     </View>
   );
@@ -136,5 +176,7 @@ const s = StyleSheet.create({
   dot: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
   dayText: { color: colors.foreground, fontFamily: fonts.medium, fontSize: 14 },
   error: { flexDirection: "row", gap: 8, marginTop: 12, padding: 10, borderRadius: 12, backgroundColor: colors.destructive + "10" },
+  both: { flexDirection: "row", gap: 10 },
+  second: { backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border },
   main: { minHeight: 50, marginTop: 16, borderRadius: 999, alignItems: "center", justifyContent: "center", backgroundColor: colors.primaryDeep },
 });

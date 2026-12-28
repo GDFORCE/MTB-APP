@@ -47,7 +47,7 @@ async def build_world():
     sponsor = {
         "id": str(uuid.uuid4()), "email": f"sponsor-{RUN_ID}@example.com",
         "full_name": "Schedule Sponsor", "role": "sponsor",
-        "organization": f"Schedule Sponsor {RUN_ID}", "status": "Active",
+        "organization": f"Schedule Sponsor {RUN_ID}", "org_admin": True, "status": "Active",
     }
     pi_a = {
         "id": str(uuid.uuid4()), "email": f"pi-a-{RUN_ID}@example.com",
@@ -119,6 +119,14 @@ def test_share_creates_one_pending_review_row_per_assigned_site():
     async def flow():
         sponsor, pi_a, pi_b, outsider, trial, shared_document = await build_world()
         async with client() as cli:
+            # naming a site opens the trial for its PI: only the administrator may, as with Add Site
+            await server.db.users.update_one({"id": sponsor["id"]}, {"$set": {"org_admin": False}})
+            refused = await cli.post("/api/shares", headers=headers(sponsor), json={
+                "trial_id": trial["id"], "via": "in_app",
+                "sites": [{"id": f"pi-{pi_a['id']}", "name": pi_a["organization"], "reviewer_id": pi_a["id"]}]})
+            assert refused.status_code == 403, refused.text
+            assert not await server.db.schedule_reviews.find_one({"trial_id": trial["id"]})
+            await server.db.users.update_one({"id": sponsor["id"]}, {"$set": {"org_admin": True}})
             shared = await cli.post("/api/shares", headers=headers(sponsor), json={
                 "trial_id": trial["id"],
                 "via": "in_app",

@@ -1,13 +1,14 @@
-// Shared file-upload / authenticated-download helpers for the file-storage API
-// (POST /api/files, GET /api/files/{id}). The local backend streams file bytes
-// WITH the Authorization header, so a raw <Image src=url> won't render — images
-// must be fetched through the authed api client and turned into an object URL
-// (web) or a base64 data URI (native). Downloads work the same way.
-import { Platform, Linking } from "react-native";
+// Sending files to the server and opening them again (POST /api/files, GET /api/files/{id}). A file is read only with
+// the person's sign-in, so <Image src=url> does not work: it is fetched first (an object URL in a browser, a file on a
+// phone). What may be sent, and the words when something is refused, are in uploadRules.ts.
+import { Platform } from "react-native";
+import * as FileSystem from "expo-file-system/legacy";
 import { api } from "@/src/api/client";
+import { downloadFile as saveFile, saveToPhone } from "@/src/lib/downloadFile";
+import { NotSent, STOPPED, whyNot } from "@/src/lib/uploadRules";
 
-export type PickedAsset = { uri: string; name: string; mimeType?: string; file?: any };
-export type UploadedFile = { id: string; name: string; size: number; content_type: string; url: string };
+export type PickedAsset = { uri: string; name: string; mimeType?: string; file?: any; size?: number };
+export type UploadedFile = { id: string; name: string; size: number; content_type: string; url: string; kind?: string; /** Who sees a trial's file: trialDocuments.ts. */ audience?: string; from_org?: string; /** The reader may take it out of the trial. */ can_remove?: boolean };
 export type UploadScope = {
   scopeType?: "user" | "trial" | "ticket" | "conversation";
   scopeId?: string;
@@ -15,93 +16,93 @@ export type UploadScope = {
   // before the session is persisted to the token store (deferred register doc).
   token?: string;
 };
+export type Sending = {
+  /** How far it is, in bytes. */
+  onProgress?: (sent: number, total: number) => void;
+  /** "Cancel". */
+  signal?: AbortSignal;
+};
 
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-function arrayBufferToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  const len = bytes.length;
-  let out = "";
-  let i = 0;
-  for (; i + 2 < len; i += 3) {
-    const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
-    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + B64[(n >> 6) & 63] + B64[n & 63];
-  }
-  const rem = len - i;
-  if (rem === 1) {
-    const n = bytes[i] << 16;
-    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + "==";
-  } else if (rem === 2) {
-    const n = (bytes[i] << 16) | (bytes[i + 1] << 8);
-    out += B64[(n >> 18) & 63] + B64[(n >> 12) & 63] + B64[(n >> 6) & 63] + "=";
-  }
-  return out;
-}
-
-async function buildForm(asset: PickedAsset): Promise<FormData> {
-  const form = new FormData();
-  const type = asset.mimeType || "application/octet-stream";
+/** The file ready for the form, and its size where the phone or the browser tells it. */
+async function read(asset: PickedAsset): Promise<{ part: any; size?: number }> {
   if (Platform.OS === "web") {
     // Browsers require a real Blob/File for multipart. Prefer the picker's File;
     // otherwise fetch the (blob:/data:) uri into a Blob.
-    let file: Blob | undefined = asset.file as File | undefined;
-    if (!file) file = await (await fetch(asset.uri)).blob();
-    form.append("file", file, asset.name);
-  } else {
-    form.append("file", { uri: asset.uri, name: asset.name, type } as any);
+    const file: Blob = asset.file || await (await fetch(asset.uri)).blob();
+    return { part: file, size: file.size };
   }
-  return form;
+  const info: any = asset.size ? null : await FileSystem.getInfoAsync(asset.uri).catch(() => null);
+  return { part: { uri: asset.uri, name: asset.name, type: asset.mimeType || "application/octet-stream" }, size: asset.size || info?.size };
 }
 
-export async function uploadFile(asset: PickedAsset, scope: UploadScope = {}): Promise<UploadedFile> {
-  const form = await buildForm(asset);
+const TICK = 5000;
+/** Sends one file. There is no time limit for a big file on slow wifi: it stops only when nothing moves for a minute, or
+ * when the server says nothing two minutes after it has everything. */
+export async function uploadFile(asset: PickedAsset, scope: UploadScope = {}, { onProgress, signal }: Sending = {}): Promise<UploadedFile> {
+  const { part, size } = await read(asset);
+  const no = whyNot(asset.name, size);
+  if (no) throw new NotSent(no);
+  if (signal?.aborted) throw new NotSent("", true);
+  const form = new FormData();
+  if (Platform.OS === "web") form.append("file", part, asset.name); else form.append("file", part);
   form.append("scope_type", scope.scopeType || "user");
   if (scope.scopeId) form.append("scope_id", scope.scopeId);
   const headers: Record<string, string> = { "Content-Type": "multipart/form-data" };
   if (scope.token) headers.Authorization = `Bearer ${scope.token}`;
-  const r = await api.post("/files", form, { headers, timeout: 60000 });
-  return r.data as UploadedFile;
+
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  signal?.addEventListener("abort", cancel);
+  // Counted in ticks, not by the clock: while the phone sleeps nothing is counted against the file.
+  let still = 0, sent = 0, all = false, stuck = false;
+  const watch = setInterval(() => {
+    still += 1;
+    if (still * TICK >= (all ? 120_000 : 60_000)) { stuck = true; stop.abort(); }
+  }, TICK);
+  try {
+    const r = await api.post("/files", form, {
+      headers, signal: stop.signal,
+      onUploadProgress: ({ loaded, total }) => {
+        if (loaded !== sent) still = 0;
+        sent = loaded;
+        const whole = total || size || loaded;
+        all = loaded >= whole;
+        onProgress?.(loaded, whole);
+      },
+    });
+    return r.data as UploadedFile;
+  } catch (e) {
+    if (stuck) throw new NotSent(STOPPED);
+    if (signal?.aborted) throw new NotSent("", true);
+    throw e;
+  } finally {
+    clearInterval(watch);
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
-// Fetch an uploaded file through the authed api client and return a URI that an
-// <Image>/link can render: object URL on web, base64 data URI on native.
+// An uploaded file as something an <Image> or a player can show: an object URL in a browser, a file on a phone.
 export async function fetchFileUri(fileId: string): Promise<string> {
   const path = `/files/${fileId}`;
   if (Platform.OS === "web") {
     const r = await api.get(path, { responseType: "blob" });
     return URL.createObjectURL(r.data as Blob);
   }
-  const r = await api.get(path, { responseType: "arraybuffer" });
-  const ct = (r.headers as any)?.["content-type"] || "image/jpeg";
-  return `data:${ct};base64,${arrayBufferToBase64(r.data as ArrayBuffer)}`;
+  const { uri, type } = await saveToPhone(path, fileId);
+  const ending = { "image/jpeg": ".jpg", "image/png": ".png", "audio/m4a": ".m4a", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a" }[type];
+  if (!ending) return uri;
+  await FileSystem.moveAsync({ from: uri, to: uri + ending });      // the iPhone's player asks for a name that says what it is
+  return uri + ending;
 }
 
-// Download / open an authed file. Web triggers a browser download; native opens
-// the bytes via a data URI (best effort — throws if the platform can't open it).
-export async function downloadFile(file: { id: string; name: string; content_type?: string }): Promise<void> {
-  const path = `/files/${file.id}`;
-  if (Platform.OS === "web") {
-    const r = await api.get(path, { responseType: "blob" });
-    const url = URL.createObjectURL(r.data as Blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = file.name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-    return;
-  }
-  const r = await api.get(path, { responseType: "arraybuffer" });
-  const ct = (r.headers as any)?.["content-type"] || file.content_type || "application/octet-stream";
-  const dataUri = `data:${ct};base64,${arrayBufferToBase64(r.data as ArrayBuffer)}`;
-  const ok = await Linking.canOpenURL(dataUri).catch(() => false);
-  if (!ok) throw new Error("This file can't be opened on your device.");
-  await Linking.openURL(dataUri);
+// Download an authed file: the browser saves it, a phone opens its share card, where the person opens or saves it.
+export function downloadFile(file: { id: string; name: string; content_type?: string }): Promise<void> {
+  return saveFile(`/files/${file.id}`, file.name, file.content_type || "application/octet-stream");
 }
 
 // ── Deferred registration verification-doc holder ──────────────────────────
 // Registration is fully pre-auth (register → verify-phone → [verify-email] →
-// security-questions → set-password), but POST /files needs a token. So the
+// set-password), but POST /files needs a token. So the
 // doc is SELECTED during
 // registration and stashed here (module-scope survives the multi-screen flow),
 // then uploaded from set-password right after /auth/register/complete returns a

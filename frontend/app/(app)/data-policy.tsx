@@ -9,11 +9,11 @@ import { Eyebrow, H1, Body, Small, Card } from "@/src/components/ui";
 const SECTIONS = [
   {
     title: "Encryption",
-    body: "Every message, file, and voice note sent in My Trial Board is encrypted in transit (TLS) and at rest. Only members of a conversation can decrypt and read its contents.",
+    body: "Messages, files and voice notes travel over a protected connection (TLS). In the app only the members of a conversation can read them.",
   },
   {
     title: "Retention",
-    body: "Messages are retained per your organization's trial policy. Channel admins can set a shorter auto-delete timer for a specific channel from that channel's controls; deleted messages are not recoverable.",
+    body: "Messages are retained per your organization's trial policy. Deleted messages are not recoverable.",
   },
   {
     title: "Audit trail",

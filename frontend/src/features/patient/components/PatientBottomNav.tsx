@@ -4,6 +4,7 @@ import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Calendar, Home, MessageCircle, User, FlaskConical, type LucideIcon } from "lucide-react-native";
 import { colors, fonts } from "@/src/theme/tokens";
+import { useTypingSideways } from "@/src/hooks/use-typing-sideways";
 import { useMessageUnread } from "@/src/hooks/use-message-unread";
 
 export type PatientTab = "home" | "visits" | "messages" | "calendar" | "me";
@@ -29,8 +30,10 @@ export const PATIENT_NAV_CONTENT_BOTTOM = 104;
 export function PatientBottomNav({ active }: { active: PatientTab }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const typing = useTypingSideways();
   const unread = useMessageUnread();
 
+  if (typing) return null;
   return (
     <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 10) }]}>
       {ITEMS.map(item => {
@@ -52,7 +55,7 @@ export function PatientBottomNav({ active }: { active: PatientTab }) {
               <Icon size={20} strokeWidth={selected ? 2.5 : 2} color={selected ? colors.primary : colors.mutedFg} />
               {item.id === "messages" && unread != null && unread > 0 && (
                 <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{unread > 9 ? "9+" : unread}</Text>
+                  <Text style={styles.badgeText}>{unread}</Text>
                 </View>
               )}
             </View>

@@ -95,6 +95,8 @@ export function validateRegistration(
   variant: RegistrationVariant,
   fields: RegistrationFields,
   referenceDate = new Date(),
+  /** A parent, guardian or helper signs up for the patient: their own birth date and gender are not asked. */
+  forSomebody = false,
 ): RegistrationValidation {
   const normalized: RegistrationFields = {};
   for (const [key, value] of Object.entries(fields)) normalized[key] = value?.trim() || "";
@@ -118,7 +120,7 @@ export function validateRegistration(
   }
 
   let age: number | null = null;
-  if (variant === "patient") {
+  if (variant === "patient" && !forSomebody) {
     required(fields, errors, "dob", "Date of birth");
     const parsed = parseDob(fields.dob, referenceDate);
     if (fields.dob?.trim() && !parsed) {
@@ -126,9 +128,10 @@ export function validateRegistration(
     } else if (parsed) {
       age = parsed.age;
       normalized.dob = parsed.canonical;
+      if (parsed.age < 18) errors.dob = "You must be 18 to join by yourself. Ask your study team to invite your parent or guardian.";
     }
     required(fields, errors, "gender", "Gender");
-  } else {
+  } else if (variant !== "patient") {
     required(fields, errors, "designation", "Designation");
     required(fields, errors, "orgName", variant === "smo" ? "SMO name" : "Organization name");
     if (!errors.orgName && !/[\p{L}\p{N}]/u.test(fields.orgName)) errors.orgName = "Enter the name in letters or numbers.";

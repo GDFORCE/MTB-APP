@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
-  KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 
 import { Button } from "@/src/components/ui";
 import { colors, fonts, radii, spacing } from "@/src/theme/tokens";

@@ -174,7 +174,13 @@ class _Coll:
     @staticmethod
     def _ok(doc, flt):
         for k, want in flt.items():
+            if k == "$or":
+                if not any(_Coll._ok(doc, w) for w in want):
+                    return False
+                continue
             have = doc.get(k)
+            if isinstance(want, dict) and "$lte" in want and (have is None or have > want["$lte"]):
+                return False
             if isinstance(want, dict):
                 if "$ne" in want and have == want["$ne"]:
                     return False
@@ -213,7 +219,7 @@ class _Coll:
 
 class _DB:
     def __init__(self):
-        for name in ("notifications", "users", "preferences", "push_tokens"):
+        for name in ("notifications", "users", "preferences", "push_tokens", "trial_archives", "organizations"):
             setattr(self, name, _Coll())
 
 
@@ -360,6 +366,9 @@ def test_server_pass_delivers_each_notice_once(monkeypatch):
                 if self._ok(d, flt):
                     d.update(update.get("$set") or {})
 
+        async def distinct(self, key, flt):
+            return [d[key] for d in self.docs if self._ok(d, flt)]
+
         async def update_one(self, flt, update, upsert=False):
             for d in self.docs:
                 if self._ok(d, flt):
@@ -369,7 +378,7 @@ def test_server_pass_delivers_each_notice_once(monkeypatch):
                 self.docs.append({**flt, **(update.get("$set") or {})})
 
     db = _DB()
-    for name in ("notifications", "users", "preferences", "push_tokens", "patients", "notify_state"):
+    for name in ("notifications", "users", "preferences", "push_tokens", "patients", "notify_state", "trials"):
         setattr(db, name, Coll())
     db.patients.docs.append({**PATIENT, "uctsm_patient_id": None})
     db.users.docs += [{"id": "u-pat", "timezone": "Asia/Kolkata", "role": "patient"},

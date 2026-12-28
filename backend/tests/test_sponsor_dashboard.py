@@ -343,11 +343,10 @@ def test_trial_detail_subjects_are_deidentified(world):
                 "enrollment_pct", "visit_compliance", "adherence_pct",
                 "performance_score",
             }
+            # No target of its own (the trial's is never shown as the site's), so enrolment is not in the average.
+            assert unassigned["target_enrollment"] is None
             assert unassigned["performance_score"] == round((
-                min(100, unassigned["enrollment_pct"])
-                + unassigned["visit_compliance"]
-                + unassigned["adherence_pct"]
-            ) / 3)
+                unassigned["visit_compliance"] + unassigned["adherence_pct"]) / 2)
 
             filtered = await cli.get(
                 f"/api/sponsor/trials/{world['trial_a']['id']}/subjects",

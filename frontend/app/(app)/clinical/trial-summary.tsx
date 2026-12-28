@@ -5,8 +5,6 @@ import {
   Animated,
   Easing,
   KeyboardAvoidingView,
-  Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -15,6 +13,9 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
+import { useLive } from "@/src/hooks/use-live";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import * as DocumentPicker from "expo-document-picker";
@@ -24,20 +25,22 @@ import {
   Archive,
   ArrowLeft,
   CalendarDays,
+  CalendarX2,
+  EyeOff,
   Check,
-  CheckCircle2,
   ChevronRight,
   Download,
   Eye,
   FileClock,
   FileText,
-  Mail,
+  FileWarning,
+  FolderDown,
   MapPin,
   MoreVertical,
   Pencil,
-  Phone,
   RefreshCw,
   Target,
+  Trash2,
   Upload,
   UserPlus,
   UserRoundCheck,
@@ -46,20 +49,35 @@ import {
 } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
+import { BlurCard } from "@/src/components/BlurCard";
+import { WholeTrial } from "@/src/features/downloads/WholeTrial";
+import { KindOfTrial, type TrialKind } from "@/src/components/KindOfTrial";
 import { useAuth } from "@/src/auth/AuthContext";
 import { getCanonicalSchedules } from "@/src/features/uctsm/api";
 import type { CanonicalScheduleRow } from "@/src/features/uctsm/api";
+import { audienceLabel, uploadHint } from "@/src/features/clinical/trialDocuments";
+import { endedAs, takesNewPatients, trialStatus } from "@/src/features/clinical/trialFilters";
+import { RemovedSites, type RemovedSite } from "@/src/features/sponsor/RemovedSites";
+import { getBlinding, type Blinding } from "@/src/features/blinding/api";
 import { getTrialBrief, type SavedBrief } from "@/src/features/brief/api";
 import type {
   RecruitmentFunnel,
   SponsorTrialSubject,
-  SponsorTrialTeamMember,
 } from "@/src/features/sponsor/types";
 import { downloadFile, uploadFile, type UploadedFile } from "@/src/lib/upload";
+import { downloadFile as saveFile } from "@/src/lib/downloadFile";
+import { howFar, whyNotOpened, whyNotSent } from "@/src/lib/uploadRules";
 import {
   formatIsoCalendarDate,
 } from "@/src/lib/visit-timing";
 import { colors, fonts, shadows } from "@/src/theme/tokens";
+import { MessageAnchor, MessageLayer } from "@/src/components/MessageLayer";
+import { refused, say } from "@/src/lib/messages";
+import { FUNNEL, studyState } from "@/src/features/patient/studyState";
+import { AddPeopleSheet } from "@/src/features/trial-team/AddPeopleSheet";
+import { TeamCards } from "@/src/features/trial-team/TeamCards";
+import { NOBODY, type TeamMember } from "@/src/features/trial-team/words";
 
 type Trial = {
   id: string;
@@ -71,18 +89,32 @@ type Trial = {
   status?: string;
   description?: string;
   sponsor_name?: string;
+  /** Set when a CRO added the trial; then sponsor_name is the sponsor it runs it for, if it gave one. */
+  cro_name?: string;
   duration?: string;
   target_enrollment?: number;
   recruitment_status?: string;
   ctri_number?: string;
+  trial_kind?: TrialKind;
+  cdsco_number?: string;
   created_by?: string;
   created_by_name?: string;
-  created_by_role?: string;
+  created_by_organization?: string;
   /** "view": another organization, or a colleague, shared this trial with the reader. */
   access?: "full" | "view";
   shared_by?: string;
   /** Read only for everyone until its administrator brings it back. */
   archived?: boolean;
+  /** A sponsor or CRO runs it in the app. */
+  has_sponsor?: boolean;
+  own_org_type?: string;
+  /** The reader's organization is the sponsor that added it: it may take the whole trial out as one file. */
+  whole_trial?: boolean;
+  /** The reader may put colleagues on this trial; nobody of their organization can open it yet. */
+  can_add_people?: boolean;
+  /** A sponsor took the reader's hospital out of it: only its own patients go on. */
+  removed_here?: boolean;
+  nobody_yet?: boolean;
   created_at?: string;
   updated_at?: string;
   updated_by_name?: string;
@@ -125,20 +157,28 @@ type RecruitmentPayload = {
     pi_email?: string;
     pi_phone?: string;
     crc_name?: string;
+    /** A hospital of an SMO: everybody who works on the trial there. */
+    pi_names?: string[]; crc_names?: string[];
+    /** Patients without one clear hospital: listed, but no hospital. */
+    unclear?: boolean;
     recruitment?: RecruitmentFunnel;
   }[];
+  removed_sites?: RemovedSite[];
 };
+
+const peopleAt = (site: RecruitmentPayload["sites"][number]) => site.pi_names ? site.pi_names.length + (site.crc_names?.length ?? 0) : [site.pi_name, site.crc_name].filter(Boolean).length;
 
 type Version = {
   id: string;
   version?: number;
   version_note?: string;
+  /** Only for the visit schedule read from the protocol. */
+  saved_at?: string;
+  in_use?: boolean;
   created_at?: string;
   created_by_name?: string;
   document_name?: string;
 };
-
-type Feedback = { tone: "success" | "error"; message: string } | null;
 
 const EMPTY_FUNNEL: RecruitmentFunnel = {
   screened: 0,
@@ -149,17 +189,8 @@ const EMPTY_FUNNEL: RecruitmentFunnel = {
   dropout: 0,
   follow_up: 0,
   completed: 0,
+  ended: 0,
 };
-
-const FUNNEL: { key: keyof RecruitmentFunnel; label: string }[] = [
-  { key: "screened", label: "Screened" },
-  { key: "screen_fail", label: "Screen Fail" },
-  { key: "randomized", label: "Randomized" },
-  { key: "withdrawn", label: "Withdrawn" },
-  { key: "dropout", label: "Dropout" },
-  { key: "follow_up", label: "Follow-up" },
-  { key: "completed", label: "Completed" },
-];
 
 function useReducedMotion() {
   const [reduced, setReduced] = useState(false);
@@ -200,14 +231,9 @@ function scheduleStatusLabel(status: string) {
     || status.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
 }
 
-function initials(value?: string) {
-  return (value || "").split(/\s+/).filter(Boolean).slice(0, 2)
-    .map((part) => part[0]?.toUpperCase()).join("") || "—";
-}
-
 export default function TrialSummary() {
   const router = useRouter();
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, download: wanted } = useLocalSearchParams<{ id?: string; download?: string }>();
   const { user } = useAuth();
   const reducedMotion = useReducedMotion();
   const [trial, setTrial] = useState<Trial | null>(null);
@@ -216,19 +242,25 @@ export default function TrialSummary() {
     sites: [],
   });
   const [subjects, setSubjects] = useState<SponsorTrialSubject[]>([]);
-  const [team, setTeam] = useState<SponsorTrialTeamMember[]>([]);
+  const [team, setTeam] = useState<TeamMember[]>([]);
   const [documents, setDocuments] = useState<UploadedFile[]>([]);
   const [versions, setVersions] = useState<Version[]>([]);
   const [canonicalSchedules, setCanonicalSchedules] = useState<CanonicalScheduleRow[]>([]);
   // The protocol brief saved by Add Trial (brief_routes.py); 404 (or no access) just means none.
   const [briefSaved, setBriefSaved] = useState<SavedBrief | null>(null);
+  const [blind, setBlind] = useState<Blinding | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState(false);
+  const [uploaded, setUploaded] = useState("");            // "45 of 100 MB"
+  const uploadStop = useRef<AbortController | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<Feedback>(null);
   const [showActions, setShowActions] = useState(false);
+  const [whole, setWhole] = useState(false);
+  useEffect(() => { if (wanted === "1") setWhole(true); }, [wanted]);      // the notice "Your file is ready" opens it at once
+  const [paper, setPaper] = useState(false);                     // the visit schedule is being made as a PDF
+  const [addingPeople, setAddingPeople] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [editForm, setEditForm] = useState({
@@ -239,25 +271,18 @@ export default function TrialSummary() {
     duration: "",
     target_enrollment: "",
     ctri_number: "",
+    trial_kind: "" as TrialKind,
+    cdsco_number: "",
     recruitment_status: "",
     description: "",
+    sponsor: "",
   });
-  const feedbackAnim = useRef(new Animated.Value(0)).current;
-
-  const showFeedback = useCallback((next: Exclude<Feedback, null>) => {
-    setFeedback(next);
-    feedbackAnim.setValue(reducedMotion ? 1 : 0);
-    if (!reducedMotion) {
-      Animated.spring(feedbackAnim, {
-        toValue: 1,
-        damping: 16,
-        stiffness: 170,
-        mass: 0.8,
-        useNativeDriver: true,
-      }).start();
-    }
-  }, [feedbackAnim, reducedMotion]);
-
+  // What is wrong in the edit form, beside its button, and the fields it is about.
+  const [editError, setEditError] = useState("");
+  const [removing, setRemoving] = useState<UploadedFile | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState("");
+  const change = (patch: Partial<typeof editForm>) => { setEditForm((current) => ({ ...current, ...patch })); setEditError(""); };
   const load = useCallback(async () => {
     if (!id) {
       setError("This trial link is missing its record ID.");
@@ -265,7 +290,6 @@ export default function TrialSummary() {
       setRefreshing(false);
       return;
     }
-    setError("");
     try {
       const [trialRes, recruitmentRes, subjectsRes, teamRes, docsRes, versionsRes] =
         await Promise.all([
@@ -276,6 +300,7 @@ export default function TrialSummary() {
           api.get(`/trials/${id}/documents`),
           api.get(`/trials/${id}/versions`),
         ]);
+      setError("");
       setTrial(trialRes.data);
       setRecruitment(recruitmentRes.data);
       setSubjects(Array.isArray(subjectsRes.data) ? subjectsRes.data : []);
@@ -292,6 +317,7 @@ export default function TrialSummary() {
       }
       try {
         setBriefSaved(await getTrialBrief(id));
+        setBlind(await getBlinding(id).catch(() => null));
       } catch {
         setBriefSaved(null);
       }
@@ -303,25 +329,29 @@ export default function TrialSummary() {
     }
   }, [id]);
 
-  useEffect(() => { load(); }, [load]);
+  useLive(load, 0);
   useReconnect(load);
 
   const target = Number(trial?.target_enrollment || 0);
   const protocolDocument = useMemo(
-    () => documents.find((document) => /protocol/i.test(document.name)) || documents[0],
+    () => documents.find((document) => document.kind === "protocol") || documents.find((document) => /protocol/i.test(document.name)),
     [documents],
   );
   const sponsorLike = user?.role === "sponsor" || user?.role === "cro";
   const viewOnly = trial?.access === "view";
+  const reader = { sponsorLike, smo: trial?.own_org_type === "smo", hasSponsor: !!trial?.has_sponsor };
   const staff = user?.role === "pi" || user?.role === "crc";
   // Hospital people see and count only their own organization's patients, unless the owner shared the trial with their
   // organization; then its administrators see all of it.
   const ownOnly = !sponsorLike && !(viewOnly && !!trial?.shared_by && (!staff || !!user?.org_admin));
   // A shared trial and an archived one are only to read.
   const works = !viewOnly && !trial?.archived;
-  const canAddPatient = works && (user?.role === "pi" || user?.role === "crc");
+  // The administrator of a hospital or an SMO adds patients and files too, as in their console.
+  const hospitalAdmin = (user?.role === "site" || user?.role === "smo") && !!user.org_admin;
+  const canAddPatient = works && !!trial && takesNewPatients(trial) && (staff || hospitalAdmin);
+  const openBlinding = () => router.push({ pathname: "/(app)/clinical/blinding", params: { id: trial!.id } } as any);
   const canEdit = works && (sponsorLike || (user?.role === "pi" && trial?.created_by === user.id));
-  const canUpload = works && (sponsorLike || user?.role === "pi" || user?.role === "crc");
+  const canUpload = works && (sponsorLike || staff || hospitalAdmin);
 
   // Doc 9 - a subject linked to the canonical engine opens the full schedule
   // there (activities, conditional requirements, confinement, anchor status)
@@ -329,7 +359,8 @@ export default function TrialSummary() {
   // same screen `clinical/visit-detail.tsx` already links to for one patient.
   const openSubject = (subject: SponsorTrialSubject) => {
     if (subject.brief_schedule) {
-      // Worked out on the server by the trial's protocol-brief template; site staff only.
+      // Worked out on the server by the trial's protocol-brief template. A sponsor or CRO sees visits and dates only.
+      if (sponsorLike) { router.push({ pathname: "/(app)/clinical/earlier-day", params: { id: subject.id } } as any); return; }
       router.push({ pathname: "/(app)/clinical/brief-patient", params: { id: subject.id } });
       return;
     }
@@ -344,6 +375,9 @@ export default function TrialSummary() {
     });
   };
 
+  // Opened right after Add Trial, or by a link, there is no page before this one: Back goes Home.
+  const goBack = () => (router.canGoBack() ? router.back() : router.replace("/"));
+
   const uploadDocument = async () => {
     if (!trial || uploading || !canUpload) return;
     try {
@@ -357,42 +391,58 @@ export default function TrialSummary() {
         copyToCacheDirectory: true,
       });
       if (result.canceled || !result.assets[0]) return;
-      setUploading(true);
+      setUploading(true); setUploaded("");
       const asset = result.assets[0];
+      const stop = new AbortController();
+      uploadStop.current = stop;
       await uploadFile(
         {
           uri: asset.uri,
           name: asset.name || "Trial document",
           mimeType: asset.mimeType || undefined,
           file: asset.file,
+          size: asset.size,
         },
         { scopeType: "trial", scopeId: trial.id },
+        { signal: stop.signal, onProgress: (sent, total) => setUploaded(sent >= total && howFar(sent, total) ? "Almost done" : howFar(sent, total)) },
       );
       await load();
-      showFeedback({ tone: "success", message: "Document uploaded to this trial." });
+      say("Document uploaded to this trial.");
     } catch (e: any) {
-      showFeedback({
-        tone: "error",
-        message: e?.response?.data?.detail || "Document upload failed.",
-      });
+      const words = whyNotSent(e);
+      if (words) refused("The document was not added.", { detail: words });
     } finally {
+      uploadStop.current = null;
       setUploading(false);
     }
   };
 
   const download = async (document = protocolDocument) => {
     if (!document) {
-      showFeedback({ tone: "error", message: "No protocol document is available yet." });
+      refused("The protocol file is not in this trial's documents yet.");
       return;
     }
     setDownloading(document.id);
     try {
       await downloadFile(document);
-      showFeedback({ tone: "success", message: `${document.name} is ready.` });
+      say(`${document.name} is ready.`);
     } catch (e: any) {
-      showFeedback({ tone: "error", message: e?.message || "Couldn't open this document." });
+      refused("Couldn't open this document.", { detail: whyNotOpened(e) });
     } finally {
       setDownloading(null);
+    }
+  };
+
+  const downloadSchedule = async () => {
+    if (!trial || !briefSaved) return;
+    setPaper(true);
+    try {
+      await saveFile(`/trials/${trial.id}/brief/pdf`, `${trial.protocol_id || "Trial"} visit schedule version ${briefSaved.version}.pdf`, "application/pdf");
+      say("The visit schedule is downloaded.");
+    } catch (e: any) {
+      refused("Couldn't download the visit schedule.", { detail: whyNotOpened(e) });
+    } finally {
+      setPaper(false);
     }
   };
 
@@ -406,23 +456,25 @@ export default function TrialSummary() {
       duration: trial.duration || "",
       target_enrollment: trial.target_enrollment ? String(trial.target_enrollment) : "",
       ctri_number: trial.ctri_number || "",
+      trial_kind: trial.trial_kind || "",
+      cdsco_number: trial.cdsco_number || "",
       recruitment_status: trial.recruitment_status || trial.status || "",
       description: trial.description || "",
+      sponsor: trial.sponsor_name || "",
     });
+    setEditError("");
     setShowEdit(true);
   };
 
   const saveEdit = async () => {
     if (!trial || savingEdit || !canEdit) return;
-    if (!editForm.title.trim() || !editForm.phase.trim() || !editForm.condition.trim()) {
-      showFeedback({ tone: "error", message: "Title, phase, and condition are required." });
-      return;
-    }
+    const missing = ([["title", "title"], ["phase", "phase"], ["condition", "condition"]] as const).find(([key]) => !editForm[key].trim());
+    if (missing) { setEditError(`Write a ${missing[1]} first.`); return; }
     const targetEnrollment = editForm.target_enrollment.trim()
       ? Number(editForm.target_enrollment)
-      : undefined;
-    if (targetEnrollment !== undefined && (!Number.isInteger(targetEnrollment) || targetEnrollment < 0)) {
-      showFeedback({ tone: "error", message: "Target enrollment must be a whole number." });
+      : null;                       // emptied: the trial has no target any more
+    if (targetEnrollment !== null && (!Number.isInteger(targetEnrollment) || targetEnrollment < 0)) {
+      setEditError("Target enrollment must be a whole number.");
       return;
     }
     setSavingEdit(true);
@@ -435,28 +487,35 @@ export default function TrialSummary() {
         duration: editForm.duration.trim(),
         target_enrollment: targetEnrollment,
         ctri_number: editForm.ctri_number.trim(),
+        trial_kind: editForm.trial_kind,
+        cdsco_number: editForm.cdsco_number.trim(),
         recruitment_status: editForm.recruitment_status.trim(),
         description: editForm.description.trim(),
+        ...(user?.role === "cro" ? { sponsor_shown: editForm.sponsor.trim() } : {}),
       });
       setShowEdit(false);
       await load();
-      showFeedback({ tone: "success", message: "Trial details updated." });
+      say("Trial details updated.");
     } catch (e: any) {
-      showFeedback({
-        tone: "error",
-        message: e?.response?.data?.detail || "Couldn't update this trial.",
-      });
+      setEditError(errorText(e, "Couldn't save the changes. Try again."));
     } finally {
       setSavingEdit(false);
     }
   };
 
-  const openContact = async (url: string) => {
+  const removeDocument = async () => {
+    if (!removing || removeBusy) return;
+    setRemoveBusy(true); setRemoveError("");
     try {
-      if (!await Linking.canOpenURL(url)) throw new Error();
-      await Linking.openURL(url);
-    } catch {
-      showFeedback({ tone: "error", message: "This contact action isn't available." });
+      await api.delete(`/files/${removing.id}`);
+      setDocuments((now) => now.filter((document) => document.id !== removing.id));
+      say(`${removing.name} was removed.`);
+      setRemoving(null);
+      void load();
+    } catch (e) {
+      setRemoveError(errorText(e, "Couldn't remove this document. Try again."));
+    } finally {
+      setRemoveBusy(false);
     }
   };
 
@@ -481,6 +540,9 @@ export default function TrialSummary() {
           <RefreshCw size={16} color={colors.white} />
           <Text style={s.primaryButtonText}>Try again</Text>
         </Pressable>
+        <Pressable testID="trial-back" accessibilityRole="button" onPress={goBack} hitSlop={10} style={{ marginTop: 14 }}>
+          <Text style={{ color: colors.primary }}>Go back</Text>
+        </Pressable>
       </View>
     );
   }
@@ -488,12 +550,13 @@ export default function TrialSummary() {
   return (
     <View style={s.page}>
       <SafeAreaView edges={["top"]} style={s.header}>
-        <Pressable onPress={() => router.back()} hitSlop={10}>
+        <Pressable testID="trial-back" accessibilityRole="button" accessibilityLabel="Back" onPress={goBack} hitSlop={10}>
           <ArrowLeft size={20} color={colors.white} />
         </Pressable>
         <View style={{ flex: 1 }}>
           <Text numberOfLines={1} style={s.headerTitle}>{trial.protocol_id}</Text>
         </View>
+        <OfflineSign size={32} />
         <Pressable
           testID="trial-actions-menu"
           accessibilityLabel="Trial actions"
@@ -505,6 +568,7 @@ export default function TrialSummary() {
           <MoreVertical size={20} color={colors.white} />
         </Pressable>
       </SafeAreaView>
+      <MessageAnchor />
 
       <ScrollView
         contentContainerStyle={s.content}
@@ -517,44 +581,12 @@ export default function TrialSummary() {
           />
         }
       >
-        {!!feedback && (
-          <Animated.View
-            accessibilityRole="alert"
-            style={[
-              s.feedback,
-              feedback.tone === "error" ? s.feedbackError : s.feedbackSuccess,
-              {
-                opacity: feedbackAnim,
-                transform: [{
-                  translateY: feedbackAnim.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: reducedMotion ? [0, 0] : [-10, 0],
-                  }),
-                }],
-              },
-            ]}
-          >
-            {feedback.tone === "success"
-              ? <CheckCircle2 size={17} color={colors.success} />
-              : <AlertTriangle size={17} color={colors.destructive} />}
-            <Text style={[
-              s.feedbackText,
-              { color: feedback.tone === "success" ? colors.success : colors.destructive },
-            ]}>
-              {feedback.message}
-            </Text>
-            <Pressable onPress={() => setFeedback(null)} hitSlop={8}>
-              <X size={15} color={feedback.tone === "success" ? colors.success : colors.destructive} />
-            </Pressable>
-          </Animated.View>
-        )}
-
         {trial.archived ? (
           <View testID="archived" style={s.viewOnly}>
             <Archive size={18} color={colors.warning} />
             <View style={{ flex: 1 }}>
-              <Text style={s.viewOnlyTitle}>Archived</Text>
-              <Text style={s.viewOnlyText}>Everything can still be read. Nothing can be changed and no patients can be added until the organization&apos;s administrator brings it back.</Text>
+              <Text style={s.viewOnlyTitle}>{user?.organization ? `Archived at ${user.organization}` : "Archived"}</Text>
+              <Text style={s.viewOnlyText}>{`Everything can still be read. Nothing can be changed and no patients can be added here until your administrator brings it back. ${sponsorLike ? "The" : "Other"} hospitals are not affected.`}</Text>
             </View>
           </View>
         ) : null}
@@ -562,33 +594,50 @@ export default function TrialSummary() {
           <View testID="view-only" style={s.viewOnly}>
             <Eye size={18} color={colors.primary} />
             <View style={{ flex: 1 }}>
-              <Text style={s.viewOnlyTitle}>View only</Text>
+              <Text style={s.viewOnlyTitle}>{trial.shared_by ? "Only looking" : "View only"}</Text>
               <Text style={s.viewOnlyText}>{!trial.shared_by ? "Your organization has patients in this trial. Only those patients are shown."
-                : `Shared by ${trial.shared_by}${ownOnly ? ". Only your own organization's patients are shown." : ""}`}</Text>
+                : `You can read this trial, but you do not work on it.${ownOnly ? " Only your own organization's patients are shown." : ""}`}</Text>
             </View>
           </View>
         ) : null}
+        {canEdit && !trial.ctri_number && !trial.archived && (
+          <Pressable testID="no-ctri" accessibilityRole="button" onPress={openEdit} style={s.viewOnly}>
+            <FileWarning size={18} color={colors.warning} />
+            <View style={{ flex: 1 }}><Text style={s.viewOnlyTitle}>CTRI number not entered yet</Text><Text style={s.viewOnlyText}>Tap to enter it.</Text></View>
+          </Pressable>
+        )}
+        {!!blind?.blinded && (
+          <Pressable testID="trial-blinded" accessibilityRole="button" disabled={!blind.canMark && !blind.canName && !blind.unblinded} onPress={openBlinding} style={s.viewOnly}>
+            <EyeOff size={18} color={colors.primary} />
+            <View style={{ flex: 1 }}><Text style={s.viewOnlyTitle}>Blinded trial</Text>
+              <Text style={s.viewOnlyText}>{blind.unblinded ? "You are unblinded. Tap to enter and see the treatment groups." : blind.canName || blind.canMark ? "Tap to choose who may see the treatment groups." : "Only unblinded people see the treatment groups."}</Text></View>
+          </Pressable>
+        )}
         <Entrance index={0} reduced={reducedMotion}>
           <View style={s.hero}>
             <View style={s.between}>
               <View style={s.protocolPill}><Text style={s.protocol}>{trial.protocol_id}</Text></View>
-              <View style={s.statusPill}>
-                <View style={s.statusDot} />
-                <Text style={s.statusText}>{trial.archived ? "Archived" : trial.recruitment_status || trial.status || "Active"}</Text>
+              <View testID="trial-status" style={[s.statusPill, endedAs(trial) === "terminated" && s.statusPillEnded]}>
+                <View style={[s.statusDot, endedAs(trial) === "terminated" && { backgroundColor: "#F2A3A3" }]} />
+                <Text style={[s.statusText, endedAs(trial) === "terminated" && { color: "#FAD4D4" }]}>{trialStatus(trial)}</Text>
               </View>
             </View>
             <Text style={s.heroTitle}>{trial.title}</Text>
             <View style={s.detailGrid}>
               {!!trial.ctri_number && <Detail label="CTRI number" value={trial.ctri_number} />}
+              {!!trial.trial_kind && <Detail label="Kind of trial" value={trial.trial_kind === "academic" ? "Academic" : "Regulatory"} />}
+              {!!trial.cdsco_number && <Detail label="CDSCO number" value={trial.cdsco_number} />}
               {!!trial.phase && <Detail label="Phase" value={trial.phase} />}
               {!!trial.condition && <Detail label="Disease" value={trial.condition} />}
               {!!trial.drug && <Detail label="Drug" value={trial.drug} />}
               {!!trial.duration && <Detail label="Duration" value={trial.duration} />}
+              {!!trial.cro_name && !!trial.sponsor_name && <Detail label="Sponsor" value={trial.sponsor_name} />}
+              {!!trial.cro_name && <Detail label="CRO" value={trial.cro_name} />}
               {!!trial.visits?.length && <Detail label="Total visits" value={String(trial.visits.length)} />}
             </View>
             <View style={s.heroFooter}>
               <UserRoundCheck size={14} color="rgba(255,255,255,0.8)" />
-              <Text style={s.heroFooterText}>Created by {trial.created_by_name || trial.sponsor_name || "Trial administrator"}{trial.created_by_role ? ` · ${trial.created_by_role}` : ""}</Text>
+              <Text style={s.heroFooterText}>{trial.created_by_name ? `Added by ${[trial.created_by_name, trial.created_by_organization].filter(Boolean).join(", ")}` : `Sponsor ${trial.sponsor_name || "not entered"}`}</Text>
               <Text style={s.heroFooterDate}>{dateLabel(trial.created_at)}</Text>
             </View>
           </View>
@@ -597,7 +646,7 @@ export default function TrialSummary() {
         <Entrance index={1} reduced={reducedMotion}>
           <Section title={ownOnly ? "Recruitment · Your organization" : "Recruitment · Across All Sites"} icon={Target}>
             <View style={s.metrics}>
-              <Metric label={ownOnly ? "Your Sites" : "Total Sites"} value={String(recruitment.sites.length)} />
+              <Metric label={ownOnly ? "Your Sites" : "Total Sites"} value={String(recruitment.sites.filter((x) => !x.unclear).length)} />
               <Metric label="Sample Size" value={target ? String(target) : "—"} />
             </View>
             <Funnel data={recruitment.recruitment} />
@@ -629,53 +678,42 @@ export default function TrialSummary() {
                         <Text style={s.siteMeta}>{[site.address, site.city, site.state].filter(Boolean).join(", ")}</Text>
                       </View>
                     )}
-                    <Text style={s.siteMeta}>PI: {site.pi_name || "Not assigned"}{site.department ? `        Dept: ${site.department}` : ""}</Text>
-                    {!!site.pi_email && <Text style={s.siteMeta}>{site.pi_email}</Text>}
+                    {site.unclear ? <Text style={s.siteMeta}>Check the PI and the coordinator of these patients.</Text>
+                      : site.pi_names ? <>
+                        <Text style={s.siteMeta}>PI: {site.pi_names.join(", ") || "none yet"}</Text>
+                        {site.pi_names.length === 1 && !!site.pi_email && <Text style={s.siteMeta}>{site.pi_email}</Text>}
+                        <Text style={s.siteMeta}>Coordinator: {site.crc_names?.join(", ") || "none yet"}</Text>
+                      </> : <>
+                        <Text style={s.siteMeta}>PI: {site.pi_name || "Not assigned"}{site.department ? `        Dept: ${site.department}` : ""}</Text>
+                        {!!site.pi_email && <Text style={s.siteMeta}>{site.pi_email}</Text>}
+                      </>}
                   </View>
-                  {!![site.pi_name, site.crc_name].filter(Boolean).length && (
-                    <View style={s.sitePeoplePill}><Users size={11} color={colors.primaryDeep} /><Text style={s.sitePeopleText}>{[site.pi_name, site.crc_name].filter(Boolean).length}</Text></View>
+                  {!!peopleAt(site) && (
+                    <View style={s.sitePeoplePill}><Users size={11} color={colors.primaryDeep} /><Text style={s.sitePeopleText}>{peopleAt(site)}</Text></View>
                   )}
                 </View>
                 <Funnel data={site.recruitment || EMPTY_FUNNEL} compact />
               </View>
-            )) : <Empty text="No trial sites are assigned yet." />}
+            )) : <Empty text={ownOnly ? "Your organization has no site in this trial yet." : "No trial sites are assigned yet."} />}
+            {trial.removed_here && !sponsorLike ? <Empty text="Your hospital was removed from this trial. You keep your patients here. No new patients can be added." /> : null}
+            {recruitment.removed_sites?.length ? <RemovedSites trialId={trial.id} sites={recruitment.removed_sites} onChanged={load} /> : null}
           </Section>
         </Entrance>
 
         <Entrance index={3} reduced={reducedMotion}>
-          <Section title="Trial team" icon={Users}>
-            {team.length ? team.map((member) => (
-              <View key={member.id} style={s.teamCard}>
-                <View style={s.avatar}><Text style={s.avatarText}>{initials(member.name)}</Text></View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <View style={s.teamTop}>
-                    <Text numberOfLines={1} style={s.memberName}>{member.name || "Unnamed member"}</Text>
-                    <View style={s.teamRolePill}>
-                      <Text style={s.teamRoleText}>
-                        {member.role === "pi" ? "PI" : member.role === "crc" ? "CRC" : "Sponsor"}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text numberOfLines={1} style={s.memberMeta}>
-                    {[member.designation, member.organization].filter(Boolean).join(" · ") || "Trial team"}
-                  </Text>
-                  <View style={s.contactRow}>
-                    {!!member.email && (
-                      <Pressable onPress={() => openContact(`mailto:${member.email}`)} style={s.teamContactRow}>
-                        <Mail size={12} color={colors.mutedFg} />
-                        <Text numberOfLines={1} style={s.teamContactText}>{member.email}</Text>
-                      </Pressable>
-                    )}
-                    {!!member.phone && (
-                      <Pressable onPress={() => openContact(`tel:${member.phone}`)} style={s.teamContactRow}>
-                        <Phone size={12} color={colors.mutedFg} />
-                        <Text style={s.teamContactText}>{member.phone}</Text>
-                      </Pressable>
-                    )}
-                  </View>
-                </View>
-              </View>
-            )) : <Empty text="Assigned trial team members will appear here." />}
+          <Section
+            title="Trial team"
+            icon={Users}
+            action={trial.can_add_people ? (
+              <Pressable testID="add-person" accessibilityRole="button" onPress={() => setAddingPeople(true)} hitSlop={8} style={s.inlineAction}>
+                <UserPlus size={13} color={colors.info} />
+                <Text style={s.inlineActionText}>Add person</Text>
+              </Pressable>
+            ) : undefined}
+          >
+            {trial.nobody_yet ? <Empty text={NOBODY} /> : null}
+            <TeamCards team={team} trialId={trial.id} trialName={trial.protocol_id || trial.title} orgAdmin={!!user?.org_admin} onChanged={load} />
+            {!team.length && !trial.nobody_yet ? <Empty text="Assigned trial team members will appear here." /> : null}
           </Section>
         </Entrance>
 
@@ -699,16 +737,14 @@ export default function TrialSummary() {
           >
             {subjects.length ? subjects.map((subject) => {
               const visit = subject.current_visit;
-              const subjectStatus = subject.current_visit?.status === "overdue"
-                ? "overdue"
-                : subject.status;
+              const state = studyState(subject.current_visit?.status === "overdue" ? "overdue" : subject.status);
               return (
                 <Pressable
                   key={subject.id}
                   testID={`subject-${subject.id}`}
                   onPress={() => openSubject(subject)}
                   // Only the patient's own PI and CRC open their page; a sponsor opens the de-identified schedule.
-                  disabled={sponsorLike ? !subject.uctsm_patient_id : !subject.can_open}
+                  disabled={sponsorLike ? !(subject.uctsm_patient_id || subject.brief_schedule) : !subject.can_open}
                   style={s.subjectCard}
                 >
                   <View style={s.between}>
@@ -721,30 +757,8 @@ export default function TrialSummary() {
                         <Text style={s.subjectMeta}>{subject.site} · {subject.visits_completed} {subject.visits_completed === 1 ? "visit" : "visits"} completed</Text>
                       </View>
                     </View>
-                    <View style={[
-                      s.subjectStatusPill,
-                      {
-                        backgroundColor: subjectStatus === "overdue"
-                          ? colors.destructive + "16"
-                          : subjectStatus === "completed"
-                            ? colors.info + "16"
-                            : subjectStatus === "withdrawn" || subjectStatus === "dropout" || subjectStatus === "ended"
-                              ? colors.mutedFg + "22"
-                              : colors.success + "18",
-                      },
-                    ]}>
-                      <Text style={[
-                        s.subjectStatus,
-                        {
-                          color: subjectStatus === "overdue"
-                            ? colors.destructive
-                            : subjectStatus === "completed"
-                              ? colors.info
-                              : subjectStatus === "withdrawn" || subjectStatus === "dropout" || subjectStatus === "ended"
-                                ? colors.mutedFg
-                                : colors.success,
-                        },
-                      ]}>{subjectStatus}</Text>
+                    <View style={[s.subjectStatusPill, { backgroundColor: state.color + "1A" }]}>
+                      <Text style={[s.subjectStatus, { color: state.color }]}>{state.label}</Text>
                     </View>
                   </View>
                   <View style={s.patientVisitGrid}>
@@ -753,7 +767,7 @@ export default function TrialSummary() {
                     <PatientField label="VISIT TYPE" value={visit?.visit_type || "—"} />
                     <PatientField label="VISIT DATE" value={scheduledDateLabel(visit?.scheduled_date)} />
                   </View>
-                  {(sponsorLike ? !!subject.uctsm_patient_id : subject.can_open) && (
+                  {(sponsorLike ? !!(subject.uctsm_patient_id || subject.brief_schedule) : subject.can_open) && (
                     <View style={s.subjectVisits}>
                       <Text style={s.viewScheduleLink}>
                         {subject.uctsm_patient_id || subject.brief_schedule ? "View protocol schedule ›" : "View patient ›"}
@@ -762,7 +776,7 @@ export default function TrialSummary() {
                   )}
                 </Pressable>
               );
-            }) : <Empty text="No patients are enrolled in this trial." />}
+            }) : <Empty text={ownOnly ? "Your organization has no patients in this trial yet." : "No patients are enrolled in this trial."} />}
             {!!subjects.length && (
               <Text style={s.privacy}>
                 This summary uses study IDs and initials only. Direct patient identifiers remain within the clinical site.
@@ -814,10 +828,19 @@ export default function TrialSummary() {
                   <Text style={s.versionTitle}>{`Visit schedule · version ${briefSaved.version}`}</Text>
                   <Text style={s.versionMeta}>
                     {`${briefSaved.view.visits.length} visits · ${briefSaved.view.inputs.length} inputs · `
-                      + (briefSaved.status === "ready" ? "schedule template ready" : "schedule template not ready")}
+                      + (briefSaved.status === "ready" ? "ready for patients" : "not ready yet")}
                   </Text>
                 </View>
                 <ChevronRight size={15} color={colors.mutedFg} />
+              </Pressable>
+            )}
+            {briefSaved && (
+              <Pressable testID="download-schedule" accessibilityRole="button" disabled={paper} onPress={() => void downloadSchedule()} style={s.versionRow}>
+                <View style={s.versionBadge}>{paper ? <ActivityIndicator size="small" color={colors.primary} /> : <Download size={14} color={colors.primary} />}</View>
+                <View style={{ flex: 1 }}>
+                  <Text style={s.versionTitle}>Download</Text>
+                  <Text style={s.versionMeta}>PDF with every visit, its days and tests, and who approved it</Text>
+                </View>
               </Pressable>
             )}
             {canonicalSchedules.length ? canonicalSchedules.map((schedule) => (
@@ -840,7 +863,7 @@ export default function TrialSummary() {
                 </View>
                 <ChevronRight size={15} color={colors.mutedFg} />
               </Pressable>
-            )) : briefSaved ? null : <Empty text="No schedule has been built yet. Add the protocol PDF with Add Trial to build one." />}
+            )) : briefSaved ? null : <Empty text="This trial has no visit schedule, so it cannot take patients. Add the trial again with its protocol PDF." />}
           </Section>
         </Entrance>
 
@@ -864,10 +887,21 @@ export default function TrialSummary() {
                     {dateLabel((document as any).created_at)}
                     {document.size ? ` · ${Math.max(1, Math.round(document.size / 1024))} KB` : ""}
                   </Text>
+                  {!!audienceLabel(document, reader) && (
+                    <View testID={`document-audience-${document.id}`} style={[s.audience, document.audience !== "everyone" && s.audienceOwn]}>
+                      <Text style={[s.audienceText, document.audience !== "everyone" && { color: colors.warning }]}>{audienceLabel(document, reader)}</Text>
+                    </View>
+                  )}
                 </View>
                 {downloading === document.id
                   ? <ActivityIndicator size="small" color={colors.info} />
                   : <Download size={16} color={colors.info} />}
+                {document.can_remove && works && (
+                  <Pressable testID={`remove-document-${document.id}`} accessibilityRole="button" accessibilityLabel={`Remove ${document.name}`} hitSlop={10}
+                    onPress={() => { setRemoveError(""); setRemoving(document); }}>
+                    <Text style={s.removeText}>Remove</Text>
+                  </Pressable>
+                )}
               </Pressable>
             )) : <Empty text="No persistent trial documents have been uploaded." />}
 
@@ -877,10 +911,11 @@ export default function TrialSummary() {
               <View key={version.id} style={s.versionRow}>
                 <View style={s.versionBadge}><Text style={s.versionBadgeText}>v{version.version || "—"}</Text></View>
                 <View style={{ flex: 1 }}>
-                  <Text style={s.versionTitle}>{version.version_note || version.document_name || "Schedule version"}</Text>
+                  <Text style={s.versionTitle}>{version.saved_at ? `Version ${version.version}${version.in_use ? " · in use" : ""}`
+                    : version.version_note || version.document_name || "Schedule version"}</Text>
                   <Text style={s.versionMeta}>
-                    {dateLabel(version.created_at)}
-                    {version.created_by_name ? ` · ${version.created_by_name}` : ""}
+                    {version.saved_at ? `Saved on ${dateLabel(version.saved_at)}` : dateLabel(version.created_at)}
+                    {version.created_by_name ? `${version.saved_at ? " by " : " · "}${version.created_by_name}` : ""}
                   </Text>
                 </View>
               </View>
@@ -895,9 +930,13 @@ export default function TrialSummary() {
                 {uploading
                   ? <ActivityIndicator size="small" color={colors.info} />
                   : <Upload size={14} color={colors.info} />}
-                <Text style={s.uploadButtonText}>{uploading ? "Uploading…" : "+ Upload Document"}</Text>
+                <Text style={s.uploadButtonText}>{uploading ? uploaded || "Uploading…" : "+ Upload Document"}</Text>
               </Pressable>
             )}
+            {uploading && <Pressable testID="upload-cancel" accessibilityRole="button" onPress={() => uploadStop.current?.abort()} hitSlop={8} style={{ alignSelf: "center", paddingVertical: 8 }}>
+              <Text style={s.uploadButtonText}>Cancel</Text>
+            </Pressable>}
+            {canUpload && <Text testID="upload-hint" style={s.uploadHint}>{uploadHint(reader)}</Text>}
           </Section>
         </Entrance>
 
@@ -921,6 +960,13 @@ export default function TrialSummary() {
           </View>
         </Entrance>
       </ScrollView>
+
+      {whole && !!trial.whole_trial && <WholeTrial trialId={trial.id} onClose={() => setWhole(false)} />}
+      {removing && <BlurCard testID="remove-document-card" icon={Trash2} tone={colors.destructive} title={`Remove ${removing.name}?`}
+        message="Nobody in this trial will be able to open it any more." error={removeError} busy={removeBusy}
+        onBack={removeBusy ? () => undefined : () => setRemoving(null)}
+        actions={[{ label: removeBusy ? "Removing…" : "Remove", tone: colors.destructive, go: () => void removeDocument() }, { label: "Keep it", go: () => setRemoving(null) }]} />}
+      {addingPeople ? <AddPeopleSheet trialId={trial.id} trialName={trial.protocol_id || trial.title} onClose={() => setAddingPeople(false)} onDone={load} /> : null}
 
       <Modal
         visible={showActions}
@@ -950,8 +996,36 @@ export default function TrialSummary() {
               <Download size={16} color={colors.mutedFg} />
               <Text style={s.actionMenuText}>Download</Text>
             </Pressable>
+            {!!trial.whole_trial && <Pressable
+              testID="open-whole-trial"
+              accessibilityRole="menuitem"
+              onPress={() => { setShowActions(false); setWhole(true); }}
+              style={s.actionMenuItem}
+            >
+              <FolderDown size={16} color={colors.mutedFg} />
+              <Text style={s.actionMenuText}>Download the whole trial</Text>
+            </Pressable>}
+            {!!briefSaved && <Pressable
+              testID="open-deviations"
+              accessibilityRole="menuitem"
+              onPress={() => { setShowActions(false); router.push({ pathname: "/(app)/clinical/deviations", params: { id: trial.id } } as any); }}
+              style={s.actionMenuItem}
+            >
+              <CalendarX2 size={16} color={colors.mutedFg} />
+              <Text style={s.actionMenuText}>Deviations</Text>
+            </Pressable>}
+            {!!blind && !blind.blinded && blind.canMark && blind.possible && <Pressable
+              testID="open-blinding"
+              accessibilityRole="menuitem"
+              onPress={() => { setShowActions(false); openBlinding(); }}
+              style={s.actionMenuItem}
+            >
+              <EyeOff size={16} color={colors.mutedFg} />
+              <Text style={s.actionMenuText}>Mark as blinded</Text>
+            </Pressable>}
           </View>
         </View>
+        <MessageLayer inWindow />
       </Modal>
 
       <Modal
@@ -981,25 +1055,28 @@ export default function TrialSummary() {
               keyboardShouldPersistTaps="handled"
               showsVerticalScrollIndicator={false}
             >
-              <EditField label="Title *" value={editForm.title} onChangeText={(value) => setEditForm((current) => ({ ...current, title: value }))} />
+              <EditField label="Title *" value={editForm.title} wrong={!!editError && !editForm.title.trim()} onChangeText={(value) => change({ title: value })} />
+              {user?.role === "cro" && <EditField label="Sponsor" value={editForm.sponsor} onChangeText={(value) => change({ sponsor: value })} />}
               <View style={s.formRow}>
-                <View style={{ flex: 1 }}><EditField label="Phase *" value={editForm.phase} onChangeText={(value) => setEditForm((current) => ({ ...current, phase: value }))} /></View>
-                <View style={{ flex: 1 }}><EditField label="Condition *" value={editForm.condition} onChangeText={(value) => setEditForm((current) => ({ ...current, condition: value }))} /></View>
+                <View style={{ flex: 1 }}><EditField label="Phase *" value={editForm.phase} wrong={!!editError && !editForm.phase.trim()} onChangeText={(value) => change({ phase: value })} /></View>
+                <View style={{ flex: 1 }}><EditField label="Condition *" value={editForm.condition} wrong={!!editError && !editForm.condition.trim()} onChangeText={(value) => change({ condition: value })} /></View>
               </View>
               <View style={s.formRow}>
-                <View style={{ flex: 1 }}><EditField label="Drug" value={editForm.drug} onChangeText={(value) => setEditForm((current) => ({ ...current, drug: value }))} /></View>
-                <View style={{ flex: 1 }}><EditField label="Duration" value={editForm.duration} onChangeText={(value) => setEditForm((current) => ({ ...current, duration: value }))} /></View>
+                <View style={{ flex: 1 }}><EditField label="Drug" value={editForm.drug} onChangeText={(value) => change({ drug: value })} /></View>
+                <View style={{ flex: 1 }}><EditField label="Duration" value={editForm.duration} onChangeText={(value) => change({ duration: value })} /></View>
               </View>
               <EditField
                 label="Target enrollment"
                 value={editForm.target_enrollment}
                 keyboardType="number-pad"
-                onChangeText={(value) => setEditForm((current) => ({ ...current, target_enrollment: value.replace(/\D/g, "") }))}
+                onChangeText={(value) => change({ target_enrollment: value.replace(/\D/g, "") })}
               />
-              <EditField label="CTRI number" value={editForm.ctri_number} onChangeText={(value) => setEditForm((current) => ({ ...current, ctri_number: value }))} />
-              <EditField label="Recruitment status" value={editForm.recruitment_status} onChangeText={(value) => setEditForm((current) => ({ ...current, recruitment_status: value }))} />
-              <EditField label="Description" value={editForm.description} onChangeText={(value) => setEditForm((current) => ({ ...current, description: value }))} multiline />
+              <KindOfTrial kind={editForm.trial_kind} cdsco={editForm.cdsco_number} onChange={(trial_kind, cdsco_number) => change({ trial_kind, cdsco_number })} />
+              <EditField label="CTRI number *" maxLength={60} placeholder="CTRI/2026/01/000000" value={editForm.ctri_number} onChangeText={(value) => change({ ctri_number: value })} />
+              <EditField label="Recruitment status" value={editForm.recruitment_status} onChangeText={(value) => change({ recruitment_status: value })} />
+              <EditField label="Description" value={editForm.description} onChangeText={(value) => change({ description: value })} multiline />
             </ScrollView>
+            {!!editError && <View testID="edit-error" style={s.editError}><Text style={s.editErrorText}>{editError}</Text></View>}
             <View style={s.sheetActions}>
               <Pressable onPress={() => setShowEdit(false)} disabled={savingEdit} style={s.cancelButton}>
                 <Text style={s.cancelText}>Cancel</Text>
@@ -1011,6 +1088,7 @@ export default function TrialSummary() {
             </View>
           </View>
         </KeyboardAvoidingView>
+        <MessageLayer inWindow />
       </Modal>
     </View>
   );
@@ -1109,22 +1187,12 @@ function Metric({ label, value }: { label: string; value: string }) {
 }
 
 function Funnel({ data, compact = false }: { data: RecruitmentFunnel; compact?: boolean }) {
-  const tones: Record<string, { backgroundColor: string; color: string }> = {
-    screened: { backgroundColor: colors.info + "1A", color: colors.info },
-    screen_fail: { backgroundColor: colors.warning + "26", color: colors.warning },
-    randomized: { backgroundColor: colors.violet + "1A", color: colors.violet },
-    follow_up: { backgroundColor: colors.accent + "1F", color: colors.accent },
-    completed: { backgroundColor: colors.success + "26", color: colors.success },
-    withdrawn: { backgroundColor: colors.surface, color: colors.mutedFg },
-    dropout: { backgroundColor: colors.destructive + "1A", color: colors.destructive },
-  };
   return (
     <View style={s.funnel}>
       {FUNNEL.map((field) => {
-        const tone = tones[field.key] || tones.screened;
         return (
-        <View key={field.key} style={[s.funnelCell, compact && s.funnelCellCompact, { backgroundColor: tone.backgroundColor }]}>
-          <Text style={[s.funnelValue, { color: tone.color }]}>
+        <View key={field.key} style={[s.funnelCell, compact && s.funnelCellCompact, { backgroundColor: field.color + "1A" }]}>
+          <Text style={[s.funnelValue, { color: field.color }]}>
             {Number(data?.[field.key] || 0)}
           </Text>
           <Text style={s.funnelLabel}>{field.label}</Text>
@@ -1137,8 +1205,9 @@ function Funnel({ data, compact = false }: { data: RecruitmentFunnel; compact?: 
 function EditField({
   label,
   multiline,
+  wrong,
   ...props
-}: React.ComponentProps<typeof TextInput> & { label: string; multiline?: boolean }) {
+}: React.ComponentProps<typeof TextInput> & { label: string; multiline?: boolean; wrong?: boolean }) {
   return (
     <View>
       <Text style={s.fieldLabel}>{label}</Text>
@@ -1146,7 +1215,7 @@ function EditField({
         {...props}
         multiline={multiline}
         placeholderTextColor={colors.mutedFg}
-        style={[s.input, multiline && s.textarea]}
+        style={[s.input, multiline && s.textarea, wrong && s.inputWrong]}
       />
     </View>
   );
@@ -1166,15 +1235,12 @@ const s = StyleSheet.create({
   headerTitle: { fontFamily: fonts.bold, fontSize: 14, color: colors.white },
   headerAction: { width: 34, height: 34, alignItems: "center", justifyContent: "center", borderRadius: 17 },
   content: { padding: 14, paddingBottom: 42, gap: 14 },
-  feedback: { minHeight: 44, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 15, borderWidth: 1 },
-  feedbackSuccess: { borderColor: colors.success + "45", backgroundColor: colors.success + "12" },
-  feedbackError: { borderColor: colors.destructive + "45", backgroundColor: colors.destructive + "0D" },
-  feedbackText: { flex: 1, fontFamily: fonts.semibold, fontSize: 10.5 },
   hero: { padding: 18, borderRadius: 16, backgroundColor: "#123F80", ...shadows.sm },
   between: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10 },
   protocolPill: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: "rgba(255,255,255,0.13)" },
   protocol: { fontFamily: fonts.medium, fontSize: 9.5, color: colors.white },
   statusPill: { paddingHorizontal: 9, paddingVertical: 4, flexDirection: "row", alignItems: "center", gap: 4, borderRadius: 999, backgroundColor: "rgba(30,122,70,0.22)" },
+  statusPillEnded: { backgroundColor: "rgba(194,48,48,0.55)" },
   statusDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: "#79C58D" },
   statusText: { fontFamily: fonts.semibold, fontSize: 8.5, color: "#8FDA9F", textTransform: "capitalize" },
   heroTitle: { marginTop: 15, fontFamily: fonts.heading, fontSize: 17, lineHeight: 24, color: colors.white },
@@ -1218,17 +1284,6 @@ const s = StyleSheet.create({
   sitePeoplePill: { paddingHorizontal: 7, paddingVertical: 4, flexDirection: "row", alignItems: "center", gap: 3, borderRadius: 999, borderWidth: 1, borderColor: "#C9D2DD", backgroundColor: "#F6F8FB" },
   sitePeopleText: { fontFamily: fonts.mono, fontSize: 8, color: colors.primaryDeep },
   percent: { fontFamily: fonts.mono, fontSize: 10.5, color: colors.primary },
-  teamCard: { padding: 12, flexDirection: "row", alignItems: "flex-start", gap: 9, borderRadius: 16, borderWidth: 1, borderColor: "#DDE3EA", backgroundColor: "#E8EDF4" },
-  avatar: { width: 34, height: 34, alignItems: "center", justifyContent: "center", borderRadius: 17, backgroundColor: "#1B5FC1" },
-  avatarText: { fontFamily: fonts.bold, fontSize: 10.5, color: colors.white },
-  teamTop: { flexDirection: "row", alignItems: "center", gap: 8 },
-  memberName: { flex: 1, fontFamily: fonts.semibold, fontSize: 11.5, color: colors.foreground },
-  teamRolePill: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 999, backgroundColor: colors.secondary },
-  teamRoleText: { fontFamily: fonts.semibold, fontSize: 7.5, color: colors.primary },
-  memberMeta: { marginTop: 2, fontFamily: fonts.regular, fontSize: 9, color: colors.mutedFg },
-  contactRow: { marginTop: 8, paddingTop: 8, gap: 5, borderTopWidth: 1, borderTopColor: colors.border },
-  teamContactRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  teamContactText: { flex: 1, fontFamily: fonts.regular, fontSize: 8.5, color: colors.mutedFg },
   subjectCard: { padding: 11, gap: 10, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
   subjectIdentity: { flex: 1, flexDirection: "row", alignItems: "center", gap: 9 },
   subjectAvatar: { width: 36, height: 36, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: colors.primaryDeep },
@@ -1236,7 +1291,7 @@ const s = StyleSheet.create({
   subjectId: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.foreground },
   subjectMeta: { marginTop: 3, fontFamily: fonts.regular, fontSize: 8.5, color: colors.mutedFg },
   subjectStatusPill: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999 },
-  subjectStatus: { fontFamily: fonts.semibold, fontSize: 8, color: colors.success, textTransform: "capitalize" },
+  subjectStatus: { fontFamily: fonts.semibold, fontSize: 8, color: colors.success },
   patientVisitGrid: { padding: 10, flexDirection: "row", flexWrap: "wrap", rowGap: 9, borderRadius: 13, backgroundColor: colors.card },
   patientField: { width: "50%", paddingRight: 8 },
   patientFieldLabel: { fontFamily: fonts.semibold, fontSize: 7.5, letterSpacing: 0.65, color: colors.mutedFg },
@@ -1262,6 +1317,10 @@ const s = StyleSheet.create({
   versionTitle: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.foreground },
   versionMeta: { marginTop: 3, fontFamily: fonts.regular, fontSize: 8.5, color: colors.mutedFg },
   uploadButton: { minHeight: 38, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 999, borderWidth: 1, borderColor: colors.info, backgroundColor: colors.card },
+  audience: { alignSelf: "flex-start", marginTop: 5, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: colors.info + "14" },
+  audienceOwn: { backgroundColor: colors.warning + "17" },
+  audienceText: { fontFamily: fonts.medium, fontSize: 9.5, color: colors.info },
+  uploadHint: { marginTop: 8, fontFamily: fonts.regular, fontSize: 10, lineHeight: 15, color: colors.mutedFg },
   uploadButtonText: { fontFamily: fonts.semibold, fontSize: 9.5, color: colors.info },
   empty: { paddingVertical: 14, alignItems: "center" },
   emptyText: { textAlign: "center", fontFamily: fonts.regular, fontSize: 10.5, color: colors.mutedFg },
@@ -1273,7 +1332,7 @@ const s = StyleSheet.create({
   primaryButtonText: { fontFamily: fonts.bold, fontSize: 11, color: colors.white },
   disabled: { opacity: 0.45 },
   actionMenuRoot: { flex: 1, alignItems: "flex-end", paddingTop: Platform.OS === "ios" ? 86 : 64, paddingRight: 14, backgroundColor: "rgba(15,27,45,0.18)" },
-  actionMenu: { width: 142, paddingVertical: 6, borderRadius: 15, backgroundColor: colors.card, ...shadows.md },
+  actionMenu: { minWidth: 142, paddingVertical: 6, borderRadius: 15, backgroundColor: colors.card, ...shadows.md },
   actionMenuItem: { minHeight: 42, paddingHorizontal: 14, flexDirection: "row", alignItems: "center", gap: 10 },
   actionMenuText: { fontFamily: fonts.medium, fontSize: 12, color: colors.foreground },
   modalRoot: { flex: 1, justifyContent: "flex-end" },
@@ -1288,6 +1347,10 @@ const s = StyleSheet.create({
   fieldLabel: { marginBottom: 6, fontFamily: fonts.semibold, fontSize: 9, letterSpacing: 0.4, color: colors.mutedFg, textTransform: "uppercase" },
   input: { minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, fontFamily: fonts.regular, fontSize: 12, color: colors.foreground, outlineStyle: "none" } as any,
   textarea: { minHeight: 88, textAlignVertical: "top" },
+  inputWrong: { borderColor: colors.destructive, borderWidth: 1.5 },
+  editError: { marginHorizontal: 18, marginTop: 10, padding: 11, borderRadius: 12, borderWidth: 1, borderColor: colors.destructive + "55", backgroundColor: colors.destructive + "12" },
+  editErrorText: { fontFamily: fonts.semibold, fontSize: 12.5, lineHeight: 18, color: colors.destructive },
+  removeText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.destructive },
   sheetActions: { paddingHorizontal: 18, paddingTop: 12, paddingBottom: Platform.OS === "ios" ? 28 : 18, flexDirection: "row", gap: 10, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.card },
   cancelButton: { flex: 1, minHeight: 47, alignItems: "center", justifyContent: "center", borderRadius: 999, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.background },
   cancelText: { fontFamily: fonts.semibold, fontSize: 11.5, color: colors.foreground },

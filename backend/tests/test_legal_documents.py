@@ -21,7 +21,8 @@ def test_staff_wording_until_a_version_is_published():
                     return answer.json()["blocks"]
                 assert await blocks("terms") == server.DEFAULT_LEGAL["terms"]["blocks"]        # patients: unchanged
                 assert await blocks("terms?audience=staff") == server.STAFF_TERMS_BLOCKS
-                assert await blocks("privacy?audience=staff") == await blocks("privacy")
+                assert await blocks("privacy?audience=staff") == server.STAFF_PRIVACY_BLOCKS
+                assert await blocks("privacy") == server.DEFAULT_LEGAL["privacy"]["blocks"]
                 new = [{"heading": "ToS v2.2", "body": "Published"}]
                 await server.db.app_content.update_one({"key": "terms"}, {"$set": {"blocks": new, "version": "2.2"}})
                 assert await blocks("terms?audience=staff") == new == await blocks("terms")

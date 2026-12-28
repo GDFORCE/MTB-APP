@@ -1,91 +1,90 @@
-// Someone leaves, or their patients go to a colleague: who takes over is asked before anything is saved, so no patient
-// is left with a PI or coordinator who no longer works here.
+// Someone leaves, or their patients go to colleagues: who takes over is asked for each hospital before anything is saved,
+// so no patient is left with a PI or coordinator who no longer works here.
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, View } from "react-native";
 import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
-import { Body, Small } from "@/src/components/ui";
+import { Small } from "@/src/components/ui";
 import { PrimaryButton, Sheet } from "@/src/components/org-admin-kit";
 import { colors } from "@/src/theme/tokens";
-import { looksAfter } from "./model";
+import { SMO_OFFICE } from "./model";
+import { choicesOf, firstPick, leavingQuery, moveCount, settled, type Elsewhere, type Given, type HandoverGroup, type HandoverPick, type HandoverPlan } from "./handover";
+import { HandoverChoices } from "./HandoverChoices";
+import { WhySheet } from "./WhySheet";
 
-type Handover = { role: string; patients: number; waiting: number; colleagues: { id: string; name: string; site?: string }[] };
-
-export function HandoverSheet({ name, path, leaving, onClose, onDone }: {
+export function HandoverSheet({ name, path, leaving, places, onInvite, onClose, onDone }: {
+  /** Whose patients they are; "" for the patients without a coordinator. */
   name: string;
-  /** The person's address on the server: /org/{id}/members/{id} or /team/{id}. */
+  /** The person's address on the server: /org/{id}/members/{id}, /team/{id} or /org/{id}/no-coordinator. */
   path: string;
-  /** What happens to the person; without it only their patients move. */
-  leaving?: { title: string; message: string; button: string };
-  onClose: () => void; onDone: (given: { moved: number; to: string }) => Promise<void> | void;
+  /** What happens to the person; without it only the ticked patients move. Why is asked first (301): `kind` is the organization's type. */
+  leaving?: { title: string; message: string; button: string; kind?: string | null };
+  /** The hospitals where the person works from now on (they stay): only the patients of the others are asked about, and both
+   * are saved together. */
+  places?: string[];
+  onInvite?: () => void;
+  onClose: () => void; onDone: (given: Given[]) => Promise<void> | void;
 }) {
-  const [found, setFound] = useState<Handover | null>(null);
-  const [chosen, setChosen] = useState("");
+  const [plan, setPlan] = useState<HandoverPlan | null>(null);
+  const [pick, setPick] = useState<HandoverPick>({ to: {}, off: [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [again, setAgain] = useState(0);
+  const [why, setWhy] = useState("");
+  const leaves = !!leaving || !!places;
+  const asked = `${path}/handover${places ? leavingQuery(places) : leaves ? "?leaving=true" : ""}`;
 
   useEffect(() => {
     let on = true;
-    api.get<Handover>(`${path}/handover`).then((r) => {
+    api.get<HandoverPlan>(asked).then((r) => {
       if (!on) return;
-      setFound(r.data);
-      if (r.data.colleagues.length === 1) setChosen(r.data.colleagues[0].id);
+      setPlan(r.data); setPick(firstPick(r.data));
     }).catch((e) => { if (on) setError(errorText(e, "Couldn't check this person's patients. Close this and try again.")); });
     return () => { on = false; };
-  }, [path]);
+  }, [asked, again]);
 
-  const has = found ? looksAfter(found) : "";
-  const people = found?.colleagues ?? [];
-  const word = found?.role === "crc" ? "coordinator" : "PI";
-  // Without another coordinator the PI looks after the patients alone; without another PI nobody would.
-  const stuck = !!has && !people.length && (word === "PI" || !leaving);
   const save = async () => {
+    if (!plan) return;
     setBusy(true); setError("");
     try {
-      const to = has && chosen ? chosen : undefined;
-      const r = leaving ? await api.delete(path, { params: { successor_id: to } }) : await api.post(`${path}/handover`, { successor_id: to });
-      await onDone({ moved: r.data?.moved ?? 0, to: r.data?.to ?? "" });
-    } catch (e) { setError(errorText(e, "Couldn't save this. Please try again.")); setBusy(false); }
+      const body = { choices: choicesOf(plan, pick, leaves) };
+      const r = places ? await api.post(`${path}/assign-site`, { sites: places, ...body }) : leaves ? await api.delete(path, { data: { ...body, reason: why } }) : await api.post(`${path}/handover`, body);
+      await onDone(r.data?.given ?? []);
+    } catch (e: any) {
+      setError(errorText(e, "Couldn't save this. Please try again.")); setBusy(false);
+      // Something changed meanwhile: show how it is now, under the sentence that says so.
+      if (e?.response?.status === 409) setAgain((n) => n + 1);
+    }
   };
 
+  // A colleague of another hospital of the SMO is given this one too, and can then be chosen here.
+  const org = /^\/org\/[^/]+(?=\/members\/|\/no-coordinator)/.exec(path)?.[0];
+  const give = async (person: Elsewhere, group: HandoverGroup) => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      await api.post(`${org}/members/${person.id}/assign-site`, { sites: [...person.sites.filter((x) => x !== SMO_OFFICE), group.key] });
+      const fresh = (await api.get<HandoverPlan>(asked)).data;
+      setPlan(fresh); setPick((p) => ({ off: p.off, to: { ...firstPick(fresh).to, ...p.to, [group.key]: person.id } }));
+    } catch (e) { setError(errorText(e, `Couldn't add ${group.hospital} to ${person.name}.`)); }
+    finally { setBusy(false); }
+  };
+
+  if (leaving && !why) return <WhySheet title={leaving.title} kind={leaving.kind} onClose={onClose} onNext={setWhy} />;
+  const count = plan ? moveCount(plan, pick) : "";
+  const any = !!plan?.groups.length;
   return (
-    <Sheet open onClose={onClose} title={leaving?.title ?? `Move the patients of ${name}`}>
-      {leaving ? <Small style={s.text}>{leaving.message}</Small> : null}
-      {!found && !error ? <ActivityIndicator color={colors.primary} style={{ marginVertical: 20 }} /> : null}
-      {has ? (
-        <View testID="handover">
-          <Body weight="600" style={{ marginTop: leaving ? 16 : 0 }}>{`${name} looks after ${has}.`}</Body>
-          <Small style={s.text}>{stuck ? `There is no other ${word} here to take over. Invite another ${word} first.`
-            : people.length ? "Choose who takes over. They and the patients are told."
-              : "There is no other coordinator here, so the PI looks after them until one joins."}</Small>
-          <View style={{ gap: 8, marginTop: 12 }}>
-            {people.map((p) => {
-              const on = p.id === chosen;
-              return (
-                <Pressable key={p.id} testID={`successor-${p.id}`} accessibilityRole="radio" accessibilityState={{ checked: on }} aria-checked={on}
-                  onPress={() => setChosen(p.id)} style={({ pressed }) => [s.choice, on && s.choiceOn, pressed && { opacity: 0.7 }]}>
-                  <View style={[s.radio, on && { borderColor: colors.primary }]}>{on ? <View style={s.dot} /> : null}</View>
-                  <View style={{ flex: 1, minWidth: 0 }}><Body weight="600">{p.name}</Body>{p.site ? <Small style={{ marginTop: 2 }}>{p.site}</Small> : null}</View>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-      ) : null}
-      {error ? <Small color={colors.destructive} style={{ marginTop: 12 }}>{error}</Small> : null}
-      <View testID="handover-save" style={{ marginTop: 18 }}>
-        <PrimaryButton label={leaving ? (has && people.length ? `Move patients and ${leaving.button.toLowerCase()}` : leaving.button) : "Move the patients"}
+    <Sheet open onClose={busy ? () => undefined : onClose} title={leaving?.title ?? (places ? `Who looks after the patients of ${name}?` : name ? `Move patients of ${name}` : "Choose a coordinator")}>
+      {leaving ? <Small style={{ marginTop: 4, marginBottom: any ? 16 : 0, lineHeight: 19 }}>{leaving.message}</Small> : null}
+      {!plan && !error ? <ActivityIndicator color={colors.primary} style={{ marginVertical: 20 }} /> : null}
+      {plan && any ? <HandoverChoices name={name} plan={plan} pick={pick} leaving={leaves} onChange={(p) => { setPick(p); setError(""); }} onGive={org ? give : undefined} onInvite={onInvite} /> : null}
+      {plan && !any && !leaves ? <Small testID="handover-none" style={{ marginTop: 8, lineHeight: 19 }}>{name ? `Nothing is left to do: ${name} looks after no patients any more.` : "Nothing is left to do: every patient has a coordinator."}</Small> : null}
+      {error ? <Small testID="handover-error" color={colors.destructive} style={{ marginTop: 12 }}>{error}</Small> : null}
+      {plan && !any && !leaves ? null : <View testID="handover-save" style={{ marginTop: 18 }}>
+        <PrimaryButton label={places ? `Move ${count || "patients"} and save` : leaving ? (any ? `Hand over and ${leaving.button.toLowerCase()}` : leaving.button) : count ? `Move ${count}` : "Move patients"}
           bg={leaving ? colors.destructive : undefined} gradient={false} loading={busy} onPress={save}
-          disabled={!found || stuck || (!!has && !!people.length && !chosen) || (!has && !leaving)} />
-      </View>
+          disabled={!plan || !settled(plan, pick, leaves)} />
+      </View>}
     </Sheet>
   );
 }
-
-const s = StyleSheet.create({
-  text: { marginTop: 4, lineHeight: 19 },
-  choice: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 52, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
-  choiceOn: { borderColor: colors.primary },
-  radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 1.5, borderColor: colors.mutedFg, alignItems: "center", justifyContent: "center" },
-  dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
-});

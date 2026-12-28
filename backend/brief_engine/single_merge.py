@@ -351,7 +351,7 @@ def assemble(ans: SingleBrief, sk: Skeleton, tabs: list[TableResult], rules: lis
         if general:
             note = (note + " | every case: " + _logic_text(general)).strip(" |")
         events.append(Event(id=e.id, name=e.name, trigger=e.trigger, inputs=e.inputs, effects=effects,
-                            changes_dates=e.changes_dates, note=note or None,
+                            changes_dates=e.changes_dates, screen_again=e.screen_again, note=note or None,
                             src=ctx.src([*e.sources, *(r for i in items for r in i.sources)]), more=[]))
     relations = [Relation(frm=r.frm, to=r.to, rule=r.rule, src=ctx.src(r.sources), more=[]) for r in ans.relations]
 

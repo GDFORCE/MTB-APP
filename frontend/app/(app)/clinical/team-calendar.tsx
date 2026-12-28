@@ -7,11 +7,19 @@ import {
   ChevronLeft, ChevronRight, RotateCw, Settings, Building2,
   CalendarDays, Clock, Stethoscope, AlertTriangle, Users,
 } from "lucide-react-native";
+import { bypassApiCache } from "@/src/api/cache";
 import { useReconnect } from "@/src/hooks/use-reconnect";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { useCalendarSettings } from "@/src/hooks/use-calendar-settings";
 import { colors, spacing, radii, fonts, shadows, dawnGradient } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
+import { useAuth } from "@/src/auth/AuthContext";
+import { missedLine, weekLine, weekTitle, whose } from "@/src/features/clinical/calendarWords";
+import { loadedDays, NOT_LOADED, OLD_CALENDAR, withMonths, type Months } from "@/src/features/clinical/calendarMonths";
+import { MessageAnchor } from "@/src/components/MessageLayer";
+import { notLoaded, solved } from "@/src/lib/messages";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
+import { today as thisDay } from "@/src/lib/today";
 
 // ── Date helpers (tz-safe, mirrors patient/calendar) ─────────────────────────
 // API dates are UTC ISO (midnight-anchored). We compare everything by a
@@ -50,6 +58,9 @@ type Visit = {
   site?: string; pi_name?: string; source?: string;
 };
 
+/** Kept while the app is open, for the person signed in: opening the calendar again shows it at once. */
+let before: { user?: string; months: Months<Visit> } = { months: {} };
+
 type Role = "pi" | "crc" | "smo" | "site";
 type ViewMode = "day" | "week" | "month";
 
@@ -77,22 +88,19 @@ const WEEKDAYS = ["S", "M", "T", "W", "T", "F", "S"];
 export default function TeamCalendar() {
   const router = useRouter();
   const params = useLocalSearchParams<{ role?: string; initialView?: string }>();
-  const role: Role = params.role === "crc"
-    ? "crc"
-    : params.role === "site"
-      ? "site"
-      : params.role === "smo"
-        ? "smo"
-        : "pi";
+  // The signed-in person's own calendar, whatever the link says.
+  const { user } = useAuth();
+  const role: Role = user?.role === "crc" || user?.role === "site" || user?.role === "smo" ? user.role : "pi";
   const initialView: ViewMode =
     params.initialView === "day" || params.initialView === "week" ? params.initialView : "month";
 
-  const [visits, setVisits] = useState<Visit[]>([]);
+  const [months, setMonths] = useState<Months<Visit>>(() => (before.user === user?.id ? before.months : {}));
+  const visits = useMemo(() => Object.values(months).flat(), [months]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const { view, setView, weekStartsOn } = useCalendarSettings(params.initialView ? initialView : undefined);
 
-  const today = useMemo(() => startOfDay(new Date()), []);
+  const today = useMemo(() => startOfDay(thisDay()), []);
   const [selected, setSelected] = useState<Date>(today);
   const [month, setMonth] = useState<Date>(firstOfMonth(today));
 
@@ -103,24 +111,29 @@ export default function TeamCalendar() {
   const anchorMonthStart = firstOfMonth(anchor);
   const anchorKey = anchorMonthStart.getTime();
 
+  const loads = useRef(0);
   const load = useCallback(async (isRefresh = false) => {
+    const turn = loads.current += 1;
+    setLoading(true);
     if (isRefresh) setRefreshing(true);
     const anchorStart = new Date(anchorKey);
     const from = firstOfMonth(addMonths(anchorStart, -1));
     const to = lastOfMonth(addMonths(anchorStart, 1));
     try {
-      const r = await api.get("/calendar/team", {
-        params: { from: ymdLocal(from), to: ymdLocal(to) },
-      });
-      setVisits(Array.isArray(r.data) ? r.data : []);
+      const range = { from: ymdLocal(from), to: ymdLocal(to) };
+      const r = await api.get("/calendar/team", { params: range });
+      const read: Visit[] = (Array.isArray(r.data) ? r.data : []).filter((v: Visit) => v?.scheduled_date);
+      setMonths((kept) => withMonths(kept, range.from, range.to, read, (v) => ymdUTC(parseISO(v.scheduled_date!))));
+      solved("calendar");
     } catch {
-      setVisits([]);
+      // What is on the screen stays.
+      notLoaded(OLD_CALENDAR, { key: "calendar", again: () => { bypassApiCache(); void load(); } });
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (turn === loads.current) { setLoading(false); setRefreshing(false); }
     }
   }, [anchorKey]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { before = { user: user?.id, months }; }, [user?.id, months]);
   useReconnect(load);
   // Also refresh on return: a visit updated on another screen (the update sheet) must
   // not stay stale here. Skip the first focus so it does not double-load on mount.
@@ -141,6 +154,7 @@ export default function TeamCalendar() {
     return m;
   }, [visits]);
   const visitsOn = (d: Date) => byDay[ymdLocal(d)] || [];
+  const known = (...days: Date[]) => loadedDays(months, days.map(ymdLocal));
 
   const todayKey = ymdLocal(today);
 
@@ -157,8 +171,6 @@ export default function TeamCalendar() {
   const weekStart = startOfWeek(selected, weekStartsOn);
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const weekVisitCount = weekDays.reduce((sum, d) => sum + visitsOn(d).length, 0);
-  const missedThisWeek = weekDays.reduce(
-    (sum, d) => sum + visitsOn(d).filter(v => v.status === "missed" || v.status === "overdue").length, 0);
 
   const selectedVisits = visitsOn(selected);
 
@@ -170,10 +182,12 @@ export default function TeamCalendar() {
       : view === "week" ? weekVisitCount
       : selectedVisits.length;
 
+  const periodKnown = view === "month" ? known(month) : view === "week" ? known(weekDays[0], weekDays[6]) : known(selected);
+
   // ── Period navigation, contextual to the active view ──
   const periodLabel =
     view === "month" ? month.toLocaleString("en-US", { month: "long", year: "numeric" })
-      : view === "week" ? `${weekDays[0].getDate()}–${weekDays[6].getDate()} ${weekDays[6].toLocaleString("en-US", { month: "long", year: "numeric" })}`
+      : view === "week" ? weekTitle(weekDays[0], weekDays[6])
       : selected.toLocaleString("en-US", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
   const goPrev = () => view === "month" ? setMonth(addMonths(month, -1)) : setSelected(addDays(selected, view === "week" ? -7 : -1));
   const goNext = () => view === "month" ? setMonth(addMonths(month, 1)) : setSelected(addDays(selected, view === "week" ? 7 : 1));
@@ -193,7 +207,8 @@ export default function TeamCalendar() {
               <Text style={s.eyebrowLight}>SITE SCHEDULE</Text>
               <Text style={s.appbarTitle}>Team Calendar</Text>
             </View>
-            <Pressable testID="team-cal-refresh" onPress={() => load(true)} disabled={refreshing} hitSlop={10} style={s.appbarBtn}>
+            <OfflineSign />
+            <Pressable testID="team-cal-refresh" onPress={() => { bypassApiCache(); void load(true); }} disabled={refreshing} hitSlop={10} style={s.appbarBtn}>
               {refreshing ? <ActivityIndicator size="small" color={colors.primaryFg} /> : <RotateCw size={20} color={colors.primaryFg} />}
             </Pressable>
             <Pressable testID="team-cal-settings" onPress={() => router.push("/(app)/clinical/calendar-settings" as any)} hitSlop={10} style={s.appbarBtn}>
@@ -203,11 +218,12 @@ export default function TeamCalendar() {
           <View style={s.roleRow}>
             <Users size={13} color={colors.overlay25} />
             <Text style={s.roleText}>
-              {role === "pi" ? "PI" : role === "crc" ? "CRC" : role === "site" ? "SITE" : "SMO"} · All patients
+              {whose(role)}
             </Text>
           </View>
         </SafeAreaView>
       </View>
+      <MessageAnchor />
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
         {/* Period nav + segmented control */}
@@ -216,7 +232,7 @@ export default function TeamCalendar() {
             <Pressable testID="team-cal-prev" onPress={goPrev} style={s.navBtn}><ChevronLeft size={20} color={colors.foreground} /></Pressable>
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={s.periodLabel} numberOfLines={1}>{periodLabel}</Text>
-              <Text style={s.periodSub}>{periodVisitCount} visit{periodVisitCount === 1 ? "" : "s"} in view</Text>
+              <Text style={s.periodSub}>{periodKnown ? `${periodVisitCount} visit${periodVisitCount === 1 ? "" : "s"} in view` : loading ? "Loading…" : "Not loaded yet"}</Text>
             </View>
             <Pressable testID="team-cal-next" onPress={goNext} style={s.navBtn}><ChevronRight size={20} color={colors.foreground} /></Pressable>
           </View>
@@ -241,7 +257,7 @@ export default function TeamCalendar() {
           </Pressable>
         </View>
 
-        {loading ? (
+        {loading && !periodKnown ? (
           <View style={s.loadingWrap}><ActivityIndicator color={colors.primary} /></View>
         ) : (
           <>
@@ -290,7 +306,7 @@ export default function TeamCalendar() {
                   <Legend />
                 </View>
 
-                <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} role={role} emptyText="No visits on this day" />
+                <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} role={role} emptyText={known(selected) ? "No visits on this day" : NOT_LOADED} />
               </>
             )}
 
@@ -333,20 +349,17 @@ export default function TeamCalendar() {
                   <Legend />
                 </View>
 
-                <View style={s.weekOverview}>
-                  <Text style={s.weekOverviewText}>
-                    This week: {weekVisitCount} visit{weekVisitCount !== 1 ? "s" : ""}
-                    {missedThisWeek > 0 ? ` · ${missedThisWeek} missed` : ""}
-                  </Text>
-                </View>
+                {periodKnown && <View style={s.weekOverview}>
+                  <Text style={s.weekOverviewText}>{weekLine(weekDays[0], weekDays[6], today, weekDays.flatMap(visitsOn))}</Text>
+                </View>}
 
-                <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} role={role} emptyText="No visits on this day" />
+                <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} role={role} emptyText={known(selected) ? "No visits on this day" : NOT_LOADED} />
               </>
             )}
 
             {/* DAY VIEW */}
             {view === "day" && (
-              <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} role={role} emptyText="No visits scheduled this day" />
+              <SelectedDaySection title={formatFullDay(selected)} visits={selectedVisits} role={role} emptyText={known(selected) ? "No visits scheduled this day" : NOT_LOADED} />
             )}
           </>
         )}
@@ -450,10 +463,10 @@ function VisitCard({ v, role }: { v: Visit; role: Role }) {
         </View>
       </View>
 
-      {(v.status === "missed" || v.status === "overdue") && (
+      {!!missedLine(v.status) && (
         <View style={s.cardFooter}>
           <AlertTriangle size={13} color={colors.destructive} />
-          <Text style={[s.footerText, { color: colors.destructive }]}>Overdue · Follow up with the patient</Text>
+          <Text style={[s.footerText, { color: colors.destructive }]}>{missedLine(v.status, v.scheduled_date)}</Text>
         </View>
       )}
     </Pressable>
@@ -534,7 +547,7 @@ const s = StyleSheet.create({
   countPillText: { color: colors.primary, fontFamily: fonts.semibold, fontSize: 12 },
 
   emptyDay: { alignItems: "center", gap: 8, paddingVertical: 40 },
-  emptyText: { color: colors.mutedFg + "99", fontFamily: fonts.regular, fontSize: 14 },
+  emptyText: { textAlign: "center", paddingHorizontal: 16, color: colors.mutedFg + "99", fontFamily: fonts.regular, fontSize: 14 },
 
   visitCard: { backgroundColor: colors.card, borderRadius: radii.xl, borderWidth: 1, borderColor: colors.border, padding: spacing.md, ...shadows.sm },
   dateBlock: { paddingHorizontal: 14, paddingVertical: 12, borderRadius: radii.lg, alignItems: "center", justifyContent: "center", ...shadows.sm },

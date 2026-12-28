@@ -1,5 +1,6 @@
 // Help & Support on one page: write to support, your requests with the replies, common questions, phone and email.
-//   GET/POST /support/tickets · POST /support/tickets/{id}/messages · GET /faq?audience=staff · GET /app/config
+//   GET/POST /support/tickets · POST /support/tickets/{id}/messages · GET /faq?audience=staff|hospital|sponsor · GET /app/config
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, AppState, BackHandler, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { AlertTriangle, ChevronDown, ChevronRight, Mail, MessageCircle, Phone, Send } from "lucide-react-native";
@@ -12,12 +13,12 @@ type Note = { at?: string; text: string; mine?: boolean };
 type Ticket = { id: string; ticket_id?: string; subject?: string; description?: string; category?: string; status?: string; created_at?: string; notes?: Note[] };
 type Faq = { q: string; a: string };
 const TOPICS = ["App problem", "Signing in", "Visits or schedule", "Notifications", "Something else"];
-const CONTACT = { support_email: "support@mytrialboard.app", support_phone: "1800-123-4567", support_hours: "Mon – Fri, 9:00 AM – 6:00 PM" };
+const CONTACT = { support_email: "support@mytrialboard.app", support_phone: "", support_hours: "Mon – Fri, 9:00 AM – 6:00 PM" };
 const SHOWN = 3;
 const REFRESH_MS = 20000;
 const DONE = ["Resolved", "Closed"];
 const topicName = (category?: string) => category === "conversation_report" ? "Reported chat" : category;
-const look = ({ status, notes }: Ticket) => DONE.includes(status || "") ? { label: "Solved", color: colors.success }
+const look = ({ status, notes }: Ticket) => status === "Closed" ? { label: "Closed", color: colors.mutedFg } : DONE.includes(status || "") ? { label: "Solved", color: colors.success }
   : status === "In Progress" || notes?.some((note) => !note.mine) ? { label: "In progress", color: "#8F5500" } : { label: "Sent", color: colors.primary };
 const when = (value?: string, time = false) => {
   const date = value ? new Date(value) : null;
@@ -38,7 +39,8 @@ export function HelpSupport({ view, setView }: { view: HelpView; setView: (view:
   const [all, setAll] = useState(false);
 
   const { user } = useAuth();
-  const audience = user?.role === "sponsor" || user?.role === "cro" ? "sponsor" : "staff";
+  const audience = user?.role === "sponsor" || user?.role === "cro" ? "sponsor"
+    : user?.role === "site" || user?.role === "smo" ? "hospital" : "staff";     // they add patients elsewhere and record no visits
 
   const loadTickets = useCallback(async () => {
     try { setTickets((await api.get<Ticket[]>("/support/tickets")).data); setFailed(false); } catch { setFailed(true); }
@@ -48,6 +50,7 @@ export function HelpSupport({ view, setView }: { view: HelpView; setView: (view:
     api.get<Faq[]>("/faq", { params: { audience } }).then((r) => setFaqs(r.data)).catch(() => undefined);
     api.get("/app/config").then((r) => setContact(r.data || {})).catch(() => setContact(CONTACT));
   }, [loadTickets, audience]);
+  useReconnect(loadTickets);
 
   // A reply shows by itself: when a request is opened, while it stays open, and when the app comes back.
   const openId = view.name === "ticket" ? view.id : "";
@@ -236,7 +239,7 @@ function Conversation({ ticket, onChanged }: { ticket: Ticket; onChanged: (ticke
         {bubble("first", true, ticket.description || ticket.subject || "", ticket.created_at)}
         {(ticket.notes || []).map((note, index) => bubble(String(index), !!note.mine, note.text, note.at))}
         {!ticket.notes?.length && !done ? <Small style={{ textAlign: "center", marginTop: 14 }}>We got your message. You’ll get a notification when we reply.</Small> : null}
-        {done ? <Small style={{ textAlign: "center", marginTop: 14 }}>This request is solved. Writing again reopens it.</Small> : null}
+        {done ? <Small style={{ textAlign: "center", marginTop: 14 }}>{ticket.status === "Closed" ? "This request is closed." : "This request is solved."} Writing again reopens it.</Small> : null}
         {error ? <View testID="help-error" style={s.error}><AlertTriangle size={16} color={colors.destructive} /><Small color={colors.destructive} style={{ flex: 1 }}>{error}</Small></View> : null}
       </ScrollView>
       <View style={[s.footer, { flexDirection: "row", alignItems: "flex-end", gap: 10 }]}>

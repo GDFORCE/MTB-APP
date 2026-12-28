@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { alreadyThere, saveLabel, siteProblems, siteState, stateCounts, toFileSite, toSave } from "../src/features/sponsor/siteFile.ts";
+import { alreadyThere, changeSite, confirmSite, otherHospital, piKey, saveLabel, siteProblems, siteState, stateCounts, toFileSite, toSave } from "../src/features/sponsor/siteFile.ts";
 
 const row = (changes = {}, key = "1") => toFileSite({ name: "Apollo  Hospital", pi_name: "Dr. Meera Rao", pi_email: " Meera@Apollo.com ", pi_phone: "+91 98480 22338", city: "Hyderabad", target_enrollment: "40", ...changes }, key);
 
 test("a row of the file becomes a form that can be saved as it is", () => {
-  const site = row({ hospital_type: "govt", access_type: "View only" });
-  assert.deepEqual([site.name, site.pi_email, site.pi_phone, site.hospital_type, site.access_type], ["Apollo Hospital", "meera@apollo.com", "9848022338", "Government", "view_only"]);
+  const site = row({ hospital_type: "govt" });
+  assert.deepEqual([site.name, site.pi_email, site.pi_phone, site.hospital_type], ["Apollo Hospital", "meera@apollo.com", "9848022338", "Government"]);
   assert.deepEqual(siteProblems(site, [site]), {});
   assert.equal(siteState(site, [site]), "ready");
-  assert.equal(row().hospital_type, "Private");
+  assert.deepEqual([row().hospital_type, row({ hospital_type: "private" }).hospital_type], ["", "Private"]);
   assert.deepEqual(Object.keys(toSave(site)).includes("check") || Object.keys(toSave(site)).includes("key"), false);
 });
 
@@ -44,4 +44,17 @@ test("a list of two thousand sites is counted at once", () => {
   const start = performance.now();
   assert.deepEqual(stateCounts(all), { fix: 2, check: 4, ready: 1994 });    // Hospital 0 is there twice
   assert.ok(performance.now() - start < 1500);
+});
+
+test("a PI of another hospital is confirmed or corrected before anything is saved", () => {
+  const site = { ...row(), notInList: true };
+  assert.equal(otherHospital(site), "This PI is not in this hospital's list. Correct the email, or confirm.");
+  assert.equal(siteState(site, [site]), "check"); assert.equal(saveLabel([site]), "Check 1 site first");
+  assert.equal("pi_confirmed" in toSave(site), false);
+  const right = confirmSite(site);
+  assert.equal(siteState(right, [right]), "ready"); assert.equal((toSave(right) as any).pi_confirmed, true);
+  // Another email, or another hospital's name: compared again, and the old answer no longer counts.
+  assert.equal(changeSite(right, "pi_email", "b@care.com").confirmed, undefined);
+  assert.equal(changeSite(right, "name", "Care").notInList, undefined); assert.equal(changeSite(right, "city", "Pune").confirmed, true);
+  assert.equal(piKey(row({ name: " APOLLO  hospital" })), "apollo hospital|meera@apollo.com"); assert.equal(piKey(row({ pi_email: "meera@" })), "");
 });

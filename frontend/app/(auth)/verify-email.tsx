@@ -18,7 +18,7 @@ export default function VerifyEmail() {
     resend_wait_until?: string;
   }>();
   const channels: string[] = (() => { try { return JSON.parse(params.channels || "[]"); } catch { return []; } })();
-  const totalSteps = channels.length + 4;
+  const totalSteps = channels.length + 3;
 
   return (
     <OtpVerifyScreen
@@ -36,7 +36,7 @@ export default function VerifyEmail() {
       restartRoute={restartRouteFor(params.invited)}
       onVerified={() => {
         router.push({
-          pathname: "/(auth)/security-questions",
+          pathname: "/(auth)/set-password",
           params: {
             registration_id: params.registration_id,
             channels: params.channels,

@@ -2,34 +2,48 @@
 //
 // Live, admin-gated endpoints (backend/admin_routes.py · SYSTEM ALERTS):
 //   list ........ GET  /admin/alerts?status&severity
-//   retry ....... POST /admin/alerts/{id}/retry
-//   notify ...... POST /admin/alerts/{id}/notify-user
-//   escalate .... POST /admin/alerts/{id}/escalate
+//   notify ...... POST /admin/alerts/{id}/notify-user  the notice written for the person, once
+//   again ....... POST /admin/alerts/{id}/again        a reminder or a protocol reading once more (a reading is paid)
 //   resolve ..... POST /admin/alerts/{id}/resolve   {note?}
 //
-// Auto-generated when a background process fails; these do NOT auto-resolve.
-// Active alerts and resolved history come from the same list, split by status.
-import React, { useCallback, useEffect, useRef, useState } from "react";
+// One alert for each problem (backend/system_alerts.py): how often, when last. It closes by itself when the same thing
+// works later. Active alerts and the history come from the same list, split by status.
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, TextInput, Modal,
-  Animated, Platform, KeyboardAvoidingView, ActivityIndicator, StyleSheet,
+  View, ScrollView, Pressable, StatusBar, Text as RNText, TextInput, Platform, KeyboardAvoidingView, ActivityIndicator, StyleSheet,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, X, AlertTriangle, RefreshCw, Bell, ArrowUpRight, CheckCircle2,
+  RefreshCcw, RotateCw, X, AlertTriangle, Bell, ArrowUpRight, CheckCircle2, Phone,
   ChevronDown, ChevronUp,
 } from "lucide-react-native";
+import { useRouter, type Href } from "expo-router";
 import { api } from "@/src/api/client";
+import { BlurCard } from "@/src/components/BlurCard";
+import { setAlertCount } from "@/src/features/admin/alertCount";
+import { alertAbout, alertPlace } from "@/src/features/admin/words";
+import { useLive } from "@/src/hooks/use-live";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
-import { Loading, ErrorCard, EmptyCard, Toast, st } from "./users";
+import { MenuButton } from "./_layout";
+import { Loading, ErrorCard, EmptyCard, st } from "./users";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
 
 type Alert = {
-  id: string; type?: string; description?: string; affected?: string;
-  severity?: string; status?: string; timestamp?: string; retries?: number;
-  escalated?: boolean; resolved_at?: string; resolved_by?: string; resolution_note?: string;
+  id: string; type?: string; description?: string; why?: string; severity?: string; status?: string; timestamp?: string;
+  /** How often, and when last. */
+  count?: number; last_at?: string;
+  /** Whom it concerns; a patient by number only, with the hospital to call. */
+  person?: string; organization?: string; subject?: string; trial?: string; hospital?: string; hospital_phone?: string;
+  /** Tried by the app itself, and what MTB may start once more. */
+  tries?: number; again?: "reminder" | "reading" | null;
+  notice?: string; can_tell?: boolean; user_notified_at?: string;
+  place?: { route: string; params?: Record<string, string> } | null;
+  resolved_at?: string; resolved_by?: string; closed_itself?: boolean; resolution_note?: string;
 };
 
 const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
@@ -47,17 +61,8 @@ function fmtDateTime(iso?: string): string {
   const d = new Date(iso);
   return isNaN(d.getTime()) ? "—" : d.toLocaleString();
 }
-function retryLabel(type?: string): string {
-  switch (type) {
-    case "AI extraction": return "Re-trigger extraction";
-    case "OTP failure": return "Resend OTP";
-    case "Invite failure": return "Resend invite";
-    default: return "Retry";
-  }
-}
-
 export default function AdminAlerts() {
-  const { open } = useAdminDrawer();
+  const router = useRouter();
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -65,30 +70,22 @@ export default function AdminAlerts() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [resolving, setResolving] = useState<Alert | null>(null);
-
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
+  const [telling, setTelling] = useState<Alert | null>(null);
+  const [paying, setPaying] = useState<Alert | null>(null);      // a protocol reading costs money: asked first
 
   const load = useCallback(async () => {
     setError(null);
     try {
       const res = await api.get("/admin/alerts");
-      setAlerts(Array.isArray(res.data) ? res.data : []);
+      const rows: Alert[] = Array.isArray(res.data) ? res.data : [];
+      setAlerts(rows);
+      setAlertCount(rows.filter((a) => a.status !== "resolved").length);
     } catch (e) {
       setError(errMsg(e, "Couldn't load alerts. Pull to retry."));
     } finally { setLoading(false); }
   }, []);
-  useEffect(() => { load(); }, [load]);
+  useLive(load, 30_000);
+  useReconnect(load);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   const active = alerts.filter((a) => a.status !== "resolved");
@@ -101,15 +98,25 @@ export default function AdminAlerts() {
     { label: "Resolved", value: resolved.length, fg: C.success },
   ];
 
-  const act = async (a: Alert, verb: "retry" | "notify-user" | "escalate", okMsg: string) => {
+  const tell = async (a: Alert) => {
+    setTelling(null);
     setBusyId(a.id);
     try {
-      await api.post(`/admin/alerts/${a.id}/${verb}`);
-      showToast(okMsg);
-      await load();
+      await api.post(`/admin/alerts/${a.id}/notify-user`);
+      say(`${a.person} was told.`);
     } catch (e) {
-      showToast(errMsg(e, "Action failed"));
-    } finally { setBusyId(null); }
+      refused(errMsg(e, "The notice was not sent. Check the internet and try again."));
+    } finally { await load(); setBusyId(null); }
+  };
+
+  const again = async (a: Alert) => {
+    setPaying(null);
+    setBusyId(a.id);
+    try {
+      say((await api.post(`/admin/alerts/${a.id}/again`)).data.message);
+    } catch (e) {
+      refused(errMsg(e, "It was not started. Check the internet and try again."));
+    } finally { await load(); setBusyId(null); }
   };
 
   const resolve = async (a: Alert, note: string) => {
@@ -117,10 +124,10 @@ export default function AdminAlerts() {
     try {
       await api.post(`/admin/alerts/${a.id}/resolve`, { note });
       setResolving(null);
-      showToast(`${a.type || "Alert"} resolved`);
+      say(`${a.type || "Alert"} resolved`);
       await load();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't resolve alert"));
+      refused(errMsg(e, "Couldn't resolve alert"));
     } finally { setBusyId(null); }
   };
 
@@ -132,7 +139,7 @@ export default function AdminAlerts() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} count={active.length} />
+        <Hero onRefresh={onRefresh} count={loading || error ? "–" : active.length} />
         {loading ? (
           <Loading label="Loading alerts…" />
         ) : error ? (
@@ -151,7 +158,7 @@ export default function AdminAlerts() {
             {hasHigh && (
               <View style={al.warnBanner}>
                 <AlertTriangle size={15} color={C.primaryFg} />
-                <RNText style={al.warnTxt}>Active system alerts require admin attention. These do not auto-resolve.</RNText>
+                <RNText style={al.warnTxt}>These problems need you. An alert closes by itself when the same thing works later.</RNText>
               </View>
             )}
 
@@ -179,13 +186,20 @@ export default function AdminAlerts() {
                           </View>
                           {!!a.type && <View style={[st.rolePill, { alignSelf: "flex-start", marginTop: 4 }]}><RNText style={st.rolePillTxt}>{a.type}</RNText></View>}
                           <RNText style={al.desc}>{a.description}</RNText>
-                          <RNText style={al.meta}>{a.affected || "—"} · {fmtDateTime(a.timestamp)}{a.escalated ? " · escalated" : ""}</RNText>
+                          {!!a.why && <RNText style={al.why}>{a.why}</RNText>}
+                          <RNText style={al.meta}>{[alertAbout(a), fmtDateTime(a.last_at || a.timestamp)].filter(Boolean).join(" · ")}</RNText>
+                          {(a.tries ?? 0) > 1 && <RNText style={al.meta}>Tried {a.tries} times</RNText>}
+                          {(a.count ?? 1) > 1 && <RNText style={al.meta}>{a.count} times since {fmtDateTime(a.timestamp)}</RNText>}
+                          {!!a.hospital_phone && (
+                            <View style={al.phone}><Phone size={12} color={C.mutedFg} /><RNText style={[al.meta, { marginTop: 0 }]}>{a.hospital}: {a.hospital_phone}</RNText></View>
+                          )}
+                          {!!a.user_notified_at && <RNText style={al.told}>{a.person} was told on {fmtDateTime(a.user_notified_at)}.</RNText>}
                         </View>
                       </View>
                       <View style={al.actionGrid}>
-                        <ActBtn label={retryLabel(a.type)} icon={RefreshCw} solid disabled={busy} onPress={() => act(a, "retry", `${retryLabel(a.type)} queued`)} />
-                        <ActBtn label="Notify user" icon={Bell} disabled={busy} onPress={() => act(a, "notify-user", "User notified")} />
-                        <ActBtn label="Escalate" icon={ArrowUpRight} tone={C.warning} disabled={busy} onPress={() => act(a, "escalate", "Alert escalated")} />
+                        {!!a.place && <ActBtn label={alertPlace(a)} icon={ArrowUpRight} solid disabled={busy} onPress={() => router.push({ pathname: a.place!.route, params: a.place!.params } as Href)} />}
+                        {!!a.again && <ActBtn label="Try again" icon={RotateCw} disabled={busy} onPress={() => a.again === "reading" ? setPaying(a) : void again(a)} />}
+                        {!!a.can_tell && <ActBtn label="Notify user" icon={Bell} disabled={busy} onPress={() => setTelling(a)} />}
                         <ActBtn label="Resolve" icon={CheckCircle2} tone={C.success} solid disabled={busy} onPress={() => setResolving(a)} />
                       </View>
                     </View>
@@ -212,7 +226,9 @@ export default function AdminAlerts() {
                           <RNText style={[st.badgeTxt, { color: C.success }]}>Resolved</RNText>
                         </View>
                       </View>
-                      <RNText style={al.meta}>{fmtDateTime(h.resolved_at)}{h.resolved_by ? ` · ${h.resolved_by}` : ""}</RNText>
+                      <RNText style={al.histNote}>{h.description}</RNText>
+                      {!!alertAbout(h) && <RNText style={al.histNote}>About: {alertAbout(h)}</RNText>}
+                      <RNText style={al.meta}>{fmtDateTime(h.resolved_at)} · {h.closed_itself ? "Closed by itself" : h.resolved_by || "MTB"}{(h.count ?? 1) > 1 ? ` · ${h.count} times` : ""}</RNText>
                       {!!h.resolution_note && <RNText style={al.histNote}>{h.resolution_note}</RNText>}
                     </View>
                   ))}
@@ -224,24 +240,28 @@ export default function AdminAlerts() {
       </ScrollView>
 
       <ResolveSheet alert={resolving} busy={busyId === resolving?.id} onClose={() => setResolving(null)} onConfirm={resolve} />
-      <Toast text={toast} anim={toastAnim} />
+      {paying ? <BlurCard testID="ask-pay" icon={RotateCw} title="Read the protocol again?" onBack={() => setPaying(null)}
+        message="This costs money: the AI service is paid for what is still to be read. What was read already is kept and not paid again."
+        actions={[{ label: "Read again", go: () => void again(paying) }, { label: "Cancel", go: () => setPaying(null) }]} /> : null}
+      {telling ? <BlurCard testID="ask-tell" icon={Bell} title={`Tell ${telling.person}?`} onBack={() => setTelling(null)} message={`They get this notice: “${telling.notice}”`}
+        actions={[{ label: "Send", go: () => void tell(telling) }, { label: "Cancel", go: () => setTelling(null) }]} /> : null}
     </View>
   );
 }
 
-function Hero({ onMenu, onRefresh, count }: { onMenu: () => void; onRefresh: () => void; count: number }) {
+function Hero({ onRefresh, count }: { onRefresh: () => void; count: number | string }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>System alerts</RNText>
           </View>
           <Pressable testID="alerts-refresh" onPress={onRefresh} style={st.iconBtn} hitSlop={8}><RefreshCcw size={18} color={C.primaryFg} /></Pressable>
         </View>
-        <RNText style={st.heroSub}>Auto-generated when background processes fail · {count} active.</RNText>
+        <RNText style={st.heroSub}>Written by itself when something fails · {count} active.</RNText>
       </SafeAreaView>
     </LinearGradient>
   );
@@ -288,6 +308,7 @@ function ResolveSheet({ alert, busy, onClose, onConfirm }: { alert: Alert | null
           </View>
         </KeyboardAvoidingView>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }
@@ -302,6 +323,9 @@ const al = StyleSheet.create({
   dot: { width: 8, height: 8, borderRadius: 4, marginTop: 5 },
   alertId: { fontFamily: fonts.bold, fontSize: 12, color: C.foreground },
   desc: { fontFamily: fonts.regular, fontSize: 13, color: C.foreground, marginTop: 6, lineHeight: 19 },
+  why: { fontFamily: fonts.regular, fontSize: 12, color: C.mutedFg, marginTop: 4, lineHeight: 17 },
+  phone: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6 },
+  told: { fontFamily: fonts.medium, fontSize: 11, color: C.success, marginTop: 6 },
   meta: { fontFamily: fonts.regular, fontSize: 10, color: C.mutedFg, marginTop: 6 },
   histNote: { fontFamily: fonts.regular, fontSize: 12, color: C.foreground, marginTop: 4 },
   actionGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },

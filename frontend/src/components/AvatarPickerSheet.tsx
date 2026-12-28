@@ -1,5 +1,6 @@
 import React from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { Camera, Image as ImageIcon, Trash2, X } from "lucide-react-native";
 import { colors, fonts, shadows } from "@/src/theme/tokens";
 

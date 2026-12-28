@@ -68,12 +68,12 @@ def test_someone_who_leaves_gives_their_patients_to_a_colleague(w):
     rows = {m["id"]: m for m in call("GET", base, w["admin"])}
     assert (rows[w["crc"]["id"]]["patients"], rows[w["crc2"]["id"]]["patients"]) == (2, 0)
     asked = call("GET", f"{base}/{w['crc']['id']}/handover", w["admin"])
-    assert (asked["patients"], asked["waiting"], [c["name"] for c in asked["colleagues"]]) == (2, 1, ["Sita Devi"])
+    assert (asked["patients"], asked["waiting"], [[c["name"] for c in g["people"]] for g in asked["groups"]]) == (2, 1, [["Sita Devi"]])
     # patients never stay with somebody whose role changed
     assert "still looks after patients" in call("PATCH", f"/team/{w['crc']['id']}", w["admin"], 409, json={"role": "pi"})["detail"]
     # nothing happens until somebody is chosen, and it must be a coordinator of this hospital
     said = call("DELETE", f"{base}/{w['crc']['id']}", w["admin"], 409)["detail"]
-    assert "Choose the CRC who takes over 2 patients and 1 waiting patient invitation of Ravi Kumar" in said
+    assert "Choose the coordinator who takes over 2 patients and 1 waiting invitation." in said
     call("DELETE", f"{base}/{w['crc']['id']}?successor_id={w['pi2']['id']}", w["admin"], 409)
     assert one("users", w["crc"])["status"] == "Active" and one("patients", w["patients"][0])["crc_id"] == w["crc"]["id"]
     done = call("DELETE", f"{base}/{w['crc']['id']}?successor_id={w['crc2']['id']}", w["admin"])
@@ -91,7 +91,7 @@ def test_the_last_pi_cannot_leave_patients_behind_and_old_ones_can_still_be_move
     base = f"/org/{w['org']['id']}/members"
     # another administrator can be deactivated too (no. 22)
     call("DELETE", f"{base}/{w['pi2']['id']}", w["admin"])
-    assert "no other PI to take over" in call("DELETE", f"{base}/{w['pi']['id']}", w["admin"], 409)["detail"]
+    assert "There is no other PI to take over" in call("DELETE", f"{base}/{w['pi']['id']}", w["admin"], 409)["detail"]
     # someone who left before this was built still holds patients: they move from the list of former members
     run(db.users.update_one({"id": w["crc"]["id"]}, {"$set": {"status": "Deactivated"}}))
     assert call("POST", f"{base}/{w['crc']['id']}/handover", w["admin"], json={"successor_id": w["crc2"]["id"]})["moved"] == 2

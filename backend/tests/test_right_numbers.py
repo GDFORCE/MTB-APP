@@ -78,6 +78,33 @@ def test_the_overdue_visit_is_the_one_that_is_late(tmp_path):
     assert bs.first_overdue(dates(FRESH, tmp_path)) is None and bs.first_overdue(dates(LEFT, tmp_path)) is None
 
 
+def test_the_patient_list_names_the_late_visit_and_the_next_one(tmp_path, monkeypatch):
+    """Profile audit 36 (owner, 2026-12-27): the late visit stays on the card beside the next one until it is recorded."""
+    import brief_routes
+    from fake_db import DB
+
+    def card(rec):
+        async def schedule(_db, _patient, _day):
+            return {}, dates(rec, tmp_path)
+        monkeypatch.setattr(brief_routes, "schedule_for", schedule)
+        p = {"trial_id": "t", "brief": {"record": rec}}
+        run(brief_routes.summarize_patients(DB(), [p], TODAY.isoformat()))
+        name = lambda v: v and (v["name"], v["scheduled_date"])  # noqa: E731
+        return p["status"], name(p["overdue_visit"]), p["overdue_count"], name(p["next_visit"])
+    late, last = ("Visit 2", day(-6)), ("Visit 3", day(8))
+    assert card(LATE) == ("overdue", late, 1, last)
+    assert card(record(-20, -20, -6)) == ("active", None, 0, last)                     # recorded: only the next one
+    assert card(record(-20)) == ("overdue", ("Visit 1", day(-20)), 2, last)           # two late: the first, and how many
+    assert card(record(-40, -40, -26)) == ("overdue", ("Visit 3", day(-12)), 1, ("Visit 3", day(-12)))   # nothing after it
+    assert card(LEFT)[1:3] == (None, 0)
+
+
+def test_a_dated_visit_that_waits_for_an_entry_is_next_after_a_late_one():
+    row = lambda v, status, d: {"visit": v, "n": 1, "name": v, "status": status, "date": d, "earliest": d, "latest": d}  # noqa: E731
+    out = {"asOf": "2027-01-10", "visits": [row("V1", "planned", "2027-01-05"), row("V2", "waiting", "2027-01-20")]}
+    assert bs.summary(out)["next_visit"]["name"] == "V2" and bs.first_overdue(out)["name"] == "V1"
+
+
 def test_compliance_counts_only_visits_that_were_due():
     # nothing was due yet: there is no number, not 100 %
     score = lambda done, missed=0, overdue=0: server._visit_compliance(  # noqa: E731
@@ -125,8 +152,8 @@ def test_the_trial_page_and_the_dashboards_show_how_far_patients_are(codes, mail
             report = await server._role_report_rows(await server.db.users.find_one({"id": sponsor["user"]["id"]}, {"_id": 0}),
                                                     "patient-status", None)
             assert sorted((row[0], row[2]) for row in report[1]) == [
-                ("SUBJ-0001 (PA)", "Completed"), ("SUBJ-0002 (PA)", "Ended"), ("SUBJ-0003 (PA)", "Active"),
-                ("SUBJ-0004 (PA)", "Active")]
+                ("01-SUBJ-0001", "Completed"), ("01-SUBJ-0002", "Ended"), ("01-SUBJ-0003", "Active"),
+                ("01-SUBJ-0004", "Active")]
 
             seats = await get(cli, pi, "/calendar/team", **{"from": day(-45), "to": day(45)})
             assert {i["subject_label"] for i in seats} <= {f"SUBJ-000{i}" for i in (1, 2, 3, 4)} and seats

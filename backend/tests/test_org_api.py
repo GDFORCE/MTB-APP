@@ -108,7 +108,6 @@ def _cleanup():
         await db.visit_instances.delete_many({'trial_id': {'$in': _trial_ids}})
         await db.trial_access_requests.delete_many({'org_name': {'$regex': RUN_ID}})
         await db.org_trial_access.delete_many({'trial_id': {'$in': _trial_ids}})
-        await db.org_delegation_requests.delete_many({'org_name': {'$regex': RUN_ID}})
         await db.audit_logs.delete_many({'user_name': {'$regex': RUN_ID}})
         await db.notifications.delete_many({'title': {'$regex': RUN_ID}})
     run(clean())
@@ -456,22 +455,11 @@ class TestOrgOps:
                 assert not any(s['id'] == site['id'] for s in lst2.json())
         run(flow())
 
-    def test_delegation_status_and_request(self, world):
-        oid = world['org_a_id']
-        h = world['successor_a'][1]
+    def test_an_administrator_need_not_ask_mtb_to_add_trials(self, world):
         async def flow():
-            async with make_client() as cli:
-                r0 = await cli.get(f'/api/org/{oid}/delegation-status', headers=h)
-                assert r0.status_code == 200 and r0.json()['delegated'] is False
-                r1 = await cli.post(f'/api/org/{oid}/delegation-requests', headers=h,
-                                    json={'reason': 'We run our own investigator-initiated trials'})
-                assert r1.status_code == 200, r1.text
-                # duplicate pending request refused
-                r2 = await cli.post(f'/api/org/{oid}/delegation-requests', headers=h,
-                                    json={'reason': 'Second request should be refused'})
-                assert r2.status_code == 400, r2.text
-                r3 = await cli.get(f'/api/org/{oid}/delegation-status', headers=h)
-                assert r3.json()['request']['status'] == 'pending'
+            async with make_client() as cli:       # a phone with an older app asks this before it opens Add Trial
+                r = await cli.get(f"/api/org/{world['org_a_id']}/delegation-status", headers=world['successor_a'][1])
+                assert r.status_code == 200 and r.json()['delegated'] is True
         run(flow())
 
 
@@ -514,7 +502,7 @@ class TestOrgTrials:
                 assert mine2[0]['ownPatientsOnly'] is True
                 assert mine2[0]['permissions']['canViewDetails'] is True
                 assert mine2[0]['permissions']['canEdit'] is False
-                assert mine2[0]['permissions']['canArchive'] is False
+                assert mine2[0]['permissions']['canArchive'] is True       # for itself only (2026-12-28)
                 assert mine2[0]['permissions']['canRequestAccess'] is False
                 assert 'documentCount' in mine2[0]
                 assert 'updatedAt' in mine2[0]
@@ -523,102 +511,6 @@ class TestOrgTrials:
                 assert mine2[0]['schedule']
                 assert world['assigned_site'] in mine2[0]['sites']
                 assert patient['full_name'] not in r2.text
-        run(flow())
-
-    def test_access_request_and_grant_upgrades_to_full(self, world):
-        trial = world['trial']
-        org_a_id = world['org_a_id']
-        h_a = world['successor_a'][1]      # org A admin (requester)
-        async def flow():
-            async with make_client() as cli:
-                # a plain member cannot request
-                bad = await cli.post(f"/api/trials/{trial['id']}/access-requests",
-                                     headers=world['member_a'][1],
-                                     json={'org_id': org_a_id})
-                assert bad.status_code == 403, bad.text
-                # org B's admin cannot request FOR org A
-                badb = await cli.post(f"/api/trials/{trial['id']}/access-requests",
-                                      headers=world['admin_b'][1],
-                                      json={'org_id': org_a_id})
-                assert badb.status_code == 403, badb.text
-                r = await cli.post(f"/api/trials/{trial['id']}/access-requests",
-                                   headers=h_a, json={'org_id': org_a_id,
-                                                      'reason': 'Need full oversight'})
-                assert r.status_code == 200, r.text
-                req = r.json()
-                owner_list = await cli.get(
-                    f"/api/org/{world['org_sponsor_id']}/trial-access-requests",
-                    headers=world['sponsor_admin'][1])
-                assert owner_list.status_code == 200, owner_list.text
-                listed = [row for row in owner_list.json() if row['id'] == req['id']]
-                assert listed and listed[0]['protocol_id'] == trial['protocol_id']
-                owner_note = await server.db.notifications.find_one({
-                    'user_id': world['sponsor_admin'][0]['id'],
-                    'kind': 'trial_access_request', 'request_id': req['id']})
-                assert owner_note, 'trial owner must be notified of the request'
-                # the REQUESTER cannot grant their own request (not the owner)
-                selfg = await cli.post(
-                    f"/api/trials/{trial['id']}/access-requests/{req['id']}/grant",
-                    headers=h_a)
-                assert selfg.status_code == 403, selfg.text
-                # the trial-owning org's admin grants it
-                g = await cli.post(
-                    f"/api/trials/{trial['id']}/access-requests/{req['id']}/grant",
-                    headers=world['sponsor_admin'][1])
-                assert g.status_code == 200, g.text
-                # org A now sees the trial as FULL (still masked subjects)
-                r2 = await cli.get(f'/api/org/{org_a_id}/trials', headers=h_a)
-                mine = [t for t in r2.json() if t['id'] == world['trial']['id']]
-                assert mine and mine[0]['accessLevel'] == 'full'
-                assert mine[0]['subjects'][0]['subject'].startswith('SUBJ-')
-                assert world['patient']['full_name'] not in r2.text
-                for action in ('org.trial_access_request', 'org.trial_access_grant'):
-                    audit = await server.db.audit_logs.find_one({'action': action})
-                    assert audit, f'{action} must be audited'
-                requester_note = await server.db.notifications.find_one({
-                    'user_id': world['successor_a'][0]['id'],
-                    'kind': 'trial_access_decision', 'request_id': req['id']})
-                assert requester_note, 'requester must be notified when access is granted'
-        run(flow())
-
-    def test_access_request_reject_is_listed_audited_and_notified(self, world):
-        trial = world['trial']
-        org_b_id = world['org_b_id']
-        requester, requester_h = world['admin_b']
-        owner_h = world['sponsor_admin'][1]
-
-        async def flow():
-            async with make_client() as cli:
-                requested = await cli.post(
-                    f"/api/trials/{trial['id']}/access-requests",
-                    headers=requester_h,
-                    json={'org_id': org_b_id, 'reason': 'Need monitoring access'})
-                assert requested.status_code == 200, requested.text
-                req = requested.json()
-                rejected = await cli.post(
-                    f"/api/trials/{trial['id']}/access-requests/{req['id']}/reject",
-                    headers=owner_h,
-                    json={'reason': 'No active operating relationship'})
-                assert rejected.status_code == 200, rejected.text
-                assert rejected.json()['status'] == 'rejected'
-                history = await cli.get(
-                    f"/api/org/{world['org_sponsor_id']}/trial-access-requests"
-                    '?status=rejected',
-                    headers=owner_h)
-                assert history.status_code == 200, history.text
-                assert any(row['id'] == req['id'] for row in history.json())
-                grant_after_reject = await cli.post(
-                    f"/api/trials/{trial['id']}/access-requests/{req['id']}/grant",
-                    headers=owner_h)
-                assert grant_after_reject.status_code == 400
-                audit = await server.db.audit_logs.find_one({
-                    'action': 'org.trial_access_reject',
-                    'target_id': req['id']})
-                assert audit, 'rejection must be audited'
-                note = await server.db.notifications.find_one({
-                    'user_id': requester['id'], 'kind': 'trial_access_decision',
-                    'request_id': req['id']})
-                assert note, 'requester must be notified when access is rejected'
         run(flow())
 
 
@@ -692,6 +584,6 @@ class TestOrgTrialEditArchive:
                     headers=owner_h, json={'archived': False})
                 assert restored.status_code == 200, restored.text
                 fresh = await server.db.trials.find_one({'id': trial['id']}, {'_id': 0})
-                assert fresh.get('archived') is False
-                assert 'archived_at' not in fresh
+                assert not fresh.get('archived') and 'archived_at' not in fresh
+                assert not await server.db.trial_archives.find_one({'trial_id': trial['id']})
         run(flow())

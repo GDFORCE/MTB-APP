@@ -2,7 +2,7 @@
 // template did not report) are tagged so they are never hidden.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { conditionGroups, participationOver, patientSections, type BOutline, type BResult } from "../src/features/brief/timeline.ts";
+import { doneText, conditionGroups, participationOver, patientSections, type BOutline, type BResult } from "../src/features/brief/timeline.ts";
 
 const outline: BOutline = {
   periods: [{ id: "P1", name: "Follow-up", from_visit: "V1", to_visit: "V2" }],
@@ -68,6 +68,9 @@ test("after 'not eligible' the cancelled visits ask nothing and participation co
   const row = (r: BResult) => patientSections(asked, r).sections.flatMap((x) => x.rows)[0];
   assert.equal(row(planned).inputs.length, 1);
   assert.equal(row(ended).inputs.length, 0);
+  // a question already answered is not counted as still to answer
+  const tags = (given: Record<string, unknown[]>) => patientSections(asked, planned, given).sections[0].rows[0].tags.map((x) => x.text);
+  assert.deepEqual([tags({}), tags({ sequence: [{ value: "T-R" }] })], [["1 to answer"], []]);
   assert.equal(participationOver(ended), true);
   assert.equal(participationOver(planned), false);
   // an ending dated later (a planned study termination) does not stop questions yet
@@ -148,4 +151,10 @@ test("a question staged at another substudy's visit is asked where the template 
   const v2 = rows.find((r) => r.visit === "V2")!;
   assert.deepEqual(v2.inputs.map((i) => i.id), ["w14_response"]);
   assert.deepEqual(generalInputs(o, result.notAsked, result.askedAt).map((i) => i.id), []);
+});
+
+test("27: cancelled visits are said apart, not counted as still to do", () => {
+  assert.equal(doneText({ done: 1, total: 1, cancelled: 4 }), "1 visit done, 4 cancelled");
+  assert.equal(doneText({ done: 3, total: 5, cancelled: 1 }), "3 of 5 visits done, 1 cancelled");
+  assert.equal(doneText({ done: 2, total: 5, cancelled: 0 }), "2 of 5 visits done");
 });

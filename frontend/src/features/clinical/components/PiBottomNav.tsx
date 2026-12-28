@@ -1,11 +1,12 @@
 import React from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
+import { useTypingSideways } from "@/src/hooks/use-typing-sideways";
 import { useMessageUnread } from "@/src/hooks/use-message-unread";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { CalendarDays, FileText, Home, MessageCircle, User, Users } from "lucide-react-native";
+import { CalendarDays, FileText, Home, ListTodo, MessageCircle, User, Users } from "lucide-react-native";
 
-type PiTab = "dashboard" | "trials" | "patients" | "messages" | "calendar" | "profile";
+type PiTab = "dashboard" | "trials" | "patients" | "actions" | "messages" | "calendar" | "profile";
 export type ClinicalNavRole = "pi" | "crc" | "smo" | "site";
 
 const palette = {
@@ -28,6 +29,7 @@ export function PiBottomNav({
   const router = useRouter();
   const messageUnread = useMessageUnread();
   const insets = useSafeAreaInsets();
+  const typing = useTypingSideways();
   const bottomInset = Math.max(insets.bottom, 10);
   const dashboardRoute = role === "crc"
     ? "/(app)/crc/dashboard"
@@ -39,11 +41,13 @@ export function PiBottomNav({
     role === "crc"
       ? { key: "patients" as const, label: "Patients", icon: Users, onPress: () => router.replace("/(app)/clinical/patients") }
       : { key: "trials" as const, label: "My Trials", icon: FileText, onPress: () => router.replace("/(app)/clinical/my-trials") },
+    ...(role === "crc" ? [{ key: "actions" as const, label: "Actions", icon: ListTodo, onPress: () => router.replace("/(app)/clinical/action-board") }] : []),
     { key: "messages" as const, label: "Messages", icon: MessageCircle, onPress: () => router.replace("/(app)/chat") },
     { key: "calendar" as const, label: "Calendar", icon: CalendarDays, onPress: () => router.replace({ pathname: "/(app)/clinical/team-calendar", params: { role: calendarRole } } as never) },
     { key: "profile" as const, label: "Me", icon: User, onPress: () => router.replace("/(app)/clinical/profile") },
   ];
 
+  if (typing) return null;
   return (
     <View style={[styles.shell, { height: 58 + bottomInset, paddingBottom: bottomInset }]}>
       {tabs.map((tab) => {
@@ -63,7 +67,7 @@ export function PiBottomNav({
               <Icon size={19} strokeWidth={selected ? 2.4 : 1.8} color={selected ? palette.primary : palette.muted} />
               {badge > 0 && (
                 <View style={styles.badge} pointerEvents="none">
-                  <Text style={styles.badgeText}>{badge > 9 ? "9+" : badge}</Text>
+                  <Text style={styles.badgeText}>{badge}</Text>
                 </View>
               )}
             </View>

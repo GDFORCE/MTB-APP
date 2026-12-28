@@ -5,7 +5,11 @@
 export type ProgramEntry = {
   visit: string; n?: number; name?: string; status: string; date?: string | null; earliest?: string | null;
   latest?: string | null; time?: string | null; waiting?: string | null; because?: string; rules?: string[];
-  activities?: string[];
+  activities?: string[]; tests?: string[];
+  /** The simple name for the patient, and what happens at the visit in plain words. */
+  plain?: string; what?: string;
+  /** Where, as the protocol says: onsite, telephone, home, remote or other. */
+  mode?: string | null;
 };
 export type ProgramResult = {
   asOf: string; visits: ProgramEntry[]; ended?: { date?: string | null; why?: string; rules?: string[] } | null;
@@ -19,7 +23,15 @@ export type InputSpec = {
 };
 export type InputEntry = { value: unknown; date: string; time?: string };
 export type VisitOccurrence = { n: number; date: string; status: "done" | "missed"; time?: string };
-export type ProgramRecord = { inputs: Record<string, InputEntry[]>; visits: Record<string, VisitOccurrence[]> };
+/** How the patient left the study, as the PI or CRC chose it; `event` = the protocol's own event saved with it. */
+export type LeftStudy = { how: "screen_fail" | "withdrawn" | "dropout"; date: string; event?: string;
+  /** The event's own answers as they were before, so that an undo puts them back exactly. */
+  before?: Record<string, InputEntry[]> };
+/** A screening the server put aside because the patient is screened again; only the server writes it. */
+export type EarlierScreening = { event: string; date: string; failed?: string; inputs: Record<string, InputEntry[]>;
+  visits: Record<string, VisitOccurrence[]>; left?: LeftStudy };
+export type ProgramRecord = { inputs: Record<string, InputEntry[]>; visits: Record<string, VisitOccurrence[]>; left?: LeftStudy;
+  again?: EarlierScreening[] };
 export type Setting = { name: string; question?: string; choices?: unknown[] | null; why?: string; rules?: string[]; ask?: string };
 export type ReviewState = {
   complete: boolean; readyForUse: boolean; blockers: string[]; warnings: string[];
@@ -164,11 +176,84 @@ export function addInput(record: ProgramRecord, input: string, value: unknown, d
   return { ...record, inputs: { ...record.inputs, [input]: [...(record.inputs[input] ?? []), { value, date }] } };
 }
 
+/** When an input is asked: `once` (one answer for the whole study), at several `visits` or with each `event` logged
+ * (their days, oldest first), or `open` (asked again, but nothing says when). */
+export type Asked = { kind: "once" | "visits" | "events" | "open"; days: string[] };
+
+/** The entry the schedule reads: the one with the latest day, and of one day the last saved (as the server does). */
+export function currentInput(record: ProgramRecord, input: string): InputEntry | null {
+  return (record.inputs[input] ?? []).reduce<InputEntry | null>((best, e) => (!best || (e.date || "") >= (best.date || "") ? e : best), null);
+}
+
+/** An answer saved from a question's card, first or changed. It takes the place of the answer it corrects, so a
+ * correction to an earlier day counts too; the server reads the latest day, so adding it beside the wrong one had no
+ * effect. An answer given at another visit, or with another time the event happened, stays. */
+export function changeInput(record: ProgramRecord, input: string, value: unknown, date: string, asked: Asked): ProgramRecord {
+  const have = record.inputs[input] ?? [];
+  const day = (iso: string) => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
+  // The visit nearest to a day (the later one when two are as near); the event that happened on or last before it.
+  const place = (iso: string) => asked.kind === "events"
+    ? Math.max(0, asked.days.filter((d) => d <= iso).length - 1)
+    : asked.days.reduce((best, d, i) => (Math.abs(day(d) - day(iso)) <= Math.abs(day(asked.days[best]) - day(iso)) ? i : best), 0);
+  const keep = asked.kind === "once" ? []
+    : asked.kind === "open" ? have.filter((e) => e.date < date)   // a later day adds an answer, an earlier one corrects
+    : have.filter((e) => place(e.date) !== place(date));
+  return { ...record, inputs: { ...record.inputs, [input]: [...keep, { value, date }] } };
+}
+
 export function removeInput(record: ProgramRecord, input: string, index: number): ProgramRecord {
   const left = (record.inputs[input] ?? []).filter((_, i) => i !== index);
   const inputs = { ...record.inputs };
   if (left.length) inputs[input] = left; else delete inputs[input];
   return { ...record, inputs };
+}
+
+type Named = { visits: { id: string; name: string }[]; events: { id: string; name: string }[] };
+/** One thing entered for a patient, as "Check the dates entered" lists it. */
+export type Entered = { key: string; kind: "visit" | "date" | "answer"; name: string; text: string; remove: (r: ProgramRecord) => ProgramRecord };
+
+const inWords = (id: string) => { const t = id.replace(/_/g, " ").trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
+const isDay = (v: unknown) => /^\d{4}-\d{2}-\d{2}$/.test(String(v));
+
+/** Everything entered, with the names people know: the visits first, by day, then the dates and the answers. */
+export function enteredList(o: Named | null, result: Pick<ProgramResult, "visits"> | null, record: ProgramRecord): Entered[] {
+  const visitName = (id: string, n: number) => (result?.visits?.find((v) => v.visit === id && (v.n ?? 1) === n)?.name
+    || o?.visits.find((v) => v.id === id)?.name || id) + (n > 1 ? ` (${n})` : "");
+  const visits = Object.entries(record.visits).flatMap(([id, rows]) => rows.map((x) => ({ id, ...x }))).sort((a, b) => a.date.localeCompare(b.date))
+    .map((x): Entered => ({ key: `${x.id}-${x.n}`, kind: "visit", name: visitName(x.id, x.n), text: `${x.status === "missed" ? "Missed" : "Done"} on ${short(x.date)}`,
+      remove: (r) => removeVisit(r, x.id, x.n) }));
+  const inputs = Object.entries(record.inputs).flatMap(([id, rows]) => rows.map((e, i): Entered => ({ key: `${id}-${i}`, kind: isDay(e.value) ? "date" : "answer",
+    name: o?.events.find((x) => x.id === id)?.name || inWords(id), text: answerText(e.value, e.date), remove: (r) => removeInput(r, id, i) })));
+  return [...visits, ...inputs];
+}
+
+/** "2 visits, 2 dates and 1 answer". */
+export function enteredCount(list: readonly Entered[]): string {
+  const parts = (["visit", "date", "answer"] as const).map((kind) => { const n = list.filter((x) => x.kind === kind).length; return n ? `${n} ${kind}${n === 1 ? "" : "s"}` : ""; }).filter(Boolean);
+  return parts.length ? parts.join(", ").replace(/, ([^,]*)$/, " and $1") : "Nothing entered yet";
+}
+
+/** The patient left (screen failure, withdrew or dropped out), with what the protocol's event asks. */
+export function markLeft(record: ProgramRecord, left: LeftStudy, entries: { id: string; value: unknown; date: string }[] = [],
+  eventInputs: readonly string[] = []): ProgramRecord {
+  // Every question of the event, also one left empty now: it may still be answered before the undo.
+  const ids = left.event ? [...new Set([left.event, ...eventInputs, ...entries.map((e) => e.id)])] : [];
+  const before = ids.length ? { before: Object.fromEntries(ids.map((id) => [id, record.inputs[id] ?? []])) } : {};
+  return { ...entries.reduce((r, e) => addInput(r, e.id, e.value, e.date), record), left: { ...left, ...before } };
+}
+
+/** Undo a wrong Screen failure, Withdrawn or Dropout: the event saved with it goes and its questions are as they were
+ * before. Records saved before 2026-12-27 do not hold that: there the answers of the same day go. */
+export function undoLeft(record: ProgramRecord, eventInputs: readonly string[] = []): ProgramRecord {
+  const { left, ...rest } = record;
+  if (!left?.event) return rest;
+  const inputs = { ...record.inputs };
+  for (const [id, was] of Object.entries(left.before ?? {})) if (was.length) inputs[id] = was; else delete inputs[id];
+  if (!left.before) for (const id of [left.event, ...eventInputs]) {
+    const keep = (inputs[id] ?? []).filter((e) => e.date !== left.date);
+    if (keep.length) inputs[id] = keep; else delete inputs[id];
+  }
+  return { ...rest, inputs };
 }
 
 const STATUS_TEXT: Record<string, string> = {
@@ -219,14 +304,16 @@ export function programVisitRows(view: ProgramPatientInput) {
     if (!date) return [];
     if (e.status === "cancelled" && ended && date >= ended) return [];
     const done = e.status === "done";
+    // late as on the staff's pages: planned, and its last allowed day has passed without the site recording it
+    const late = e.status === "planned" && (e.latest || e.date || view.schedule.asOf) < view.schedule.asOf;
     return [{
       program: true, id: `${e.visit}#${e.n ?? 1}`, trial_id: view.patient.trial_id, visit_number: ++n,
-      name: (e.name || e.visit) + ((e.n ?? 1) > 1 ? ` (${e.n})` : ""),
-      status: done ? "completed" : e.status === "cancelled" ? "cancelled" : e.status === "missed" ? "missed" : "scheduled",
-      // from the first day it may take place until the site records it as done or missed
-      due: e.status === "planned" && (e.earliest || date) <= view.schedule.asOf,
+      name: (e.plain || e.name || e.visit) + ((e.n ?? 1) > 1 ? ` (${e.n})` : ""), what: e.what || "",
+      status: done ? "completed" : e.status === "cancelled" ? "cancelled" : e.status === "missed" ? "missed" : late ? "overdue" : "scheduled",
+      // from the first day it may take place until its last one, while the site has not recorded it
+      due: e.status === "planned" && !late && (e.earliest || date) <= view.schedule.asOf,
       scheduled_date: date, target_date: e.date ?? null, window_start: e.earliest ?? null, window_end: e.latest ?? null,
-      completed_at: done ? e.date ?? null : null, protocol_id: view.protocol?.id ?? null, phase: null, visit_type: null,
+      completed_at: done ? e.date ?? null : null, protocol_id: view.protocol?.id ?? null, phase: null, visit_type: null, mode: e.mode ?? null,
       projected: false, preparation: [] as string[],
       procedures: (e.activities ?? []).map((label) => ({ label })),
     }];

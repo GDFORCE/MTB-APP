@@ -69,13 +69,14 @@ def wrong(code):
     return '111111' if code != '111111' else '222222'
 
 
-async def finish(cli, rid, codes, password=PASSWORD):
+async def finish(cli, rid, codes, password=PASSWORD, questions=False):
     for channel in ('phone', 'email'):
         assert (await verify(cli, rid, channel, codes[channel])).status_code == 200
-    r = await cli.post('/api/auth/register/security-questions', json={
-        'registration_id': rid,
-        'security_questions': [{'question': f'Question {i}?', 'answer': f'answer {i}'} for i in range(3)]})
-    assert r.status_code == 200, r.text
+    if questions:      # only older apps
+        r = await cli.post('/api/auth/register/security-questions', json={
+            'registration_id': rid,
+            'security_questions': [{'question': f'Question {i}?', 'answer': f'answer {i}'} for i in range(3)]})
+        assert r.status_code == 200, r.text
     return await cli.post('/api/auth/register/complete', json={'registration_id': rid, 'password': password})
 
 
@@ -145,6 +146,41 @@ def test_sms_goes_first_and_a_failed_email_can_be_sent_again(codes):
     run(flow())
 
 
+def test_sign_up_accepts_the_newest_terms_and_is_not_asked_again(codes):
+    """28 December 2026: no security questions, and the published terms and privacy policy are accepted on the form."""
+    async def flow():
+        ids, kept = [], {}
+        async with client() as cli:
+            try:
+                for kind, key in (('ToS', 'terms'), ('Privacy', 'privacy')):
+                    kept[key] = await server.db.app_content.find_one({'key': key})
+                    ids.append(str(uuid.uuid4()))
+                    await server.db.terms_versions.update_many({'type': kind, 'status': 'active'}, {'$set': {'status': 'superseded', 'by_test': ids[0]}})
+                    await server.db.terms_versions.insert_one({'id': ids[-1], 'type': kind, 'version': '99.1', 'status': 'active',
+                                                               'content': 'New text', 'asksEveryone': True})
+                    await server.db.app_content.update_one({'key': key}, {'$set': {'version': '99.1', 'effective_date': '2026-12-27', 'blocks': [
+                        {'heading': f'{kind} v99.1', 'body': 'New text'}]}}, upsert=True)
+                read = [(await cli.get(f'/api/legal/{key}')).json() for key in ('terms', 'privacy')]
+                assert [r['version_id'] for r in read] == ids and read[0]['blocks'][0]['body'] == 'New text'
+                for told, asked in ((ids, 0), ([], 2)):      # an older app names no version: it is asked in the app
+                    rid = (await start(cli, terms_version='99.1', privacy_version='99.1', accepted_versions=told))[0].json()['registration_id']
+                    done = await finish(cli, rid, codes)
+                    assert done.status_code == 200, done.text
+                    head = {'Authorization': f"Bearer {done.json()['access_token']}"}
+                    assert len((await cli.get('/api/auth/new-terms', headers=head)).json()) == asked
+                    me = await server.db.users.find_one({'id': done.json()['user']['id']})
+                    assert (me['terms_version'], me['privacy_version'], me['security_questions']) == ('99.1', '99.1', [])
+            finally:
+                await server.db.terms_versions.delete_many({'id': {'$in': ids}})
+                await server.db.terms_acceptances.delete_many({'version_id': {'$in': ids}})
+                await server.db.terms_versions.update_many({'by_test': ids[0]}, {'$set': {'status': 'active'}, '$unset': {'by_test': ''}})
+                for key, doc in kept.items():
+                    await server.db.app_content.delete_one({'key': key})
+                    if doc:
+                        await server.db.app_content.insert_one(doc)
+    run(flow())
+
+
 def test_password_name_terms_and_hidden_answers(codes):
     async def flow():
         async with client() as cli:
@@ -152,7 +188,7 @@ def test_password_name_terms_and_hidden_answers(codes):
                 assert (await start(cli, full_name=name))[0].status_code == 400
             r, body = await start(cli, full_name='ఆశా రావు', terms_version='2.1')
             rid = r.json()['registration_id']
-            weak = await finish(cli, rid, codes, password='1')
+            weak = await finish(cli, rid, codes, password='1', questions=True)
             assert weak.status_code == 400
             done = await cli.post('/api/auth/register/complete', json={'registration_id': rid, 'password': PASSWORD})
             assert done.status_code == 200, done.text

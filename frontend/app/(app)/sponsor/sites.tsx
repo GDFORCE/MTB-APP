@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  BackHandler,
   Linking,
   Pressable,
   ScrollView,
@@ -12,6 +13,8 @@ import {
 } from "react-native";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { router, useLocalSearchParams } from "expo-router";
+import { useLive } from "@/src/hooks/use-live";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { LinearGradient } from "expo-linear-gradient";
 import {
   AlertTriangle,
@@ -32,59 +35,60 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
+import { FUNNEL } from "@/src/features/patient/studyState";
 import { BlurCard } from "@/src/components/BlurCard";
-import { useOrgContext, useToast } from "@/src/components/org-admin-kit";
+import { useOrgContext } from "@/src/components/org-admin-kit";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
+import { PiMatch, usePiLookup } from "@/src/features/sponsor/usePiLookup";
 import { SiteFileUpload } from "@/src/features/sponsor/SiteFileUpload";
 import { SiteChangeCard, SiteTrialCard, type SiteChange } from "@/src/features/sponsor/SiteTrials";
 import type {
   RecruitmentFunnel,
   SponsorSite,
+  SponsorSitePi,
   SponsorTrial,
 } from "@/src/features/sponsor/types";
 import { indianMobileDigits, sanitizeAddress, sanitizeDesignation, sanitizeDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
 import { colors, dawnGradient, fonts, shadows } from "@/src/theme/tokens";
+import { refused, say } from "@/src/lib/messages";
+import { errorText } from "@/src/api/errorText";
+import { inviteLine, isArchived, placeLine } from "@/src/features/sponsor/siteWords";
+import { stateTone } from "@/src/features/sponsor/stateTone";
+import { NothingYet } from "@/src/features/sponsor/components/NothingYet";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 
-type SiteAccess = "full" | "restricted" | "view_only";
-type PiLookupStatus = "idle" | "checking" | "found" | "not_found" | "error";
 
-const accessOptions: { value: SiteAccess; label: string; copy: string }[] = [
-  {
-    value: "full",
-    label: "Full trial access",
-    copy: "PI can manage participants, schedules and trial documents.",
-  },
-  {
-    value: "restricted",
-    label: "Restricted access",
-    copy: "PI can manage assigned site activity without sponsor controls.",
-  },
-  {
-    value: "view_only",
-    label: "View only",
-    copy: "PI can review shared trial information without making changes.",
-  },
-];
-
-const statusTone = (value: string) => {
-  const status = value.toLowerCase();
-  if (status === "active") return { bg: "rgba(30,122,70,0.14)", fg: colors.success };
-  if (status === "completed") return { bg: "rgba(45,108,181,0.14)", fg: colors.info };
-  if (status === "invited") return { bg: "rgba(178,106,0,0.16)", fg: colors.warning };
-  if (status === "terminated") return { bg: "rgba(194,48,48,0.12)", fg: colors.destructive };
-  return { bg: colors.surface, fg: colors.mutedFg };
-};
+/** Every PI of a trial can do the same. Until 2026-12-27 the form offered "Restricted" and "View only", which changed nothing. */
+const PI_CAN = "The PI can add patients, record visits and open the trial documents.";
 
 function SiteDetail({ site, onBack, onChanged }: { site: SponsorSite; onBack: () => void; onChanged: (message: string) => void }) {
   const [change, setChange] = useState<SiteChange | null>(null);
-  const location = [site.hospital, site.address, site.city, site.state].filter(Boolean).join(", ");
-  const principalInvestigators = site.pis?.length
+  const [numbered, setNumbered] = useState(0);        // a hospital number was typed: the cards read theirs again
+  const [sending, setSending] = useState("");
+  const location = placeLine(site);
+  const coordinators = site.crcs?.length ? site.crcs : site.crc ? [site.crc] : [];
+  // The phone's Back leaves the hospital as the arrow does, not the page behind it.
+  const back = useRef(onBack);
+  back.current = onBack;
+  useEffect(() => {
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => { back.current(); return true; });
+    return () => listener.remove();
+  }, []);
+  const sendAgain = async (pi: SponsorSitePi) => {
+    if (sending || !pi.email) return;
+    setSending(pi.email);
+    try {
+      await api.post(`/sponsor/sites/${site.id}/pi-invitation`, { pi_email: pi.email });
+      onChanged(`Invitation sent again to ${pi.name}`);
+    } catch (e) { refused(errorText(e, "Couldn't send the invitation. Try again.")); }
+    finally { setSending(""); }
+  };
+  const principalInvestigators: SponsorSitePi[] = site.pis?.length
     ? site.pis
     : [{ name: site.pi || "Not assigned", phone: site.piPhone, email: site.piEmail }];
-  const access = accessOptions.find((option) => option.value === site.accessType)
-    ?? accessOptions[0];
   return (
     <View style={styles.page}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
@@ -92,6 +96,7 @@ function SiteDetail({ site, onBack, onChanged }: { site: SponsorSite; onBack: ()
         <Pressable onPress={onBack} hitSlop={10}><ArrowLeft size={20} color={colors.white} /></Pressable>
         <Text numberOfLines={1} style={styles.headerTitle}>{site.name}</Text>
       </SafeAreaView>
+      <MessageAnchor />
       <ScrollView contentContainerStyle={styles.detailContent} showsVerticalScrollIndicator={false}>
         <LinearGradient colors={dawnGradient as any} style={styles.siteHero}>
           <View style={styles.between}>
@@ -111,9 +116,12 @@ function SiteDetail({ site, onBack, onChanged }: { site: SponsorSite; onBack: ()
               name={pi.name}
               phone={pi.phone}
               email={pi.email}
+              invitation={pi.status === "invited" ? inviteLine(pi.inviteEndsAt) : undefined}
+              onSendAgain={pi.canSendAgain ? () => void sendAgain(pi) : undefined}
+              sending={!!pi.email && sending === pi.email}
             />
           ))}
-          <ContactCard title="Coordinator" name={site.crc || "Not assigned"} />
+          <ContactCard title={coordinators.length > 1 ? "Coordinators" : "Coordinator"} name={coordinators.join(", ") || "Not assigned"} />
         </View>
 
         <View style={styles.card}>
@@ -154,7 +162,7 @@ function SiteDetail({ site, onBack, onChanged }: { site: SponsorSite; onBack: ()
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Performance Metrics</Text>
           <View style={styles.metricGrid}>
-            <Metric value={`${site.enrollmentPct}%`} label="Enrollment Rate" />
+            <Metric value={site.target ? `${site.enrollmentPct}%` : "—"} label="Enrollment Rate" />
             <Metric
               value={site.visitCompliance !== undefined ? `${site.visitCompliance}%` : "—"}
               label="Visit Compliance"
@@ -172,44 +180,33 @@ function SiteDetail({ site, onBack, onChanged }: { site: SponsorSite; onBack: ()
         <View style={styles.accessSummary}>
           <ShieldCheck size={17} color={colors.info} />
           <View style={{ flex: 1 }}>
-            <Text style={styles.accessSummaryLabel}>SITE ACCESS</Text>
-            <Text style={styles.accessSummaryTitle}>{access.label}</Text>
-            <Text style={styles.accessSummaryCopy}>{access.copy}</Text>
+            <Text style={styles.accessSummaryLabel}>WHAT THE PI CAN DO</Text>
+            <Text style={styles.accessSummaryTitle}>Works on these trials</Text>
+            <Text style={styles.accessSummaryCopy}>{PI_CAN}</Text>
           </View>
         </View>
 
         <View>
           <Text style={styles.sectionTitle}>ASSIGNED TRIALS</Text>
           {site.trials.length ? site.trials.map((trial) => (
-            <SiteTrialCard key={trial.id} trial={trial} badge={<StatusBadge value={trial.status || "Active"} />} onChange={setChange} />
+            <SiteTrialCard key={`${trial.id}-${numbered}`} siteId={site.id} trial={trial} badge={<StatusBadge value={trial.archivedBySiteAt ? "Archived" : trial.status || "Active"} />} onChange={setChange} />
           )) : (
             <View style={styles.emptyCompact}><Text style={styles.muted}>No trials assigned yet.</Text></View>
           )}
         </View>
       </ScrollView>
       {change && <SiteChangeCard key={`${change.trial.id}-${change.what}`} site={site} change={change} onClose={() => setChange(null)}
-        onChangePi={() => setChange({ trial: change.trial, what: "pi" })}
-        onDone={(message) => { setChange(null); onChanged(message); }} />}
+        onDone={(message) => { if (change.what === "number") setNumbered((n) => n + 1); setChange(null); onChanged(message); }} />}
     </View>
   );
 }
 
 function RecruitmentGrid({ data }: { data: RecruitmentFunnel }) {
-  const stages: [string, number][] = [
-    ["Screened", data.screened],
-    ["Screen fails", data.screen_fail],
-    ["Randomized", data.randomized],
-    ["Active", data.active],
-    ["Follow-up", data.follow_up],
-    ["Completed", data.completed],
-    ["Withdrawn", data.withdrawn],
-    ["Dropout", data.dropout],
-  ];
   return (
     <View style={styles.funnelGrid}>
-      {stages.map(([label, value]) => (
+      {FUNNEL.map(({ key, label }) => (
         <View key={label} style={styles.funnelMetric}>
-          <Text style={styles.funnelValue}>{value}</Text>
+          <Text style={styles.funnelValue}>{data[key]}</Text>
           <Text style={styles.funnelLabel}>{label}</Text>
         </View>
       ))}
@@ -222,16 +219,29 @@ function ContactCard({
   name,
   phone,
   email,
+  invitation,
+  onSendAgain,
+  sending = false,
 }: {
   title: string;
   name: string;
   phone?: string;
   email?: string;
+  /** Set for somebody who has not joined yet. */
+  invitation?: { text: string; ended: boolean };
+  onSendAgain?: () => void;
+  sending?: boolean;
 }) {
   return (
     <View style={styles.contactCard}>
       <Text style={styles.contactLabel}>{title}</Text>
-      <Text numberOfLines={2} style={styles.contactName}>{name}</Text>
+      <Text style={styles.contactName}>{name}{invitation ? " (invited)" : ""}</Text>
+      {!!invitation?.text && <Text testID="invite-ends" style={[styles.inviteEnds, invitation.ended && { color: colors.destructive }]}>{invitation.text}</Text>}
+      {!!onSendAgain && (
+        <Pressable testID="send-again" accessibilityRole="button" disabled={sending} onPress={onSendAgain} hitSlop={8} style={styles.sendAgain}>
+          <Text style={styles.sendAgainText}>{sending ? "Sending…" : "Send again"}</Text>
+        </Pressable>
+      )}
       <View style={styles.contactActions}>
         <Pressable
           accessibilityRole="button"
@@ -293,7 +303,7 @@ function Metric({ value, label }: { value: string; label: string }) {
 }
 
 function StatusBadge({ value, onDark = false }: { value: string; onDark?: boolean }) {
-  const tone = statusTone(value);
+  const tone = stateTone(value);
   return (
     <View style={[styles.status, onDark ? styles.statusOnDark : { backgroundColor: tone.bg }]}>
       <Text style={[styles.statusText, { color: onDark ? colors.white : tone.fg }]}>{value}</Text>
@@ -320,7 +330,6 @@ export default function SponsorSitesScreen() {
   const { user } = useAuth();
   const { orgId } = useOrgContext();
   const unread = useUnreadCount();
-  const { showToast, ToastView } = useToast();
   const [sites, setSites] = useState<SponsorSite[]>([]);
   const [trials, setTrials] = useState<SponsorTrial[]>([]);
   const [loading, setLoading] = useState(true);
@@ -329,6 +338,7 @@ export default function SponsorSitesScreen() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All");
   const [selected, setSelected] = useState<SponsorSite | null>(null);
+  const cameHere = useRef(false);       // the hospital was opened from another page: Back goes there again
   const [showAdd, setShowAdd] = useState(false);
   const [entryMode, setEntryMode] = useState<"single" | "upload">("single");
   const [selectedTrialId, setSelectedTrialId] = useState("");
@@ -338,30 +348,32 @@ export default function SponsorSitesScreen() {
   const [city, setCity] = useState("");
   const [stateName, setStateName] = useState("");
   const [hospitalType, setHospitalType] = useState<"Private" | "Government">("Private");
+  const [typeChosen, setTypeChosen] = useState(false);     // not chosen: a hospital that is stored already keeps its own
   const [piName, setPiName] = useState("");
   const [department, setDepartment] = useState("");
   const [piEmail, setPiEmail] = useState("");
   const [piEmailError, setPiEmailError] = useState("");
   const [piPhone, setPiPhone] = useState("");
-  const [piLookupStatus, setPiLookupStatus] = useState<PiLookupStatus>("idle");
+  const lookup = usePiLookup(piEmail, siteName, showAdd && entryMode === "single");
   const [matchedPiEmail, setMatchedPiEmail] = useState("");
   const [targetEnrollment, setTargetEnrollment] = useState("");
-  const [accessType, setAccessType] = useState<SiteAccess>("full");
   // Sites read from a file are on screen and not saved yet; leaving asks first.
   const [unsaved, setUnsaved] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const canAddSite = Boolean(user?.org_admin && orgId);
+  // Adding a site ends with the administrator rights.
+  useEffect(() => { if (!user?.org_admin) setShowAdd(false); }, [user?.org_admin]);
   const roleLabel = user?.role === "cro" ? "CRO" : "Sponsor";
   const organization = user?.organization || "";
   const fullName = user?.full_name || "";
   const initials = user?.avatar_initials || fullName.split(/\s+/).filter(Boolean).map((word) => word[0]).slice(0, 2).join("").toUpperCase() || "?";
 
   const load = useCallback(async () => {
-    setError("");
     try {
       const dashboard = await getSponsorDashboard();
+      setError("");
       setSites(dashboard.sites);
       // An open hospital follows the change; one that left the network closes.
       setSelected((open) => open && (dashboard.sites.find((site) => site.id === open.id) ?? null));
@@ -374,12 +386,14 @@ export default function SponsorSitesScreen() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useLive(load, 0);
+  useReconnect(load);
 
   useEffect(() => {
     if (!siteId || !sites.length) return;
     const requested = sites.find((site) => site.id === siteId);
     if (requested) {
+      cameHere.current = true;
       setSelected(requested);
       router.setParams({ siteId: undefined });
     }
@@ -411,25 +425,37 @@ export default function SponsorSitesScreen() {
     setCity("");
     setStateName("");
     setHospitalType("Private");
+    setTypeChosen(false);
     setPiName("");
     setDepartment("");
     setPiEmail("");
     setPiPhone("");
-    setPiLookupStatus("idle");
     setMatchedPiEmail("");
     setTargetEnrollment("");
-    setAccessType("full");
     setFormError("");
   };
 
+  // Something was typed in the form: closing it by any way asks first.
+  const typed = entryMode === "single" && (typeChosen
+    || [siteName, address, city, stateName, piName, department, piEmail, piPhone, targetEnrollment].some((value) => value.trim()));
+
   const closeAdd = (sure = false) => {
     if (saving) return;
-    if (unsaved && !sure) { setLeaving(true); return; }
+    if ((unsaved || typed) && !sure) { setLeaving(true); return; }
     setLeaving(false);
     setUnsaved(false);
     setShowAdd(false);
     resetForm();
   };
+
+  // The phone's Back button closes the form, not the page behind it.
+  const back = useRef(closeAdd);
+  back.current = closeAdd;
+  useEffect(() => {
+    if (!showAdd) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => { back.current(); return true; });
+    return () => listener.remove();
+  }, [showAdd]);
 
   const addSite = async () => {
     if (!selectedTrialId) { setFormError("Select the trial this site will run."); return; }
@@ -453,13 +479,13 @@ export default function SponsorSitesScreen() {
         address: address.trim(),
         city: city.trim(),
         state: stateName.trim(),
-        hospital_type: hospitalType,
+        hospital_type: typeChosen ? hospitalType : undefined,
         department: department.trim(),
         pi_name: piName.trim(),
         pi_email: cleanEmail(piEmail),
         pi_phone: piPhone.trim(),
         target_enrollment: target,
-        access_type: accessType,
+        pi_confirmed: lookup.ticked,
       });
       setShowAdd(false);
       resetForm();
@@ -467,6 +493,7 @@ export default function SponsorSitesScreen() {
       await load();
     } catch (e: any) {
       setFormError(e?.response?.data?.detail || "Couldn't add this site.");
+      if (e?.response?.status === 409) lookup.again();
     } finally { setSaving(false); }
   };
 
@@ -480,40 +507,32 @@ export default function SponsorSitesScreen() {
     }
     setPiEmail(value);
     setPiEmailError(""); setFormError("");
-    setPiLookupStatus("idle");
   };
 
-  const lookupPi = async () => {
-    const email = cleanEmail(piEmail);
-    if (emailProblem(email)) { setPiEmailError(email ? emailProblem(email) : ""); return; }
-    setPiLookupStatus("checking");
-    try {
-      const response = await api.get("/sponsor/pi-lookup", { params: { email } });
-      if (!response.data?.found) {
-        setMatchedPiEmail("");
-        setPiLookupStatus("not_found");
-        return;
-      }
-      const pi = response.data.pi || {};
-      setPiName(pi.full_name || "");
-      setDepartment(pi.department || "");
-      setPiPhone(indianMobileDigits(pi.phone || ""));
-      setSiteName((current) => current.trim() ? current : (pi.organization || ""));
-      setMatchedPiEmail(email);
-      setPiLookupStatus("found");
-    } catch {
-      setPiLookupStatus("error");
-    }
-  };
+  // Found by email: the details of the account fill the form. The hospital's name is only filled in when it is empty.
+  const foundPi = lookup.pi;
+  useEffect(() => {
+    if (!foundPi || foundPi.email === matchedPiEmail) return;
+    setPiName(foundPi.full_name || "");
+    setDepartment((current) => foundPi.department || current);
+    setPiPhone(indianMobileDigits(foundPi.phone || ""));
+    setSiteName((current) => current.trim() ? current : foundPi.hospital || "");
+    setMatchedPiEmail(foundPi.email);
+  }, [foundPi, matchedPiEmail]);
 
   const selectedTrial = trials.find((trial) => trial.id === selectedTrialId);
   const canSaveSite = Boolean(
     selectedTrialId
     && siteName.trim()
     && piName.trim()
-    && cleanEmail(piEmail),
+    && cleanEmail(piEmail)
+    && !piEmailError
+    && !lookup.taken
+    && !lookup.open
+    && lookup.status !== "checking",
   );
 
+  const pickable = trials.filter((trial) => !isArchived(trial));       // an archived trial takes no new hospital
   const trialPicker = (
     <>
       <Text style={styles.panelLabel}>TRIAL DETAILS</Text>
@@ -532,7 +551,7 @@ export default function SponsorSitesScreen() {
       </Pressable>
       {showTrials && (
         <View style={styles.trialOptions}>
-          {trials.length ? trials.map((trial) => (
+          {pickable.length ? pickable.map((trial) => (
             <Pressable
               key={trial.id}
               onPress={() => {
@@ -550,9 +569,14 @@ export default function SponsorSitesScreen() {
     </>
   );
 
+  const closeSite = () => {
+    const back = cameHere.current && router.canGoBack();
+    cameHere.current = false;
+    if (back) router.back(); else setSelected(null);
+  };
+
   if (selected) return <View style={styles.page}>
-    <SiteDetail site={selected} onBack={() => setSelected(null)} onChanged={(message) => { showToast(message); void load(); }} />
-    {ToastView}
+    <SiteDetail site={selected} onBack={closeSite} onChanged={(message) => { say(message); void load(); }} />
   </View>;
 
   return (
@@ -563,14 +587,16 @@ export default function SponsorSitesScreen() {
           <Text style={styles.headerEyebrow} numberOfLines={1}>{roleLabel}{organization ? ` · ${organization}` : ""}</Text>
           <Text style={styles.headerTitle}>Sites</Text>
         </View>
+        <OfflineSign />
         <Pressable onPress={() => router.push("/(app)/sponsor/notifications" as never)} style={styles.iconButton} accessibilityLabel="Open notifications">
           <Bell size={18} color={colors.primaryFg} />
-          {!!unread && unread > 0 && <View style={styles.notifBadge}><Text style={styles.notifBadgeText}>{Math.min(9, unread)}</Text></View>}
+          {!!unread && unread > 0 && <View style={styles.notifBadge}><Text style={styles.notifBadgeText}>{unread}</Text></View>}
         </Pressable>
         <Pressable onPress={() => router.push("/(app)/sponsor/profile" as never)} style={styles.iconButton} accessibilityLabel="Open profile">
           <Text style={styles.avatarText}>{initials}</Text>
         </Pressable>
       </SafeAreaView>
+      <MessageAnchor />
 
       <View style={styles.searchRow}>
         <View style={styles.searchBox}>
@@ -594,7 +620,7 @@ export default function SponsorSitesScreen() {
       <View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
           {["All", "Active", "Invited", "Completed", "Terminated"].map((value) => {
-            const count = value === "All" ? sites.length : sites.filter((site) => site.status.toLowerCase() === value.toLowerCase()).length;
+            const count = loading || error ? "–" : value === "All" ? sites.length : sites.filter((site) => site.status.toLowerCase() === value.toLowerCase()).length;
             const active = filter === value;
             return (
               <Pressable key={value} onPress={() => setFilter(value)} style={[styles.filter, active && styles.filterActive]}>
@@ -621,7 +647,7 @@ export default function SponsorSitesScreen() {
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.primary} />}
         >
           {filtered.length ? filtered.map((site) => (
-            <Pressable key={site.id} onPress={() => setSelected(site)} style={({ pressed }) => [styles.siteCard, pressed && styles.pressed]}>
+            <Pressable key={site.id} onPress={() => { cameHere.current = false; setSelected(site); }} style={({ pressed }) => [styles.siteCard, pressed && styles.pressed]}>
               <View style={styles.between}>
                 <Text numberOfLines={1} style={styles.siteName}>{site.name}</Text>
                 <StatusBadge value={site.status} />
@@ -629,7 +655,7 @@ export default function SponsorSitesScreen() {
               <View style={styles.locationRow}>
                 <MapPin size={11} color={colors.mutedFg} />
                 <Text numberOfLines={1} style={styles.siteAddress}>
-                  {[site.hospital, site.address, site.city, site.state].filter(Boolean).join(", ") || "Address not provided"}
+                  {placeLine(site) || "Address not provided"}
                 </Text>
               </View>
               {!!site.hospitalType && (
@@ -643,7 +669,7 @@ export default function SponsorSitesScreen() {
                   <View style={styles.trialPanelTop}>
                     <Text numberOfLines={1} style={styles.siteProtocol}>{trial.protocolId}</Text>
                     <View style={styles.trialTopRight}>
-                      <StatusBadge value={trial.status || "active"} />
+                      <StatusBadge value={trial.archivedBySiteAt ? "Archived" : trial.status || "active"} />
                       <ChevronRight size={13} color={colors.mutedFg} />
                     </View>
                   </View>
@@ -651,7 +677,7 @@ export default function SponsorSitesScreen() {
                     <View style={styles.trialField}><Text style={styles.trialFieldLabel}>PHASE</Text><Text numberOfLines={1} style={styles.trialFieldValue}>{trial.phase || "—"}</Text></View>
                     <View style={styles.trialField}><Text style={styles.trialFieldLabel}>DISEASE</Text><Text numberOfLines={1} style={styles.trialFieldValue}>{trial.condition || "—"}</Text></View>
                     <View style={styles.trialField}><Text style={styles.trialFieldLabel}>DRUG</Text><Text numberOfLines={1} style={styles.trialFieldValue}>{trial.drug || "—"}</Text></View>
-                    <View style={styles.trialField}><Text style={styles.trialFieldLabel}>PI NAMES</Text><Text numberOfLines={2} style={styles.trialFieldValue}>{site.pis?.map((pi) => pi.name).filter(Boolean).join(", ") || trial.piName || site.pi || "Not assigned"}</Text></View>
+                    <View style={styles.trialField}><Text style={styles.trialFieldLabel}>PI NAMES</Text><Text numberOfLines={2} style={styles.trialFieldValue}>{trial.piNames?.join(", ") || trial.piName || "Not assigned"}</Text></View>
                     <View style={[styles.trialField, styles.departmentField]}>
                       <Text style={[styles.trialFieldLabel, styles.departmentText]}>DEPARTMENT</Text>
                       <Text numberOfLines={1} style={[styles.trialFieldValue, styles.departmentText]}>{trial.department || site.department || "Not provided"}</Text>
@@ -660,7 +686,13 @@ export default function SponsorSitesScreen() {
                 </View>
               )) : <Text style={styles.noTrials}>No trials assigned to this site.</Text>}
             </Pressable>
-          )) : (
+          )) : !sites.length ? (
+            <NothingYet title="You have no sites yet"
+              text={!trials.length ? "Add a trial first, then the hospitals that run it." : canAddSite ? "Add the first hospital that runs one of your trials."
+                : "Your administrator adds the hospitals that run your trials."}
+              button={!trials.length ? "Add Trial" : canAddSite ? "Add Site" : undefined}
+              onPress={() => (trials.length ? setShowAdd(true) : router.push("/(app)/sponsor/add-trial" as never))} />
+          ) : (
             <View style={styles.empty}>
               <View style={styles.emptyIcon}><MapPin size={25} color={colors.primary} /></View>
               <Text style={styles.emptyTitle}>No sites found</Text>
@@ -671,7 +703,6 @@ export default function SponsorSitesScreen() {
       )}
 
       <SponsorBottomNav active="sites" />
-      {ToastView}
 
       {showAdd && (
         <View style={styles.overlay}>
@@ -708,6 +739,7 @@ export default function SponsorSitesScreen() {
                 protocolId={selectedTrial?.protocolId}
                 inTrial={sites.flatMap((site) => site.trials.filter((trial) => trial.id === selectedTrialId).map((trial) => ({ name: site.name, piName: trial.piName })))}
                 onUnsaved={setUnsaved}
+                onSaving={setSaving}
                 onSaved={() => void load()}
                 onDone={() => closeAdd(true)}
               />
@@ -738,7 +770,7 @@ export default function SponsorSitesScreen() {
                     {(["Private", "Government"] as const).map((value) => (
                       <Pressable
                         key={value}
-                        onPress={() => setHospitalType(value)}
+                        onPress={() => { setHospitalType(value); setTypeChosen(true); }}
                         style={[styles.choice, hospitalType === value && styles.choiceActive]}
                       >
                         <Text style={[styles.choiceText, hospitalType === value && styles.choiceTextActive]}>{value}</Text>
@@ -751,27 +783,22 @@ export default function SponsorSitesScreen() {
                     label="PI EMAIL *"
                     value={piEmail}
                     onChangeText={changePiEmail}
-                    onBlur={lookupPi}
+                    onBlur={() => setPiEmailError(piEmail.trim() ? emailProblem(piEmail) : "")}
                     placeholder="pi@hospital.com"
                     keyboardType="email-address"
                     autoCapitalize="none"
                   />
-                  {!!piEmailError && <Text style={styles.formError}>{piEmailError}</Text>}
-                  {piLookupStatus !== "idle" && (
-                    <View style={[
-                      styles.piLookupMessage,
-                      piLookupStatus === "found" && styles.piLookupFound,
-                      piLookupStatus === "not_found" && styles.piLookupNotFound,
-                    ]}>
-                      {piLookupStatus === "checking" && <ActivityIndicator size="small" color={colors.info} />}
+                  {!!(piEmailError || lookup.taken) && <Text style={styles.formError}>{piEmailError || lookup.taken}</Text>}
+                  <PiMatch lookup={lookup} site={siteName} />
+                  {["checking", "unknown", "failed"].includes(lookup.status) && (
+                    <View style={[styles.piLookupMessage, lookup.status === "unknown" && styles.piLookupNotFound]}>
+                      {lookup.status === "checking" && <ActivityIndicator size="small" color={colors.info} />}
                       <Text style={styles.piLookupText}>
-                        {piLookupStatus === "checking"
-                          ? "Checking PI registration…"
-                          : piLookupStatus === "found"
-                            ? "Registered PI found. Available profile details were filled automatically."
-                            : piLookupStatus === "not_found"
-                              ? "This PI is not registered. Fill the details manually; an invitation will be sent."
-                              : "PI lookup is temporarily unavailable. You can continue by entering the details manually."}
+                        {lookup.status === "checking"
+                          ? "Checking this email…"
+                          : lookup.status === "unknown"
+                            ? "This PI is not in the app yet. Fill in the details; an invitation is sent to this email."
+                            : "This email could not be checked now. You can go on; it is checked again when you save."}
                       </Text>
                     </View>
                   )}
@@ -786,37 +813,18 @@ export default function SponsorSitesScreen() {
                     keyboardType="number-pad"
                   />
 
-                  <Text style={styles.fieldLabel}>ACCESS TYPE</Text>
-                  <View style={styles.accessOptions}>
-                    {accessOptions.map((option) => {
-                      const active = accessType === option.value;
-                      return (
-                        <Pressable
-                          key={option.value}
-                          accessibilityRole="radio"
-                          accessibilityState={{ checked: active }}
-                          onPress={() => setAccessType(option.value)}
-                          style={[styles.accessOption, active && styles.accessOptionActive]}
-                        >
-                          <View style={[styles.radio, active && styles.radioActive]}>
-                            {active && <View style={styles.radioDot} />}
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <Text style={[styles.accessOptionTitle, active && styles.accessOptionTitleActive]}>
-                              {option.label}
-                            </Text>
-                            <Text style={styles.accessOptionCopy}>{option.copy}</Text>
-                          </View>
-                        </Pressable>
-                      );
-                    })}
+                  <Text style={styles.fieldLabel}>WHAT THE PI CAN DO</Text>
+                  <View testID="site-pi-can" style={[styles.accessOption, styles.accessOptionActive]}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.accessOptionTitle, styles.accessOptionTitleActive]}>Works on this trial</Text>
+                      <Text style={styles.accessOptionCopy}>{PI_CAN}</Text>
+                    </View>
                   </View>
                   <Text style={styles.accessHelp}>
                     Access applies only to the selected trial. The PI receives a secure invitation after saving.
                   </Text>
-
-                  {!!formError && <Text style={styles.formError}>{formError}</Text>}
                 </ScrollView>
+                {!!formError && <View testID="site-form-error" style={styles.formErrorBox}><Text style={styles.formErrorBoxText}>{formError}</Text></View>}
                 <Pressable
                   onPress={addSite}
                   disabled={saving || !canSaveSite}
@@ -833,10 +841,12 @@ export default function SponsorSitesScreen() {
         </View>
       )}
       {leaving && (
-        <BlurCard testID="leave-site-file" icon={AlertTriangle} tone={colors.warning} title="Leave without saving?"
-          message="The sites from your file are not saved yet. If you leave, you have to upload the file again."
+        <BlurCard testID="leave-add-site" icon={AlertTriangle} tone={colors.destructive} title="Leave without saving?"
+          message={unsaved ? "The sites from your file are not saved yet. If you leave now, you have to upload the file again."
+            : `What you typed${piName.trim() || siteName.trim() ? ` for ${piName.trim() || siteName.trim()}` : ""} is not saved yet. If you leave now, it is lost.`}
           onBack={() => setLeaving(false)}
-          actions={[{ label: "Keep checking", go: () => setLeaving(false) }, { label: "Leave", go: () => closeAdd(true) }]} />
+          actions={[{ label: "Leave without saving", go: () => closeAdd(true), tone: colors.destructive },
+            { label: unsaved ? "Keep checking" : "Go on filling in", go: () => setLeaving(false) }]} />
       )}
     </View>
   );
@@ -844,6 +854,11 @@ export default function SponsorSitesScreen() {
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: colors.background },
+  inviteEnds: { marginTop: 4, fontFamily: fonts.regular, fontSize: 12, color: colors.warning },
+  sendAgain: { alignSelf: "flex-start", paddingVertical: 6 },
+  sendAgainText: { fontFamily: fonts.semibold, fontSize: 13, color: colors.primary },
+  formErrorBox: { marginTop: 10, padding: 12, borderRadius: 12, backgroundColor: "rgba(194,48,48,0.09)" },
+  formErrorBoxText: { fontFamily: fonts.medium, fontSize: 13.5, lineHeight: 19, color: colors.destructive },
   compactHeader: {
     minHeight: 74, paddingHorizontal: 18, paddingBottom: 13, paddingTop: 8,
     backgroundColor: colors.primaryDeep, flexDirection: "row", alignItems: "center",
@@ -979,7 +994,6 @@ const styles = StyleSheet.create({
   trialOptionTitle: { marginTop: 2, fontFamily: fonts.regular, fontSize: 10.5, color: colors.foreground },
   fieldRow: { flexDirection: "row", gap: 9 },
   piLookupMessage: { marginTop: -3, marginBottom: 2, padding: 10, flexDirection: "row", alignItems: "center", gap: 7, borderRadius: 12, backgroundColor: colors.info + "12" },
-  piLookupFound: { backgroundColor: colors.success + "16" },
   piLookupNotFound: { backgroundColor: colors.warning + "18" },
   piLookupText: { flex: 1, fontFamily: fonts.regular, fontSize: 9.5, lineHeight: 13, color: colors.mutedFg },
   fieldHalf: { flex: 1 },
@@ -988,12 +1002,8 @@ const styles = StyleSheet.create({
   choiceActive: { borderColor: colors.primary, backgroundColor: colors.primary },
   choiceText: { fontFamily: fonts.semibold, fontSize: 11, color: colors.mutedFg },
   choiceTextActive: { color: colors.white },
-  accessOptions: { gap: 7 },
   accessOption: { minHeight: 61, paddingHorizontal: 12, paddingVertical: 10, flexDirection: "row", alignItems: "flex-start", gap: 10, borderRadius: 15, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
   accessOptionActive: { borderColor: colors.primary, backgroundColor: colors.secondary },
-  radio: { width: 17, height: 17, marginTop: 1, borderRadius: 9, borderWidth: 1.5, borderColor: colors.border, alignItems: "center", justifyContent: "center" },
-  radioActive: { borderColor: colors.primary },
-  radioDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.primary },
   accessOptionTitle: { fontFamily: fonts.semibold, fontSize: 10.5, color: colors.foreground },
   accessOptionTitleActive: { color: colors.primaryDeep },
   accessOptionCopy: { marginTop: 2, fontFamily: fonts.regular, fontSize: 8.5, lineHeight: 12, color: colors.mutedFg },

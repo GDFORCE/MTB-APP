@@ -56,6 +56,7 @@ export function normalizeTrial(raw: any): SponsorTrial {
           dropout: num(raw.recruitment.dropout),
           follow_up: num(raw.recruitment.follow_up),
           completed: num(raw.recruitment.completed),
+          ended: num(raw.recruitment.ended),
         }
       : undefined,
   };
@@ -73,8 +74,10 @@ function normalizeSiteTrial(raw: any): SponsorSiteTrial {
     status: trial.status,
     recruitmentStatus: text(raw?.recruitmentStatus || raw?.recruitment_status),
     piName: text(raw?.piName || raw?.pi_name),
+    piNames: (Array.isArray(raw?.pi_names) ? raw.pi_names : []).map((name: unknown) => text(name)).filter(Boolean),
     department: text(raw?.department),
     canChangeSite: raw?.can_change_site === true,
+    archivedBySiteAt: text(raw?.archived_by_site_at),
     piInvited: raw?.pi_invited === true,
     sitePatients: num(raw?.site_patients),
     piPatients: num(raw?.pi_patients),
@@ -91,7 +94,6 @@ export function normalizeSite(raw: any): SponsorSite {
   const rawTrials = Array.isArray(raw?.trials) ? raw.trials : [];
   const rawPis = Array.isArray(raw?.pis) ? raw.pis : [];
   const rawRecruitment = raw?.recruitment;
-  const accessType = text(raw?.accessType || raw?.access_type, "full");
   return {
     id: text(raw?.id || raw?._id || raw?.name, "site"),
     name: text(raw?.name || raw?.site_name, "Unnamed site"),
@@ -101,9 +103,6 @@ export function normalizeSite(raw: any): SponsorSite {
     state: text(raw?.state),
     department: text(raw?.department),
     hospitalType: text(raw?.hospitalType || raw?.hospital_type),
-    accessType: accessType === "restricted" || accessType === "view_only"
-      ? accessType
-      : "full",
     status: text(raw?.status, "Active"),
     pi: text(raw?.pi || raw?.pi_name),
     piId: text(raw?.piId || raw?.pi_id),
@@ -117,15 +116,16 @@ export function normalizeSite(raw: any): SponsorSite {
         email: text(pi?.email),
         phone: text(pi?.phone),
         department: text(pi?.department),
+        status: text(pi?.status),
+        inviteEndsAt: text(pi?.invite_ends_at),
+        canSendAgain: pi?.can_send_again === true,
       })),
     crc: text(raw?.crc || raw?.crc_name),
+    crcs: (Array.isArray(raw?.crc_names) ? raw.crc_names : [raw?.crc_name]).map((name: unknown) => text(name)).filter(Boolean),
     enrolled,
     target,
     enrollmentPct: Math.max(0, Math.min(100, pct)),
-    performanceScore: Math.max(
-      0,
-      Math.min(100, num(raw?.performanceScore ?? raw?.performance_score, pct)),
-    ),
+    performanceScore: known(raw?.performanceScore ?? raw?.performance_score),
     visitCompliance: known(raw?.visitCompliance ?? raw?.visit_compliance),
     adherencePct: known(raw?.adherencePct ?? raw?.adherence_pct),
     overdueVisits: num(raw?.overdueVisits ?? raw?.overdue_visits),
@@ -139,6 +139,7 @@ export function normalizeSite(raw: any): SponsorSite {
           dropout: num(rawRecruitment.dropout),
           follow_up: num(rawRecruitment.follow_up),
           completed: num(rawRecruitment.completed),
+          ended: num(rawRecruitment.ended),
         }
       : undefined,
     trials: rawTrials
@@ -172,15 +173,15 @@ export function normalizeDashboard(payload: any): SponsorDashboard {
   const capabilities = raw?.capabilities || {};
   return {
     portfolio: {
-      healthScore: num(portfolio.healthScore ?? portfolio.health_score),
+      healthScore: known(portfolio.healthScore ?? portfolio.health_score),
       status: text(portfolio.status, "On track"),
       activeTrials: num(portfolio.activeTrials ?? portfolio.active_trials),
       alerts: num(portfolio.alerts),
       enrolled: num(portfolio.enrolled ?? totals.subjects ?? totals.patients),
       target: num(portfolio.target),
       enrollmentPct: num(portfolio.enrollmentPct ?? portfolio.enrollment_pct),
-      compliancePct: num(portfolio.compliancePct ?? portfolio.compliance_pct),
-      adherencePct: num(portfolio.adherencePct ?? portfolio.adherence_pct),
+      compliancePct: known(portfolio.compliancePct ?? portfolio.compliance_pct),
+      adherencePct: known(portfolio.adherencePct ?? portfolio.adherence_pct),
       recruitment: {
         screened: num(portfolio?.recruitment?.screened),
         screen_fail: num(portfolio?.recruitment?.screen_fail),
@@ -190,6 +191,7 @@ export function normalizeDashboard(payload: any): SponsorDashboard {
         dropout: num(portfolio?.recruitment?.dropout),
         follow_up: num(portfolio?.recruitment?.follow_up),
         completed: num(portfolio?.recruitment?.completed),
+        ended: num(portfolio?.recruitment?.ended),
       },
     },
     totals: {
@@ -199,6 +201,7 @@ export function normalizeDashboard(payload: any): SponsorDashboard {
       pis: num(totals.pis ?? totals.principal_investigators),
     },
     trials,
+    lookingTrials: (Array.isArray(raw?.looking_trials) ? raw.looking_trials : []).map(normalizeTrial),
     sites,
     recentNotifications: notifications.map(normalizeNotification),
     capabilities: {

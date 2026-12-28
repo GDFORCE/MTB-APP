@@ -16,33 +16,46 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, TextInput,
-  ActivityIndicator, Modal, Animated, Switch, Platform, Share,
+  ActivityIndicator, Switch, Platform, Share,
   KeyboardAvoidingView,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, Search, UserPlus, Download, X, AlertTriangle, Mail, Phone,
+  RefreshCcw, Search, UserPlus, Download, X, AlertTriangle, Mail, Phone,
   Building2, Calendar, Clock, KeyRound, ShieldOff, UserCheck, UserX, Lock,
   ChevronRight, ShieldPlus,
 } from "lucide-react-native";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { api } from "@/src/api/client";
 import { BlurCard } from "@/src/components/BlurCard";
 import { CurrentPasswordInput } from "@/src/components/CurrentPasswordInput";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
+import { MenuButton } from "./_layout";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { indianMobileDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused, say } from "@/src/lib/messages";
+import { errorText } from "@/src/api/errorText";
+import { useAuth } from "@/src/auth/AuthContext";
+import { useLive } from "@/src/hooks/use-live";
+import { bypassApiCache } from "@/src/api/cache";
+import { inStatus, isStopped, noReset, ORG_SUSPENDED, orgSuspended, resetWords, signedIn, suspendWords, type Suspending } from "@/src/features/admin/words";
 
 const W = { w15: "rgba(255,255,255,0.15)", w20: "rgba(255,255,255,0.20)", w55: "rgba(255,255,255,0.55)", w70: "rgba(255,255,255,0.70)" };
 
 type LockInfo = { locked_until?: string; failed_attempts?: number; last_ip?: string; device?: string };
 type AdminUser = {
   id: string; email?: string; full_name?: string; role?: string; phone?: string;
-  organization?: string; status?: string; created_at?: string; avatar_initials?: string;
-  is_online?: boolean; last_login_at?: string; last_login?: string; pseudonymized?: boolean;
+  organization?: string; created_at?: string; avatar_initials?: string;
+  /** The one word shown everywhere, and what the account itself says ("Hospital suspended" / "Active"). */
+  status?: string; own_status?: string;
+  /** How long a password link sent now would work. */
+  link_lives?: string;
+  last_login_at?: string; pseudonymized?: boolean;
   lock_info?: LockInfo;
 };
 const EMPTY_USER_FORM = {
@@ -57,13 +70,13 @@ const ROLE_FILTERS: { key: string; label: string }[] = [
 const STATUS_FILTERS: { key: string; label: string }[] = [
   { key: "all", label: "All" }, { key: "Active", label: "Active" },
   { key: "Pending Verification", label: "Pending" }, { key: "Suspended", label: "Suspended" },
-  { key: "Locked", label: "Locked" },
+  { key: ORG_SUSPENDED, label: ORG_SUSPENDED }, { key: "Locked", label: "Locked" },
 ];
 /** Everyone is loaded and searched; only the drawing goes in steps, so a list of thousands stays quick. */
 const DRAW_STEP = 100;
-const CREATE_ROLES = ["sponsor", "cro", "smo", "site", "pi", "crc", "patient"];
+const CREATE_ROLES = ["sponsor", "cro", "smo", "site", "pi", "crc"];
 
-const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
+const errMsg = errorText;
 
 function statusColors(status?: string): { fg: string; bg: string } {
   switch (status) {
@@ -71,7 +84,7 @@ function statusColors(status?: string): { fg: string; bg: string } {
     case "Pending Verification": return { fg: C.warning, bg: "rgba(178,106,0,0.15)" };
     case "Suspended": return { fg: C.destructive, bg: "rgba(194,48,48,0.12)" };
     case "Locked": return { fg: C.warning, bg: "rgba(178,106,0,0.15)" };
-    default: return { fg: C.mutedFg, bg: C.surface };
+    default: return orgSuspended(status) ? { fg: C.warning, bg: "rgba(178,106,0,0.15)" } : { fg: C.mutedFg, bg: C.surface };
   }
 }
 function initialsOf(u: AdminUser): string {
@@ -96,7 +109,6 @@ function LockDetails({ info }: { info?: LockInfo }) {
 }
 
 export default function AdminUsers() {
-  const { open } = useAdminDrawer();
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -115,20 +127,6 @@ export default function AdminUsers() {
   const [unlockUser, setUnlockUser] = useState<AdminUser | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // ── Toast ──
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
-
   const load = useCallback(async () => {
     setError(null);
     try {
@@ -140,8 +138,9 @@ export default function AdminUsers() {
       setLoading(false);
     }
   }, []);
-  useEffect(() => { load(); }, [load]);
-  const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
+  useLive(load, 0);
+  useReconnect(load);
+  const onRefresh = async () => { setRefreshing(true); bypassApiCache(); await load(); setRefreshing(false); };
 
   // Global-search deep link: /admin/users?focus=<id> opens that exact record.
   const consumedFocus = useRef<string | null>(null);
@@ -159,7 +158,7 @@ export default function AdminUsers() {
         (u.email || "").toLowerCase().includes(q) ||
         (u.organization || "").toLowerCase().includes(q);
       const matchesRole = roleFilter === "all" || u.role === roleFilter;
-      const matchesStatus = statusFilter === "all" || (u.status || "Active") === statusFilter;
+      const matchesStatus = inStatus(u.status, statusFilter);
       return matchesSearch && matchesRole && matchesStatus;
     });
   }, [users, search, roleFilter, statusFilter]);
@@ -185,13 +184,14 @@ export default function AdminUsers() {
 
   const setStatus = async (u: AdminUser, status: "Active" | "Suspended") => {
     setBusy(true);
-    patchLocal(u.id, { status }); // optimistic
     try {
-      await api.patch(`/admin/users/${u.id}/status`, { status });
-      showToast(`${u.full_name || "User"} ${status === "Suspended" ? "suspended" : "activated"}`);
+      const res = await api.patch(`/admin/users/${u.id}/status`, { status });
+      patchLocal(u.id, { status: res.data?.status, own_status: res.data?.status });
+      const back = res.data?.status === "Pending Verification" ? " They have no password yet: send them a new link with Reset password." : "";
+      say(`${u.full_name || "User"} ${status === "Suspended" ? "suspended" : "activated"}.${back}`);
       await load();
     } catch (e) {
-      showToast(errMsg(e, "Couldn't update status"));
+      refused(errMsg(e, "Couldn't update status"));
       await load();
     } finally { setBusy(false); }
   };
@@ -201,9 +201,9 @@ export default function AdminUsers() {
     try {
       const res = await api.post(`/admin/users/${u.id}/reset-password`);
       const masked = res.data?.email;
-      showToast(masked ? `Password reset link sent to ${masked}` : "Password reset link sent");
+      say(masked ? `Password reset link sent to ${masked}` : "Password reset link sent");
     } catch (e) {
-      showToast(errMsg(e, "Couldn't reset password"));
+      refused(errMsg(e, "Couldn't reset password"));
     } finally { setBusy(false); }
   };
 
@@ -211,10 +211,10 @@ export default function AdminUsers() {
     setBusy(true);
     try {
       await api.post(`/admin/users/${u.id}/force-logout`);
-      patchLocal(u.id, { is_online: false });
-      showToast(`${u.full_name || "User"} signed out of all sessions`);
+      return true;
     } catch (e) {
-      showToast(errMsg(e, "Couldn't force logout"));
+      refused(errMsg(e, "Couldn't sign this person out. Please try again."));
+      return false;
     } finally { setBusy(false); }
   };
 
@@ -232,9 +232,9 @@ export default function AdminUsers() {
       } else {
         await Share.share({ message: csv, title: "users.csv" });
       }
-      showToast("User directory exported");
+      say("User directory exported");
     } catch (e) {
-      showToast(errMsg(e, "Export failed"));
+      refused(errMsg(e, "Export failed"));
     }
   };
 
@@ -248,7 +248,7 @@ export default function AdminUsers() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
         <Hero
-          onMenu={open} onRefresh={onRefresh}
+          onRefresh={onRefresh}
           onExport={exportCsv} onAdd={() => setAddOpen(true)} onAddAdmin={() => setAdminOpen(true)}
         />
 
@@ -326,43 +326,70 @@ export default function AdminUsers() {
       {/* Add user */}
       <AddUserSheet
         open={addOpen} onClose={() => setAddOpen(false)}
-        onCreated={(msg) => { showToast(msg); load(); }}
+        onCreated={(msg) => { say(msg); load(); }}
       />
 
       <AddAdminSheet
         open={adminOpen} onClose={() => setAdminOpen(false)}
-        onCreated={(msg) => { showToast(msg); load(); }}
+        onCreated={(msg) => { say(msg); load(); }}
       />
 
       {/* Unlock workflow */}
       <UnlockSheet
         user={unlockUser} onClose={() => setUnlockUser(null)}
-        onDone={(msg) => { setUnlockUser(null); showToast(msg); load(); }}
+        onDone={(msg) => { setUnlockUser(null); say(msg); load(); }}
       />
 
-      {asking ? (
+      {asking?.what === "suspend" ? <AskSuspend user={asking.user} onClose={() => setAsking(null)} onYes={() => { const { user } = asking; setAsking(null); void setStatus(user, "Suspended"); }} /> : asking ? (
         <BlurCard testID="ask-user" onBack={() => setAsking(null)}
-          icon={asking.what === "suspend" ? UserX : KeyRound} tone={asking.what === "suspend" ? C.destructive : C.primary}
-          title={asking.what === "suspend" ? `Suspend ${asking.user.full_name || "this person"}?` : `Reset the password of ${asking.user.full_name || "this person"}?`}
-          message={asking.what === "suspend" ? "They are signed out and cannot sign in until you activate them again." : "They get an email with a link to choose a new password."}
+          icon={KeyRound} title={`Reset the password of ${asking.user.full_name || "this person"}?`} message={resetWords(asking.user)}
           actions={[
-            { label: asking.what === "suspend" ? "Yes, suspend" : "Yes, send the link", tone: asking.what === "suspend" ? C.destructive : undefined,
-              go: () => { const { what, user } = asking; setAsking(null); void (what === "suspend" ? setStatus(user, "Suspended") : resetPassword(user)); } },
+            { label: "Yes, send the link", go: () => { const { user } = asking; setAsking(null); void resetPassword(user); } },
             { label: "Not now", go: () => setAsking(null) },
           ]} />
       ) : null}
-      <Toast text={toast} anim={toastAnim} />
     </View>
   );
 }
 
+// ── Before suspending ────────────────────────────────────────────────────────
+// How many patients the person looks after, and who will be asked to give them to a colleague: numbers only.
+function AskSuspend({ user, onClose, onYes }: { user: AdminUser; onClose: () => void; onYes: () => void }) {
+  const router = useRouter();
+  const [info, setInfo] = useState<Suspending | null>(null);
+  const [error, setError] = useState("");
+  const [again, setAgain] = useState(0);
+  useEffect(() => {
+    let on = true;
+    setError("");
+    bypassApiCache(1000);
+    api.get<Suspending>(`/admin/users/${user.id}/suspending`).then((r) => { if (on) setInfo(r.data); })
+      .catch((e) => { if (on) setError(errMsg(e, "Couldn't check this person's patients. Please try again.")); });
+    return () => { on = false; };
+  }, [user.id, again]);
+  const name = user.pseudonymized ? "This patient" : user.full_name || "This person";
+  const said = info ? suspendWords(name, info) : null;
+  return (
+    <BlurCard testID="ask-user" onBack={onClose} icon={UserX} tone={C.destructive} title={`Suspend ${user.pseudonymized ? "this patient" : user.full_name || "this person"}?`} error={error}
+      message={user.own_status === "Pending Verification" ? "They cannot sign in until you activate them again. The password link they got stops working." : "They are signed out and cannot sign in until you activate them again."}
+      actions={[
+        error ? { label: "Try again", go: () => setAgain((n) => n + 1) } : { label: "Yes, suspend", tone: C.destructive, disabled: !info, go: onYes },
+        ...(said?.noAdmin ? [{ label: "Change admin", go: () => { onClose(); router.push({ pathname: "/(app)/admin/organizations", params: { focus: info!.org_id! } }); } }] : []),
+        { label: "Not now", go: onClose },
+      ]}>
+      {!info && !error ? <ActivityIndicator color={C.primary} style={{ marginTop: 14 }} /> : null}
+      {said?.text ? <View testID="suspend-patients" style={st.askNote}><RNText style={st.askNoteTxt}>{said.text}</RNText></View> : null}
+    </BlurCard>
+  );
+}
+
 // ── Hero header ──────────────────────────────────────────────────────────────
-function Hero({ onMenu, onRefresh, onExport, onAdd, onAddAdmin }: { onMenu: () => void; onRefresh: () => void; onExport: () => void; onAdd: () => void; onAddAdmin: () => void }) {
+function Hero({ onRefresh, onExport, onAdd, onAddAdmin }: { onRefresh: () => void; onExport: () => void; onAdd: () => void; onAddAdmin: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>User management</RNText>
@@ -390,8 +417,12 @@ function Hero({ onMenu, onRefresh, onExport, onAdd, onAddAdmin }: { onMenu: () =
 function UserDetailSheet({ user, busy, onClose, onSuspend, onActivate, onReset, onForceLogout, onUnlock }: {
   user: AdminUser | null; busy: boolean; onClose: () => void;
   onSuspend: (u: AdminUser) => void; onActivate: (u: AdminUser) => void;
-  onReset: (u: AdminUser) => void; onForceLogout: (u: AdminUser) => void; onUnlock: (u: AdminUser) => void;
+  onReset: (u: AdminUser) => void; onForceLogout: (u: AdminUser) => Promise<boolean>; onUnlock: (u: AdminUser) => void;
 }) {
+  const { user: me } = useAuth();
+  const [out, setOut] = useState("");                  // signed out on all devices: this person
+  useEffect(() => { setOut(""); }, [user?.id]);
+  const why = user ? noReset(user) : "";
   return (
     <Sheet open={!!user} onClose={onClose} title="User details">
       {user && (
@@ -422,7 +453,7 @@ function UserDetailSheet({ user, busy, onClose, onSuspend, onActivate, onReset, 
           <InfoRow icon={Phone} label="Phone" value={user.phone || "—"} />
           <InfoRow icon={Building2} label="Organization" value={user.organization || "—"} />
           <InfoRow icon={Calendar} label="Registered" value={fmtDate(user.created_at)} />
-          <InfoRow icon={Clock} label="Last login" value={fmtDate(user.last_login_at || user.last_login)} />
+          <InfoRow icon={Clock} label="Last login" value={signedIn(user.last_login_at)} />
 
           {user.status === "Locked" && <LockDetails info={user.lock_info} />}
 
@@ -430,13 +461,16 @@ function UserDetailSheet({ user, busy, onClose, onSuspend, onActivate, onReset, 
             {user.status === "Locked" && (
               <ActionBtn label="Unlock account" icon={KeyRound} tone="warning" onPress={() => onUnlock(user)} disabled={busy} />
             )}
-            {user.status === "Active" || user.status === "Locked" ? (
+            {user.id === me?.id ? null : !isStopped(user) ? (
               <ActionBtn label="Suspend user" icon={UserX} tone="destructive" onPress={() => onSuspend(user)} disabled={busy} />
-            ) : user.status === "Suspended" ? (
+            ) : /^suspended$/i.test(user.own_status || user.status || "") ? (
               <ActionBtn label="Activate user" icon={UserCheck} tone="success" onPress={() => onActivate(user)} disabled={busy} />
             ) : null}
-            <ActionBtn label="Reset password" icon={KeyRound} tone="neutral" onPress={() => onReset(user)} disabled={busy} />
-            <ActionBtn label="Force logout" icon={ShieldOff} tone="neutral" onPress={() => onForceLogout(user)} disabled={busy} />
+            {why ? <View testID="no-reset" style={st.infoBanner}><RNText style={st.infoBannerTxt}>{why}</RNText></View>
+              : <ActionBtn label="Reset password" icon={KeyRound} tone="neutral" onPress={() => onReset(user)} disabled={busy} />}
+            <ActionBtn label="Force logout" icon={ShieldOff} tone="neutral" disabled={busy}
+              onPress={() => { const { id } = user; setOut(""); void onForceLogout(user).then((ok) => { if (ok) setOut(id); }); }} />
+            {out === user.id ? <View testID="signed-out" style={st.doneNote}><RNText style={st.doneNoteTxt}>Done. {user.full_name || "This person"} is signed out on all devices.</RNText></View> : null}
           </View>
         </View>
       )}
@@ -486,6 +520,7 @@ function AddUserSheet({ open, onClose, onCreated }: { open: boolean; onClose: ()
               </Pressable>
             ))}
           </View>
+          <RNText style={st.formNote}>Patients are added by their PI or CRC, in Add Patient.</RNText>
         </FormField>
         <FormField label="Organization"><Input value={form.organization} onChangeText={(v) => setForm({ ...form, organization: sanitizeOrgName(v) })} placeholder="Join existing or create new" /></FormField>
         <RNText style={st.formNote}>They get one email with a link to set their password. They need no invitation code.</RNText>
@@ -619,6 +654,7 @@ function Sheet({ open, onClose, title, children }: { open: boolean; onClose: () 
           </View>
         </KeyboardAvoidingView>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }
@@ -702,14 +738,6 @@ export function ErrorCard({ message, onRetry }: { message: string; onRetry: () =
 export function EmptyCard({ message }: { message: string }) {
   return <View style={[st.card, { marginTop: 8 }]}><RNText style={st.emptyText}>{message}</RNText></View>;
 }
-export function Toast({ text, anim }: { text: string; anim: Animated.Value }) {
-  if (text === "") return null;
-  return (
-    <Animated.View pointerEvents="none" style={[st.toast, { opacity: anim, transform: [{ translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] }]}>
-      <RNText style={st.toastTxt}>{text}</RNText>
-    </Animated.View>
-  );
-}
 
 export const st = StyleSheet.create({
   hero: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 40, borderBottomLeftRadius: 24, borderBottomRightRadius: 24 },
@@ -771,6 +799,10 @@ export const st = StyleSheet.create({
   infoLabel: { fontFamily: fonts.regular, fontSize: 11, color: C.mutedFg },
   infoValue: { fontFamily: fonts.medium, fontSize: 14, color: C.foreground, marginTop: 1 },
   infoBanner: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: "rgba(45,108,181,0.10)", borderRadius: 12, padding: 12, borderWidth: 1, borderColor: "rgba(45,108,181,0.25)" },
+  doneNote: { backgroundColor: "rgba(30,122,70,0.12)", borderRadius: 12, padding: 12 },
+  doneNoteTxt: { fontFamily: fonts.medium, fontSize: 13, color: C.success },
+  askNote: { alignSelf: "stretch", marginTop: 14, borderRadius: 12, padding: 12, backgroundColor: "rgba(178,106,0,0.12)" },
+  askNoteTxt: { fontFamily: fonts.medium, fontSize: 13, lineHeight: 19, color: C.warning },
   infoBannerTxt: { flex: 1, fontFamily: fonts.regular, fontSize: 12, color: C.foreground },
   lockCard: { backgroundColor: "rgba(178,106,0,0.10)", borderRadius: 12, padding: 12, borderWidth: 1, borderColor: "rgba(178,106,0,0.25)", gap: 3 },
   lockTitle: { fontFamily: fonts.semibold, fontSize: 13, color: C.foreground, marginBottom: 2 },
@@ -795,6 +827,4 @@ export const st = StyleSheet.create({
   confirmBtn: { paddingVertical: 14, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   confirmBtnTxt: { fontFamily: fonts.bold, fontSize: 15, color: C.primaryFg },
 
-  toast: { position: "absolute", left: 16, right: 16, bottom: 28, backgroundColor: C.foreground, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 16 },
-  toastTxt: { color: C.primaryFg, fontFamily: fonts.medium, fontSize: 13, textAlign: "center" },
 });

@@ -7,6 +7,8 @@ import { flowStyles as f } from "../common/FlowScreen";
 import { addVisit, dmyToIso, entryVisitsFor, inputKind, offPathVisits, removeVisit, setInput, type ProgramEnrolment, type ProgramRecord, type ProgramResult } from "./record";
 import { DateField, EnrolInput, ScheduleList } from "./RecordViews";
 import { isoToDmy } from "./timeline";
+import { deviceToday } from "./recordApi";
+import { stillToCome } from "./visitUpdate";
 
 export function ProgramEnrol({ enrolment, record, onRecord, canRecord, preview, previewError, renderPreview, onUnfinished }: {
   enrolment: ProgramEnrolment; record: ProgramRecord; onRecord: (r: ProgramRecord) => void; canRecord: boolean;
@@ -42,15 +44,18 @@ export function ProgramEnrol({ enrolment, record, onRecord, canRecord, preview, 
     {entry.waitingFor.length > 0 && <Text style={f.hint} testID="program-entry-waiting">
       {`Answer ${entry.waitingFor.map((i) => i.name || i.id).join(", ")} first: it decides which visits this patient has.`}
     </Text>}
-    {entry.visits.map((v) => <DateField key={v.id} label={`${v.name || v.id} date (if it has taken place)`}
+    {entry.visits.map((v) => <View key={v.id}><DateField label={`${v.name || v.id} date (if it has taken place)`}
       testID={`program-entry-${v.id}`} value={typed[v.id] ?? ""}
       onChange={(value) => {
         setTyped((t) => ({ ...t, [v.id]: value }));
         const iso = dmyToIso(value);
-        mark(v.id, !iso && !!value.trim());
+        const usable = !!iso && !stillToCome(iso, deviceToday());        // a visit cannot have taken place on a day to come
+        mark(v.id, !usable && !!value.trim());
         const without = removeVisit(record, v.id, 1);
-        onRecord(iso ? addVisit(without, v.id, iso, "done", 1) : without);
-      }} />)}
+        onRecord(iso && usable ? addVisit(without, v.id, iso, "done", 1) : without);
+      }} />
+      {!!stillToCome(dmyToIso(typed[v.id] ?? "") ?? "", deviceToday()) && <Text style={[f.error, { marginTop: 4 }]} testID="program-entry-ahead">
+        {stillToCome(dmyToIso(typed[v.id] ?? "") ?? "", deviceToday())}</Text>}</View>)}
     {enrolment.startInputs.map((spec) => <EnrolInput key={spec.id} spec={spec} saved={record.inputs[spec.id]?.[0]}
       onAnswer={(answer, open) => { mark(spec.id, open); onRecord(setInput(record, spec.id, answer)); }} />)}
     {!!previewError && (dateMissing && preview?.error

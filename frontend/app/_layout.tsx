@@ -1,14 +1,18 @@
 import { Stack, usePathname, useRouter, useSegments, type Href } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { LogBox, StatusBar, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import NetInfo from "@react-native-community/netinfo";
 import { CloudOff } from "lucide-react-native";
 import { useIconFonts } from "@/src/hooks/use-icon-fonts";
 import { useAppFonts } from "@/src/hooks/use-app-fonts";
 import { AuthProvider, useAuth } from "@/src/auth/AuthContext";
+import { TestBand } from "@/src/components/TestBand";
 import { StatusScreen } from "@/src/components/StatusScreen";
 import { NotificationsBridge } from "@/src/notifications/NotificationsBridge";
+import { StillThere } from "@/src/auth/StillThere";
+import { pageLeft, passwordAsked } from "@/src/auth/quiet";
 import { sessionJustEnded, signedOutShown } from "@/src/auth/signedOutReason";
 import { takeAfterSignIn, wantAfterSignIn } from "@/src/navigation/afterSignIn";
 import { isLinkScreen, setOnLinkScreen } from "@/src/navigation/linkScreens";
@@ -36,14 +40,14 @@ function RouterGuard() {
     if (first === "session-timeout") signedOutShown();
     if (!user && !inAuth && !isPublic) {
       wantAfterSignIn(pathname);
-      router.replace(sessionJustEnded() ? "/session-timeout" : "/(auth)/welcome");
+      router.replace(passwordAsked() ? "/(auth)/sign-in" : sessionJustEnded() ? "/session-timeout" : "/(auth)/welcome");
     }
     else if (user) {
       // route to the role dashboard if currently on auth screens (covers empty segments too)
       // A signed-in person who forgot their current password resets it from Change Password, or opens the emailed link.
       if (inAuth && !["forgot-password", "reset-password"].includes((segments as string[])[1])) {
         const role = user.role;
-        const wanted = takeAfterSignIn();
+        const wanted = pageLeft(user.id) || takeAfterSignIn();
         if (wanted) router.replace(wanted as Href);
         else if ((role as string) === "admin") router.replace("/(app)/admin");
         else if (role === "patient") router.replace("/(app)/patient/dashboard");
@@ -84,6 +88,12 @@ function OfflineOverlay() {
   );
 }
 
+/** Held sideways, a phone has its camera at the side: every page stays clear of it (owner, 2026-12-28, no. 318). */
+function BesideCamera({ children }: { children: React.ReactNode }) {
+  const { left, right } = useSafeAreaInsets();
+  return <View style={{ flex: 1, paddingLeft: left, paddingRight: right, backgroundColor: colors.background }}>{children}</View>;
+}
+
 export default function RootLayout() {
   const [loaded, error] = useIconFonts();
   const [fontsLoaded, fontsError] = useAppFonts();
@@ -95,14 +105,10 @@ export default function RootLayout() {
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
       <RouterGuard />
       <NotificationsBridge />
-      <View style={styles.app}>
-        <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }} />
+      <StillThere>
+        <BesideCamera><TestBand><Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }} /></TestBand></BesideCamera>
         <OfflineOverlay />
-      </View>
+      </StillThere>
     </AuthProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  app: { flex: 1 },
-});

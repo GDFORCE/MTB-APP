@@ -108,7 +108,6 @@ def _cleanup():
         await db.notification_deliveries.delete_many({'run_id': RUN_ID})
         await db.notification_deliveries.delete_many({'message': {'$regex': RUN_ID}})
         await db.admin_delegations.delete_many({'reason': {'$regex': RUN_ID}})
-        await db.org_delegation_requests.delete_many({'org_name': {'$regex': RUN_ID}})
         await db.emergency_requests.delete_many({'reason_text': {'$regex': RUN_ID}})
         await db.emergency_sessions.delete_many({'id': {'$in': _extra_cleanup_ids['sessions']}})
         await db.broadcast_messages.delete_many({'subject': {'$regex': RUN_ID}})
@@ -131,6 +130,8 @@ def _cleanup():
         # remove the test terms versions and restore the seeded active ones;
         # dropping the app_content docs lets /api/legal lazily re-seed defaults
         await db.terms_versions.delete_many(
+            {'version': {'$regex': f'^{TERMS_TEST_MAJOR}\\.'}})
+        await db.terms_acceptances.delete_many(
             {'version': {'$regex': f'^{TERMS_TEST_MAJOR}\\.'}})
         await db.app_content.delete_many({'key': {'$in': ['terms', 'privacy']}})
         for doc_type in ('ToS', 'Privacy'):
@@ -181,7 +182,6 @@ GUARDED_GET_PATHS = [
     '/api/admin/terms/acceptances',
     '/api/admin/reports/recent',
     '/api/admin/delegations',
-    '/api/admin/org-delegation-requests',
     '/api/admin/messages',
     '/api/admin/messages/recipient-count',
     '/api/admin/emergency/requests',
@@ -220,10 +220,19 @@ class TestAdminUsers:
         patient = actors['patient'][0]
         async def flow():
             async with make_client() as cli:
-                r = await cli.get('/api/admin/users',
-                                  headers=actors['admin1'][1],
-                                  params={'search': patient['email']})
-                assert r.status_code == 200, r.text
+                await server.db.users.update_one({'id': patient['id']}, {'$set': {
+                    'profile': {'dob': '1980-01-01', 'gender': 'female', 'age': 46}}})
+                # Asking for a patient's own name or email must not confirm that they take part in a study.
+                for own in (patient['email'], patient['full_name']):
+                    r = await cli.get('/api/admin/users', headers=actors['admin1'][1], params={'search': own})
+                    assert r.status_code == 200 and not [u for u in r.json() if u['role'] == 'patient'], r.text
+                staff = actors['pi'][0]['email']
+                r = await cli.get('/api/admin/users', headers=actors['admin1'][1], params={'search': staff})
+                assert staff in [u['email'] for u in r.json()]
+                one = await cli.get(f"/api/admin/users/{patient['id']}", headers=actors['admin1'][1])
+                assert one.status_code == 200 and '1980' not in one.text and 'profile' not in one.json()
+                r = await cli.get('/api/admin/users', headers=actors['admin1'][1])
+                assert r.status_code == 200 and '1980-01-01' not in r.text
                 rows = [u for u in r.json() if u['id'] == patient['id']]
                 assert rows, 'patient not found in admin user list'
                 masked = rows[0]
@@ -438,11 +447,11 @@ class TestAdminUsers:
                                          json={'token': token3, 'new_password': NEW_PW})
                 assert revoked.status_code == 400, revoked.text
                 latest = await cli.post('/api/auth/password-reset-link',
-                                        json={'token': token4, 'new_password': NEW_PW})
+                                        json={'token': token4, 'new_password': NEW_PW + '7'})
                 assert latest.status_code == 200, latest.text
                 # force-logout still invalidates a fresh session token
                 good2 = await cli.post('/api/auth/login', json={
-                    'email': victim['email'], 'password': NEW_PW})
+                    'email': victim['email'], 'password': NEW_PW + '7'})
                 assert good2.status_code == 200, good2.text
                 fresh_h = {'Authorization': f"Bearer {good2.json()['access_token']}"}
                 r5 = await cli.post(f"/api/admin/users/{victim['id']}/force-logout", headers=h)
@@ -798,17 +807,17 @@ class TestAdminAlerts:
             await server.db.system_alerts.insert_one({
                 'id': aid, 'type': 'OTP failure',
                 'description': f'OTP failed for run {RUN_ID}',
-                'affected': patient['email'], 'severity': 'high',
+                'affected': patient['email'], 'person_id': actors['pi'][0]['id'], 'notice': 'Please send it again.', 'severity': 'high',
                 'status': 'open', 'timestamp': server.now()})
             async with make_client() as cli:
                 r0 = await cli.get('/api/admin/alerts', headers=h, params={'status': 'open'})
-                assert any(a['id'] == aid for a in r0.json())
-                r1 = await cli.post(f'/api/admin/alerts/{aid}/retry', headers=h)
-                assert r1.status_code == 200, r1.text
+                shown = next(a for a in r0.json() if a['id'] == aid)
+                assert shown['can_tell'] and patient['email'] not in r0.text
+                assert (await cli.post(f'/api/admin/alerts/{aid}/retry', headers=h)).status_code == 404
                 r2 = await cli.post(f'/api/admin/alerts/{aid}/notify-user', headers=h)
                 assert r2.status_code == 200, r2.text
-                r3 = await cli.post(f'/api/admin/alerts/{aid}/escalate', headers=h)
-                assert r3.status_code == 200 and r3.json()['severity'] == 'critical'
+                assert (await cli.post(f'/api/admin/alerts/{aid}/notify-user', headers=h)).status_code == 409      # once
+                assert (await cli.post(f'/api/admin/alerts/{aid}/escalate', headers=h)).status_code == 404
                 r4 = await cli.post(f'/api/admin/alerts/{aid}/resolve', headers=h,
                                     json={'note': 'SMS provider restored'})
                 assert r4.status_code == 200, r4.text
@@ -818,8 +827,7 @@ class TestAdminAlerts:
                 # resolving twice is refused
                 again = await cli.post(f'/api/admin/alerts/{aid}/resolve', headers=h, json={})
                 assert again.status_code == 400, again.text
-                for action in ('admin.alert_retry', 'admin.alert_notify_user',
-                               'admin.alert_escalate', 'admin.alert_resolve'):
+                for action in ('admin.alert_notify_user', 'admin.alert_resolve'):
                     audit = await server.db.audit_logs.find_one(
                         {'action': action, 'target_id': aid})
                     assert audit, f'{action} must be audited'
@@ -990,7 +998,7 @@ class TestAdminInvitations:
 
 # ── Terms & privacy versions ─────────────────────────────────────────────────
 class TestAdminTerms:
-    def test_publish_supersede_and_force_reacceptance(self, actors):
+    def test_publish_supersede_and_ask_everyone(self, actors):
         h = actors['admin1'][1]
         patient, patient_h = actors['patient']
         v1 = f'{TERMS_TEST_MAJOR}.0'
@@ -1005,23 +1013,34 @@ class TestAdminTerms:
                 bad = await cli.post('/api/admin/terms/versions', headers=h, json={
                     'type': 'ToS', 'version': 'abc', 'content': 'x'})
                 assert bad.status_code == 400, bad.text
-                # publish with forced re-acceptance
+                before = await server.db.users.find_one({'id': patient['id']}, {'_id': 0})
+                assert (await cli.get('/api/auth/new-terms', headers=patient_h)).json() == []
+                # publishing asks everyone; nobody's earlier acceptance is touched
                 r = await cli.post('/api/admin/terms/versions', headers=h, json={
                     'type': 'ToS', 'version': v1,
                     'content': f'Updated terms for run {RUN_ID}.',
-                    'changeSummary': f'Test update {RUN_ID}',
-                    'forceReacceptance': True})
+                    'changeSummary': f'Test update {RUN_ID}'})
                 assert r.status_code == 200, r.text
                 j = r.json()
                 assert j['status'] == 'active'
-                assert j['reacceptance_required'] >= 1
+                assert j['asked'] >= 1
                 # the previous active ToS is superseded; only one active remains
                 actives = await server.db.terms_versions.count_documents(
                     {'type': 'ToS', 'status': 'active'})
                 assert actives == 1
-                # the patient's acceptance was cleared → must re-accept
                 fresh = await server.db.users.find_one({'id': patient['id']}, {'_id': 0})
-                assert 'terms_accepted_at' not in fresh
+                assert fresh['terms_accepted_at'] == before['terms_accepted_at']
+                asked = (await cli.get('/api/auth/new-terms', headers=patient_h)).json()
+                assert [(a['id'], a['version'], a['what_is_new']) for a in asked] == [(j['id'], v1, f'Test update {RUN_ID}')]
+                assert asked[0]['content'] == f'Updated terms for run {RUN_ID}.'
+                # accepted once, the earlier acceptance stays in the history
+                for _ in range(2):
+                    ok = await cli.post(f"/api/auth/new-terms/{j['id']}/accept", headers=patient_h)
+                    assert ok.status_code == 200, ok.text
+                assert (await cli.get('/api/auth/new-terms', headers=patient_h)).json() == []
+                acc = [a for a in (await cli.get('/api/admin/terms/acceptances', headers=h)).json()
+                       if a['user_id'] == patient['id']]
+                assert [a['version'] for a in acc] == [v1, before['terms_version']], acc
                 # same version again → 400 (must be strictly greater)
                 dup = await cli.post('/api/admin/terms/versions', headers=h, json={
                     'type': 'ToS', 'version': v1, 'content': 'y'})
@@ -1036,7 +1055,9 @@ class TestAdminTerms:
                 assert pe.status_code == 200, pe.text
                 audit = await server.db.audit_logs.find_one(
                     {'action': 'admin.terms_publish', 'target_id': j['id']})
-                assert audit and audit.get('forceReacceptance') is True
+                assert audit
+                # a wording corrected in place asks nobody again
+                assert (await cli.get('/api/auth/new-terms', headers=patient_h)).json() == []
         run(flow())
 
 
@@ -1060,7 +1081,7 @@ class TestAdminReports:
                 assert dl.content.startswith(b'%PDF')
                 # patient PII never appears in a users report
                 r2 = await cli.post('/api/admin/reports/generate', headers=h,
-                                    json={'type': 'users', 'format': 'xlsx'})
+                                    json={'type': 'users', 'format': 'xlsx', 'why': {'reason': 'monitor'}})
                 rep2 = r2.json()
                 _extra_cleanup_ids['reports'].append((rep2['id'], rep2['key']))
                 dl2 = await cli.get(f"/api/admin/reports/{rep2['id']}/download", headers=h)
@@ -1133,83 +1154,6 @@ class TestAdminDelegations:
                     audit = await server.db.audit_logs.find_one(
                         {'action': action, 'target_id': d['id']})
                     assert audit, f'{action} must be audited'
-        run(flow())
-
-    def test_org_trial_creation_request_approve_and_reject(self, actors):
-        h = actors['admin1'][1]
-        requester = actors['pi'][0]
-
-        async def flow():
-            async with make_client() as cli:
-                approved_org = {
-                    'id': str(uuid.uuid4()),
-                    'name': f'ADM-DELEGATE-SITE-{RUN_ID}',
-                    'type': 'site',
-                    'trial_creation_delegated': False,
-                    'created_at': server.now(),
-                }
-                rejected_org = {
-                    'id': str(uuid.uuid4()),
-                    'name': f'ADM-DELEGATE-SMO-{RUN_ID}',
-                    'type': 'smo',
-                    'trial_creation_delegated': False,
-                    'created_at': server.now(),
-                }
-                await server.db.organizations.insert_many([approved_org, rejected_org])
-                requests = [{
-                    'id': str(uuid.uuid4()), 'org_id': approved_org['id'],
-                    'org_name': approved_org['name'], 'requested_by': requester['id'],
-                    'requester_name': requester['full_name'],
-                    'reason': f'Site needs delegated trial creation {RUN_ID}',
-                    'status': 'pending', 'created_at': server.now(),
-                }, {
-                    'id': str(uuid.uuid4()), 'org_id': rejected_org['id'],
-                    'org_name': rejected_org['name'], 'requested_by': requester['id'],
-                    'requester_name': requester['full_name'],
-                    'reason': f'SMO request for review {RUN_ID}',
-                    'status': 'pending', 'created_at': server.now(),
-                }]
-                await server.db.org_delegation_requests.insert_many(requests)
-
-                listed = await cli.get(
-                    '/api/admin/org-delegation-requests?status=pending', headers=h)
-                assert listed.status_code == 200, listed.text
-                ids = {row['id'] for row in listed.json()}
-                assert requests[0]['id'] in ids and requests[1]['id'] in ids
-
-                approved = await cli.post(
-                    f"/api/admin/org-delegation-requests/{requests[0]['id']}/approve",
-                    headers=h, json={'reason': 'Verified operating controls'})
-                assert approved.status_code == 200, approved.text
-                assert approved.json()['status'] == 'approved'
-                approved_fresh = await server.db.organizations.find_one(
-                    {'id': approved_org['id']}, {'_id': 0})
-                assert approved_fresh['trial_creation_delegated'] is True
-
-                duplicate = await cli.post(
-                    f"/api/admin/org-delegation-requests/{requests[0]['id']}/reject",
-                    headers=h, json={'reason': 'Too late'})
-                assert duplicate.status_code == 400, duplicate.text
-
-                rejected = await cli.post(
-                    f"/api/admin/org-delegation-requests/{requests[1]['id']}/reject",
-                    headers=h, json={'reason': 'Required controls are incomplete'})
-                assert rejected.status_code == 200, rejected.text
-                rejected_fresh = await server.db.organizations.find_one(
-                    {'id': rejected_org['id']}, {'_id': 0})
-                assert rejected_fresh['trial_creation_delegated'] is False
-
-                for action, request in (
-                    ('admin.org_delegation_approved', requests[0]),
-                    ('admin.org_delegation_rejected', requests[1]),
-                ):
-                    audit = await server.db.audit_logs.find_one({
-                        'action': action, 'target_id': request['id']})
-                    assert audit, f'{action} must be audited'
-                note = await server.db.notifications.find_one({
-                    'user_id': requester['id'],
-                    'title': {'$regex': 'Trial creation request'}})
-                assert note, 'requester must be notified of the decision'
         run(flow())
 
 

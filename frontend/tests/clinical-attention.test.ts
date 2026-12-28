@@ -26,21 +26,17 @@ test("most urgent first, one row per patient", () => {
   assert.equal(summary, "1 closing today  ·  3 overdue  ·  2 questions  ·  1 today");
 });
 
-test("trial access comes after every patient, one row each", () => {
-  const access = (type: string, id: string, org: string, title: string): any =>
-    ({ id, type, title, subtitle: org, due: null, trial_id: `trial-${id}`, priority: "high" });
+test("a request to invite somebody comes after every patient, one row each", () => {
   const { rows, total, summary } = attentionRows([
-    access("trial_access_request", "1", "Sunrise SMO", "Asks to open CG03"),
-    access("trial_access_allowed", "2", "City Hospital", "Allowed you to open T5"),
+    { id: "r", type: "team_request", title: "Dr. Meera Iyer wants to invite Priya Nair", subtitle: "Study Coordinator, for SC-101", due: null, request_id: "7", priority: "high" } as any,
     task("visit_today", "D", "Today: Week 8", { due_label: "Window open" }),
   ]);
-  assert.deepEqual(rows.map((r) => [r.kind, r.subject, r.when, r.patientId, r.trialId]), [
+  assert.deepEqual(rows.map((r) => [r.kind, r.subject, r.when, r.patientId, r.requestId]), [
     ["visit_today", "D", "Window open", "D", undefined],
-    ["trial_access_request", "Sunrise SMO", "Answer needed", "", "trial-1"],
-    ["trial_access_allowed", "City Hospital", "New", "", "trial-2"],
+    ["team_request", "Dr. Meera Iyer wants to invite Priya Nair", "Answer needed", "", "7"],
   ]);
-  assert.equal(total, 3);
-  assert.equal(summary, "1 today  ·  2 trial access");
+  assert.equal(total, 2);
+  assert.equal(summary, "1 today  ·  1 request");
 });
 
 test("messages and schedule reviews are left out", () => {

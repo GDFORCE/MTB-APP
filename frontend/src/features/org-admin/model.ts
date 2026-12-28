@@ -1,4 +1,5 @@
 // What the Organization admin page and the team page say about people and trials. No screen code, so it can be tested.
+import { studyState } from "../patient/studyState.ts";
 import type { OrgMember, OrgSubject, OrgTrial } from "../../components/org-admin-kit";
 
 const ROLES: Record<string, { one: string; many: string }> = {
@@ -11,9 +12,9 @@ export const roleOne = (role: string) => ROLES[role]?.one ?? role.toUpperCase();
 export const roleMany = (role: string) => ROLES[role]?.many ?? role.toUpperCase();
 
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-/** "3 patients and 1 waiting patient invitation"; empty when there is nothing to hand over. */
+/** "3 patients and 1 waiting invitation"; empty when there is nothing to hand over. */
 export const looksAfter = ({ patients, waiting }: { patients: number; waiting: number }) =>
-  [patients && plural(patients, "patient"), waiting && plural(waiting, "waiting patient invitation")].filter(Boolean).join(" and ");
+  [patients && plural(patients, "patient"), waiting && plural(waiting, "waiting invitation")].filter(Boolean).join(" and ");
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1).replace(/_/g, " ");
 
 export const initials = (name: string) => name.replace(/^(Dr|Mr|Mrs|Ms)\.?\s+/i, "").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]).join("").toUpperCase() || "?";
@@ -48,6 +49,21 @@ export function findMembers(members: OrgMember[], { text, role, site }: { text: 
 export const trialState = (t: OrgTrial) => t.archived ? "archived" : (t.status || "active").toLowerCase();
 export const stateText = (state: string) => capital(state);
 
+/** The question before "Archive": it counts only for this organization (owner, 2026-12-28). */
+export function archiveQuestion(t: OrgTrial, orgName: string, kind: "site" | "smo" | "sponsor") {
+  const n = t.ownEnrolled || 0;
+  return {
+    title: `Archive ${t.protocol_id || t.title || "this trial"} for ${orgName || "your organization"}?`,
+    message: kind === "sponsor"
+      ? "It is archived only for your organization. The hospitals go on with their patients until they archive it themselves. To end the study, set it to Completed or Terminated instead: no hospital can then add new patients."
+      : `${n ? `${n === 1 ? "1 patient" : `${n} patients`} of your ${kind === "smo" ? "organization" : "hospital"} ${n === 1 ? "is" : "are"} enrolled: their visits can no longer be recorded until you bring it back. ` : ""}Other hospitals and the sponsor are not affected.`,
+  };
+}
+/** The patients one hospital of an SMO treats in a trial, and the line about those of no clear hospital. */
+export const patientsAt = (t: OrgTrial, hospital: string) => t.enrolledAt?.[hospital] || 0;
+export const unclearText = (t: OrgTrial) => t.unclearHospital
+  ? `${plural(t.unclearHospital, "patient")} of this trial ${t.unclearHospital === 1 ? "has" : "have"} no clear hospital: check their PI and coordinator` : "";
+
 export function trialGroups(trials: OrgTrial[]) {
   const full = trials.filter((t) => t.accessLevel === "full");
   return {
@@ -73,6 +89,6 @@ export const enrolledText = (t: OrgTrial) => t.ownPatientsOnly ? `${plural(t.enr
 /** "3 active · 1 completed": the patients' states as saved, never worked out. */
 export function subjectCounts(subjects: OrgSubject[]): string {
   const n = new Map<string, number>();
-  for (const s of subjects) { const key = (s.status || "no status").toLowerCase(); n.set(key, (n.get(key) || 0) + 1); }
-  return [...n].sort((a, b) => b[1] - a[1]).map(([key, count]) => `${count} ${key.replace(/_/g, " ")}`).join(" · ");
+  for (const s of subjects) { const key = s.status ? studyState(s.status).label.toLowerCase() : "no status"; n.set(key, (n.get(key) || 0) + 1); }
+  return [...n].sort((a, b) => b[1] - a[1]).map(([key, count]) => `${count} ${key}`).join(" · ");
 }

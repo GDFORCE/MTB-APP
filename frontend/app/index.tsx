@@ -1,12 +1,13 @@
 import { Redirect, type Href } from "expo-router";
 import { useAuth } from "@/src/auth/AuthContext";
+import { passwordAsked } from "@/src/auth/quiet";
 import { View, ActivityIndicator } from "react-native";
 import { colors } from "@/src/theme/tokens";
 
 export default function Index() {
   const { user, loading } = useAuth();
   if (loading) return <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.background }}><ActivityIndicator color={colors.primary} /></View>;
-  if (!user) return <Redirect href="/(auth)/welcome" />;
+  if (!user) return <Redirect href={passwordAsked() ? "/(auth)/sign-in" : "/(auth)/welcome"} />;
   const r = user.role;
   // Platform admins land in the admin portal (role guarded by /(app)/admin/_layout).
   // Compared as string because the frontend User.role type doesn't enumerate 'admin'.

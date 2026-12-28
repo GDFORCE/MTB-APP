@@ -2,7 +2,7 @@ import React, { useCallback, useState } from "react";
 import { View, ScrollView, StyleSheet, Pressable, ActivityIndicator } from "react-native";
 import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
-import { Check, Calendar as CalIcon, Building2, Phone, Home } from "lucide-react-native";
+import { Check, Calendar as CalIcon, Building2 } from "lucide-react-native";
 import { colors, spacing, radii, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small, Card } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
@@ -11,7 +11,8 @@ import { errorText } from "@/src/api/errorText";
 import { activeTrialId, fetchMyTrials } from "@/src/features/patient/myTrials";
 import { fetchMyVisits } from "@/src/features/brief/patientVisits";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
-import { journey, visitDays, visitStatus } from "@/src/features/patient/visitStatus";
+import { journey, lateAndNext, visitDays, visitStatus } from "@/src/features/patient/visitStatus";
+import { PlaceLine } from "@/src/features/patient/components/PlaceLine";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
@@ -47,8 +48,7 @@ export default function MyTrial() {
   useLive(load);
   useReconnect(load);
 
-  const next = [...visits].filter(v => v.status === "upcoming" || v.status === "scheduled")
-    .sort((a, b) => String(a.scheduled_date || "").localeCompare(String(b.scheduled_date || "")))[0];
+  const { next } = lateAndNext(visits);
   const { pct, text: progress } = journey(visits, undated);
   const trialLine = trial ? [trial.protocol_id, trial.condition].filter(Boolean).join(" · ") : "";
 
@@ -61,11 +61,11 @@ export default function MyTrial() {
         <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
             <Eyebrow color={colors.white}>Your journey</Eyebrow>
-            {!loading && <Body weight="700" color={colors.primaryFg}>{pct}%</Body>}
+            {!loading && !(error && !visits.length) && <Body weight="700" color={colors.primaryFg}>{pct}%</Body>}
           </View>
           <View style={s.barTrack}><View style={[s.barFill, { width: `${pct}%` }]} /></View>
           <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 8 }}>
-            <Small color={colors.white}>{progress || (loading ? "Loading your visits…" : "Schedule pending")}</Small>
+            <Small color={colors.white}>{progress || (loading ? "Loading your visits…" : error ? "Not loaded yet" : "Schedule pending")}</Small>
             {next && <Small color={colors.white}>Next · {next.name}</Small>}
           </View>
         </LinearGradient>
@@ -100,12 +100,7 @@ export default function MyTrial() {
           const done = v.status === "completed";
           const status = visitStatus(v);
           const days = visitDays(v) || formatVisitTiming(v, "");
-          const isNext = v.status === "upcoming" || v.due;
-          const type = String(v.visit_type || v.type || v.location_type || v.name || "").toLowerCase();
-          const isPhone = type.includes("tele") || type.includes("phone") || type.includes("remote");
-          const isHome = type.includes("home");
-          const Icon = isPhone ? Phone : isHome ? Home : Building2;
-          const locationLabel = isPhone ? "Telephonic" : isHome ? "Home visit" : (v.site || "Study site");
+          const isNext = status.label === "Due";
           return (
             <Pressable key={v.id} testID={`visit-${v.visit_number}`} onPress={() => router.push({ pathname: "/(app)/patient/visit-detail", params: { id: v.id } })} style={{ flexDirection: "row", gap: 10, marginBottom: 10 }}>
               <View style={s.spineWrap}>
@@ -121,10 +116,11 @@ export default function MyTrial() {
                     <Small color={status.color} weight="700">{status.label}</Small>
                   </View>
                 </View>
+                {!!v.what && <Small color={colors.mutedFg}>{v.what}</Small>}
                 {!!days && <Small color={colors.mutedFg}>{days}</Small>}
-                <View style={{ flexDirection: "row", gap: 12, marginTop: 4 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", columnGap: 12, marginTop: 4 }}>
                   <Small><CalIcon size={11} color={colors.mutedFg} /> {v.scheduled_date ? formatIsoCalendarDate(v.scheduled_date) : "Date pending"}</Small>
-                  <Small><Icon size={11} color={colors.mutedFg} /> {locationLabel}</Small>
+                  <PlaceLine visit={v} />
                 </View>
               </Card>
             </Pressable>

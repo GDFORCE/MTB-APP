@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from "react";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Linking,
@@ -26,7 +27,8 @@ import { Body, Button, Card, Small } from "@/src/components/ui";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
 import { HandoverSheet } from "@/src/features/org-admin/HandoverSheet";
-import { sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
+import { useOrgContext } from "@/src/components/org-admin-kit";
+import { NAME_MAX, nameProblem, sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
 
 type Member = {
   id: string;
@@ -37,6 +39,8 @@ type Member = {
   designation?: string;
   profile?: { designation?: string };
   organization?: string;
+  /** The hospitals, for people of an SMO. */
+  works_at?: string;
   avatar_initials?: string;
   is_online?: boolean;
   status?: string;
@@ -96,9 +100,13 @@ export default function TeamMemberDetail() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState(false);
+  const { orgType } = useOrgContext();
 
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
+    setLoading(true);
     (async () => {
       try {
         const response = await api.get<TeamPayload>("/team");
@@ -110,13 +118,14 @@ export default function TeamMemberDetail() {
           designation: raw.designation || raw.profile?.designation,
         } : null;
         if (!alive) return;
+        setFailed(false);
         setMember(selected);
         setTeamCaps(Array.isArray(payload) ? {} : payload.capabilities || {});
         if (selected) {
           setForm(formOf(selected));
         }
       } catch {
-        if (alive) setError("Couldn't load this organization member.");
+        if (alive) setFailed(true);
       } finally {
         if (alive) setLoading(false);
       }
@@ -124,7 +133,8 @@ export default function TeamMemberDetail() {
     return () => {
       alive = false;
     };
-  }, [id]);
+  }, [attempt, id]);
+  useReconnect(useCallback(() => { if (failed) setAttempt((n) => n + 1); }, [failed]));
 
   const canEdit = Boolean(
     member?.capabilities?.can_edit ?? teamCaps.can_edit_members,
@@ -193,6 +203,12 @@ export default function TeamMemberDetail() {
         <View style={s.loading}>
           <ActivityIndicator color={colors.primary} />
         </View>
+      ) : failed ? (
+        <View testID="member-not-loaded" style={s.loading}>
+          <Body weight="700">Couldn’t load this person</Body>
+          <Small style={s.notFoundText}>Check your internet and try again.</Small>
+          <Button testID="member-try-again" onPress={() => setAttempt((n) => n + 1)} style={s.tryAgain}>Try again</Button>
+        </View>
       ) : !member ? (
         <View style={s.loading}>
           <Body weight="700">Member not found</Body>
@@ -241,12 +257,16 @@ export default function TeamMemberDetail() {
                   icon={UserRound}
                   label="Full name"
                   value={form.full_name}
+                  testID="member-name"
+                  maxLength={NAME_MAX}
+                  problem={nameProblem(form.full_name)}
                   onChangeText={(value) => setForm((current) => ({ ...current, full_name: sanitizeName(value) }))}
                 />
                 <EditableRow
                   icon={ShieldCheck}
                   label="Designation"
                   value={form.designation}
+                  maxLength={NAME_MAX}
                   onChangeText={(value) => setForm((current) => ({ ...current, designation: sanitizeDesignation(value) }))}
                 />
                 <EditableRow
@@ -264,7 +284,8 @@ export default function TeamMemberDetail() {
                 {member.designation ? <DetailRow icon={ShieldCheck} label="Designation" value={member.designation} /> : null}
                 <DetailRow icon={Mail} label="Email" value={member.email} />
                 <DetailRow icon={Phone} label="Phone" value={member.phone} />
-                <DetailRow icon={Building2} label="Organization" value={member.organization} last />
+                <DetailRow icon={Building2} label="Organization" value={member.organization} last={!member.works_at} />
+                {member.works_at ? <DetailRow icon={Building2} label="Works at" value={member.works_at} last /> : null}
               </>
             )}
           </Card>
@@ -286,7 +307,7 @@ export default function TeamMemberDetail() {
               testID="member-save"
               onPress={() => void save()}
               loading={saving}
-              disabled={!form.full_name.trim()}
+              disabled={form.full_name.trim().length < 2}
               style={s.saveButton}
             >
               Save
@@ -304,7 +325,7 @@ export default function TeamMemberDetail() {
       {removing && member ? (
         <HandoverSheet
           name={member.full_name || member.email || "This member"} path={`/team/${member.id}`} onClose={() => setRemoving(false)}
-          leaving={{ title: `Remove ${member.full_name || member.email || "this member"}?`, button: "Remove",
+          leaving={{ title: `Remove ${member.full_name || member.email || "this member"}?`, button: "Remove", kind: orgType,
             message: "They are signed out and can no longer use the app. Their work stays in the records." }}
           onDone={() => router.back()}
         />
@@ -330,9 +351,10 @@ function DetailRow({ icon: Icon, label, value, last }: {
   );
 }
 
-function EditableRow({ icon: Icon, label, ...props }: {
+function EditableRow({ icon: Icon, label, problem, ...props }: {
   icon: React.ComponentType<{ size?: number; color?: string }>;
   label: string;
+  problem?: string;
 } & React.ComponentProps<typeof TextInput>) {
   return (
     <View style={s.editRow}>
@@ -342,8 +364,9 @@ function EditableRow({ icon: Icon, label, ...props }: {
         <TextInput
           {...props}
           placeholderTextColor={colors.mutedFg}
-          style={s.input}
+          style={[s.input, !!problem && { borderColor: colors.destructive }]}
         />
+        {problem ? <Small testID={`${props.testID}-problem`} color={colors.destructive} style={{ marginTop: 4 }}>{problem}</Small> : null}
       </View>
     </View>
   );
@@ -352,6 +375,7 @@ function EditableRow({ icon: Icon, label, ...props }: {
 const s = StyleSheet.create({
   loading: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.xl },
   notFoundText: { textAlign: "center", marginTop: 5 },
+  tryAgain: { alignSelf: "stretch", marginTop: spacing.md },
   content: { padding: spacing.md, paddingBottom: spacing.xxl },
   headerButton: {
     width: 38,

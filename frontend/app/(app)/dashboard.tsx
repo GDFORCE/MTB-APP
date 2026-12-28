@@ -9,6 +9,7 @@ import { colors, spacing, radii, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Card, SectionHeader } from "@/src/components/ui";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
 
 const ROLE_LABEL: Record<string, string> = {
@@ -41,6 +42,7 @@ export default function Dashboard() {
     }
   }, [user?.role]);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
 
   if (!user) return null;
   const role = user.role;
@@ -252,7 +254,7 @@ export default function Dashboard() {
           <View>
             <Bell size={20} color={colors.mutedFg} />
             {unread != null && unread > 0 && (
-              <View style={s.tabBadge}><Small color={colors.destructiveFg} style={{ fontSize: 9, fontWeight: "700" as any }}>{unread > 9 ? "9+" : unread}</Small></View>
+              <View style={s.tabBadge}><Small color={colors.destructiveFg} style={{ fontSize: 9, fontWeight: "700" as any }}>{unread}</Small></View>
             )}
           </View>
         } label="Alerts" testID="tab-alerts" onPress={() => router.push("/(app)/notifications")} />

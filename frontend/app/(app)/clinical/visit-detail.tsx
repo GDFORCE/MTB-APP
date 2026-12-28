@@ -1,16 +1,24 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { View, ScrollView, StyleSheet, Pressable, Modal, Text, TextInput, ActivityIndicator, Linking } from "react-native";
+import { View, ScrollView, StyleSheet, Pressable, Text, TextInput, ActivityIndicator, Linking } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { Phone, MessageCircle, Calendar as CalIcon, CalendarPlus, Check, CheckCircle2, ChevronDown, Clock3, FileText, History, Plus, Send, Trash2, X } from "lucide-react-native";
 import { colors, spacing, radii, dawnGradient } from "@/src/theme/tokens";
 import { Eyebrow, H1, Body, Small, Card, Button } from "@/src/components/ui";
 import { useAuth } from "@/src/auth/AuthContext";
+import { PatientDetails } from "@/src/features/clinical/components/PatientDetails";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { api } from "@/src/api/client";
+import { errorText } from "@/src/api/errorText";
 import { deviceToday } from "@/src/features/brief/recordApi";
 import { animateNextLayout } from "@/src/lib/motion";
 import { formatIsoCalendarDate, formatVisitTiming } from "@/src/lib/visit-timing";
+import { NotSaid, useReason } from "@/src/features/brief/ReasonPopup";
+import { reasonLine, withItsDay, type Reason } from "@/src/features/brief/reasons";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { say } from "@/src/lib/messages";
 
 type VisitTask = {
   id: string;
@@ -60,11 +68,13 @@ type Instance = {
   // repeat lab, a re-consent) rather than one of the protocol's own visits.
   unscheduled?: boolean;
   unscheduled_reason?: string | null;
+  // Why it was changed, late or missed; only the patient's own PI and CRC get them.
+  reasons?: Reason[];
 };
 
 // Statuses the PATCH /visit-instances/{id} endpoint accepts; surfaced as chips.
 const STATUS_OPTIONS: { value: string; label: string }[] = [
-  { value: "screen_fail", label: "Screen Fail" },
+  { value: "screen_fail", label: "Screen failure" },
   { value: "withdrawn", label: "Withdrawn" },
   { value: "dropout", label: "Drop Out" },
   { value: "completed", label: "Completed" },
@@ -111,7 +121,7 @@ function pillFor(status: string): { label: string; bg: string; fg: string } {
     case "missed": return { label: "Missed", bg: colors.mutedFg + "22", fg: colors.mutedFg };
     case "overdue": return { label: "Overdue", bg: colors.destructive + "22", fg: colors.destructive };
     case "screen_pass": return { label: "Screen Pass", bg: colors.success + "22", fg: colors.success };
-    case "screen_fail": return { label: "Screen Fail", bg: colors.destructive + "22", fg: colors.destructive };
+    case "screen_fail": return { label: "Screen failure", bg: colors.destructive + "22", fg: colors.destructive };
     case "withdrawn": return { label: "Withdrawn", bg: colors.mutedFg + "22", fg: colors.mutedFg };
     case "dropout": return { label: "Drop Out", bg: colors.mutedFg + "22", fg: colors.mutedFg };
     default: return { label: "Upcoming", bg: colors.warning + "22", fg: colors.warning };
@@ -138,7 +148,6 @@ export default function ClinicalVisitDetail() {
   const [taskSaving, setTaskSaving] = useState<string | null>(null);
   const [comment, setComment] = useState("");
   const [commentSaving, setCommentSaving] = useState(false);
-  const [sheetFeedback, setSheetFeedback] = useState<string | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(true);
   const [expandedScheduleVisit, setExpandedScheduleVisit] = useState<string | null>(null);
   // Error surfaced INSIDE the update sheet (the full-screen modal covers the
@@ -149,8 +158,12 @@ export default function ClinicalVisitDetail() {
   const [addForm, setAddForm] = useState({ name: "", dateISO: "", windowDays: "0", reason: "" });
   const [addSaving, setAddSaving] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
+  const reason = useReason();
   const [removing, setRemoving] = useState<string | null>(null);
+  const [gone, setGone] = useState<{ id: string; name: string; date: string; by: string; at: string; reason: string }[]>([]);     // extra visits that were taken off
+  const loadGone = useCallback(() => { if (id) api.get(`/patients/${id}/removed-visits`).then((r) => setGone(r.data)).catch(() => {}); }, [id]);
 
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const load = useCallback(async () => {
     if (!id) return;
     setLoading(true); setError(null);
@@ -174,7 +187,8 @@ export default function ClinicalVisitDetail() {
     }
   }, [id, router]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); loadGone(); }, [load, loadGone]);
+  useReconnect(load);
 
   // Re-ordered on every write: re-dating a visit moves it to where that date
   // now falls in the schedule, the same way the server orders it on reload.
@@ -188,23 +202,31 @@ export default function ClinicalVisitDetail() {
     setEditing(current => current?.id === updated.id ? updated : current);
   };
 
+  // The reasons kept with each visit come with the list, not with the one just saved.
+  const loadReasons = async () => {
+    try {
+      const said = new Map<string, Reason[]>(((await api.get(`/patients/${id}/visits`)).data as Instance[]).map((v) => [v.id, v.reasons || []]));
+      setVisits(list => list.map(v => ({ ...v, reasons: said.get(v.id) || v.reasons })));
+    } catch { /* they show the next time the page opens */ }
+  };
+
   // Optimistic PATCH: apply immediately, reconcile with server, revert on error.
   const markComplete = async (inst: Instance) => {
     const prev = visits;
     applyLocal(inst.id, { status: "completed" });
     try {
-      const r = await api.patch(`/visit-instances/${inst.id}`, { status: "completed" });
+      const r = await reason.withReason((why) => api.patch(`/visit-instances/${inst.id}`, { status: "completed", reason: why }));
       applyLocal(inst.id, r.data);
-    } catch {
+      void loadReasons();
+    } catch (error) {
       setVisits(prev);
-      setError("Couldn't mark the visit complete. Please try again.");
+      if (!(error instanceof NotSaid)) setError(errorText(error, "Couldn't mark the visit complete. Please try again."));
     }
   };
 
   const openSheet = (inst: Instance) => {
     setError(null);
     setSheetError(null);
-    setSheetFeedback(null);
     setComment("");
     setForm({ dateISO: (inst.scheduled_date || "").slice(0, 10), status: inst.status, note: inst.note || "", visitType: inst.visit_type || "Hospital" });
     setEditing(inst);
@@ -230,14 +252,16 @@ export default function ClinicalVisitDetail() {
       ...(patch.scheduled_date ? { scheduled_date: `${patch.scheduled_date}T00:00:00Z` } : {}),
     });
     try {
-      const r = await api.patch(`/visit-instances/${editing.id}`, patch);
+      const sent = withItsDay(patch, form.dateISO, deviceToday());
+      const r = await reason.withReason((why) => api.patch(`/visit-instances/${editing.id}`, { ...sent, reason: why }));
       applyServerInstance(r.data);
+      void loadReasons();
       setEditing(null);
-    } catch {
+    } catch (error) {
       // Revert the optimistic change and surface the error inside the sheet so
       // the user can correct (e.g. a bad date) and retry without losing input.
       setVisits(prev);
-      setSheetError("Couldn't save the visit update. Check the date (YYYY-MM-DD) and try again.");
+      if (!(error instanceof NotSaid)) setSheetError(errorText(error, "Couldn't save the visit update. Check the date (YYYY-MM-DD) and try again."));
     } finally {
       setSaving(false);
     }
@@ -278,8 +302,8 @@ export default function ClinicalVisitDetail() {
       setScheduleOpen(true);
       setExpandedScheduleVisit(response.data?.id ?? null);
       setAddOpen(false);
-    } catch {
-      setAddError("Couldn't add this visit. Check the date and try again.");
+    } catch (error) {
+      setAddError(errorText(error, "Couldn't add this visit. Check the date and try again."));
     } finally {
       setAddSaving(false);
     }
@@ -293,10 +317,11 @@ export default function ClinicalVisitDetail() {
     animateNextLayout();
     setVisits(list => list.filter(v => v.id !== inst.id));
     try {
-      await api.delete(`/patients/${id}/visits/${inst.id}`);
-    } catch {
+      await reason.withReason((why) => api.delete(`/patients/${id}/visits/${inst.id}`, { data: { reason: why } }));
+      loadGone();
+    } catch (error) {
       setVisits(previous);
-      setError("Couldn't remove that visit. Please try again.");
+      if (!(error instanceof NotSaid)) setError(errorText(error, "Couldn't remove that visit. Please try again."));
     } finally {
       setRemoving(null);
     }
@@ -315,7 +340,6 @@ export default function ClinicalVisitDetail() {
       } : row);
     setTaskSaving(task.id);
     setSheetError(null);
-    setSheetFeedback(null);
     animateNextLayout();
     applyLocal(editing.id, { [kind]: optimistic });
     try {
@@ -324,11 +348,11 @@ export default function ClinicalVisitDetail() {
         { completed: nextCompleted },
       );
       applyServerInstance(response.data);
-      setSheetFeedback(nextCompleted ? "Task marked complete." : "Task reopened.");
-    } catch {
+      say(nextCompleted ? "Task marked complete." : "Task reopened.");
+    } catch (error) {
       setVisits(previousVisits);
       setEditing(previousEditing);
-      setSheetError("Couldn't update this task. The previous state was restored.");
+      setSheetError(errorText(error, "Couldn't update this task. The previous state was restored."));
     } finally {
       setTaskSaving(null);
     }
@@ -348,19 +372,18 @@ export default function ClinicalVisitDetail() {
     };
     setCommentSaving(true);
     setSheetError(null);
-    setSheetFeedback(null);
     animateNextLayout();
     applyLocal(editing.id, { comments: [...(editing.comments || []), optimisticComment] });
     setComment("");
     try {
       const response = await api.post(`/visit-instances/${editing.id}/comments`, { text });
       applyServerInstance(response.data);
-      setSheetFeedback("Comment added.");
-    } catch {
+      say("Comment added.");
+    } catch (error) {
       setVisits(previousVisits);
       setEditing(previousEditing);
       setComment(text);
-      setSheetError("Couldn't add the comment. The unsaved comment was restored.");
+      setSheetError(errorText(error, "Couldn't add the comment. The unsaved comment was restored."));
     } finally {
       setCommentSaving(false);
     }
@@ -399,21 +422,25 @@ export default function ClinicalVisitDetail() {
     const fmt = (value: Date) => formatIsoCalendarDate(value.toISOString(), "—");
     return `${fmt(start)} – ${fmt(end)}`;
   };
-  const recordStatus = pillFor(currentVisit?.status || "completed");
+  const recordStatus = currentVisit ? pillFor(currentVisit.status) : { label: "No visits" };
 
   return (
     <ScreenContainer>
       <ScreenHeader eyebrow="PATIENT" title="Patient Record" right={user?.role === "pi" || user?.role === "crc" ? (
+        <View style={{ flexDirection: "row", gap: 6 }}>
+        <Pressable testID="patient-details" accessibilityRole="button" hitSlop={6} onPress={() => setDetailsOpen(true)}
+          style={{ minHeight: 36, justifyContent: "center", paddingHorizontal: 12, borderRadius: 999, backgroundColor: "rgba(255,255,255,0.18)" }}>
+          <Small weight="700" color={colors.primaryFg}>Details</Small></Pressable>
         <Pressable testID="patient-history" accessibilityRole="button" hitSlop={6} onPress={() => router.push({ pathname: "/(app)/clinical/patient-history", params: { id: String(patient.id) } })}
           style={{ minHeight: 36, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 12, borderRadius: 999, backgroundColor: "rgba(255,255,255,0.18)" }}>
-          <History size={15} color={colors.primaryFg} /><Small weight="700" color={colors.primaryFg}>History</Small></Pressable>) : undefined} />
+          <History size={15} color={colors.primaryFg} /><Small weight="700" color={colors.primaryFg}>History</Small></Pressable></View>) : undefined} />
       <ScrollView contentContainerStyle={s.recordContent}>
         <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.finalHero}>
           <View style={s.finalHeroTop}><View style={s.finalIdentity}><View style={s.finalAvatar}><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || (patient.full_name || "?").slice(0, 2).toUpperCase()}</Body></View><View><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || "Participant"}</Body><Small color={colors.overlay25}>{patient.subject_id || `SUBJ-${String(patient.id).slice(-3)}`}{patient.age ? ` · Age ${patient.age}` : ""}</Small></View></View><View style={s.finalStatus}><Small color={colors.primaryFg} weight="700">{recordStatus.label}</Small></View></View>
           <View style={s.finalGrid}>{[
             { label: "PROTOCOL", value: trial?.protocol_id || "—" }, { label: "SITE", value: trial?.site_name || patient.site_name || trial?.site_names?.[0] || "—" },
             { label: "CURRENT VISIT", value: currentVisit ? visitLabel(currentVisit) : "—" }, { label: "VISIT DATE", value: fmtScheduleDate(currentVisit?.scheduled_date) },
-            { label: "VISIT COMPLETED", value: currentVisit?.status === "completed" ? "Yes" : "No" }, { label: "LAST UPDATED", value: currentVisit?.completed_at ? fmtInstantDate(currentVisit.completed_at) : "—" },
+            { label: "VISIT COMPLETED", value: currentVisit ? (currentVisit.status === "completed" ? "Yes" : "No") : "—" }, { label: "LAST UPDATED", value: currentVisit?.completed_at ? fmtInstantDate(currentVisit.completed_at) : "—" },
           ].map(field => <View key={field.label} style={s.finalField}><Eyebrow color={colors.overlay25} style={s.finalLabel}>{field.label}</Eyebrow><Small color={colors.primaryFg} weight="700" numberOfLines={1} style={s.finalValue}>{field.value}</Small></View>)}</View>
         </LinearGradient>
 
@@ -471,8 +498,12 @@ export default function ClinicalVisitDetail() {
               // sorts to the end of the timeline, so the row has to say why
               // it is down there rather than showing a bare dash.
               const undated = !visit.scheduled_date;
-              return <View key={visit.id} style={index ? s.scheduleDivider : undefined}><Pressable onPress={() => setExpandedScheduleVisit(expanded ? null : visit.id)} style={[s.scheduleRow, expanded && s.scheduleRowOpen, added && s.scheduleRowAdded]}><View style={s.scheduleVisitCell}>{done ? <CheckCircle2 size={14} color={colors.success} /> : added ? <CalendarPlus size={14} color={colors.primary} /> : overdue ? <Clock3 size={14} color={colors.destructive} /> : <CalIcon size={13} color={colors.mutedFg} />}<Small weight="700" color={added ? colors.primary : undefined}>{visitLabel(visit)}</Small></View><View style={{ flex: 1.15 }}><Small numberOfLines={1}>{visit.name || "Visit"}</Small><Small color={colors.mutedFg} numberOfLines={1}>{added ? (visit.unscheduled_reason || "Added for this patient") : formatVisitTiming(visit)}</Small></View><View style={s.scheduleWindow}><Small numberOfLines={1} color={undated ? colors.warning : undefined}>{undated ? "Date pending" : windowLabel(visit.scheduled_date)}</Small><ChevronDown size={13} color={colors.mutedFg} style={{ transform: [{ rotate: expanded ? "180deg" : "0deg" }] }} /></View></Pressable>{expanded && <View style={s.activities}><Eyebrow style={{ marginBottom: 6 }}>{done ? "ACTIVITIES COMPLETED" : "PLANNED ACTIVITIES"}</Eyebrow>{tasks.length ? <View style={s.activitiesGrid}>{tasks.map(task => <View key={task.id} style={s.activity}><CheckCircle2 size={12} color={task.completed ? colors.success : colors.mutedFg} /><Small numberOfLines={1}>{task.label}</Small></View>)}</View> : <Small>No activities listed.</Small>}{undated && <View testID={`manual-review-${visit.id}`} style={s.manualReview}><Clock3 size={13} color={colors.warning} /><Small color={colors.warning} style={{ flex: 1 }}>{visit.manual_review_reason?.trim() || "This visit has no date yet. Add the date once the protocol timing for it is known."}</Small></View>}{added && <Pressable testID={`remove-visit-${visit.id}`} disabled={removing === visit.id} onPress={() => removeVisit(visit)} style={s.removeVisit}><Trash2 size={13} color={colors.destructive} /><Small color={colors.destructive} weight="700">{removing === visit.id ? "Removing…" : "Remove this visit"}</Small></Pressable>}</View>}</View>;
+              return <View key={visit.id} style={index ? s.scheduleDivider : undefined}><Pressable onPress={() => setExpandedScheduleVisit(expanded ? null : visit.id)} style={[s.scheduleRow, expanded && s.scheduleRowOpen, added && s.scheduleRowAdded]}><View style={s.scheduleVisitCell}>{done ? <CheckCircle2 size={14} color={colors.success} /> : added ? <CalendarPlus size={14} color={colors.primary} /> : overdue ? <Clock3 size={14} color={colors.destructive} /> : <CalIcon size={13} color={colors.mutedFg} />}<Small weight="700" color={added ? colors.primary : undefined}>{visitLabel(visit)}</Small></View><View style={{ flex: 1.15 }}><Small numberOfLines={1}>{visit.name || "Visit"}</Small><Small color={colors.mutedFg} numberOfLines={1}>{added ? (visit.unscheduled_reason || "Added for this patient") : formatVisitTiming(visit)}</Small></View><View style={s.scheduleWindow}><Small numberOfLines={1} color={undated ? colors.warning : undefined}>{undated ? "Date pending" : windowLabel(visit.scheduled_date)}</Small><ChevronDown size={13} color={colors.mutedFg} style={{ transform: [{ rotate: expanded ? "180deg" : "0deg" }] }} /></View></Pressable>{expanded && <View style={s.activities}><Eyebrow style={{ marginBottom: 6 }}>{done ? "ACTIVITIES COMPLETED" : "PLANNED ACTIVITIES"}</Eyebrow>{tasks.length ? <View style={s.activitiesGrid}>{tasks.map(task => <View key={task.id} style={s.activity}><CheckCircle2 size={12} color={task.completed ? colors.success : colors.mutedFg} /><Small numberOfLines={1}>{task.label}</Small></View>)}</View> : <Small>No activities listed.</Small>}{(visit.reasons || []).map((r, i) => { const said = reasonLine(r); return <View key={i} testID={`reason-${visit.id}-${i + 1}`} style={{ marginTop: 8 }}><Small weight="700">{said.title}</Small><Small color={colors.foreground}>{said.text}</Small><Small>{said.by}</Small></View>; })}{undated && <View testID={`manual-review-${visit.id}`} style={s.manualReview}><Clock3 size={13} color={colors.warning} /><Small color={colors.warning} style={{ flex: 1 }}>{visit.manual_review_reason?.trim() || "This visit has no date yet. Add the date once the protocol timing for it is known."}</Small></View>}{added && <Pressable testID={`remove-visit-${visit.id}`} disabled={removing === visit.id} onPress={() => removeVisit(visit)} style={s.removeVisit}><Trash2 size={13} color={colors.destructive} /><Small color={colors.destructive} weight="700">{removing === visit.id ? "Removing…" : "Remove this visit"}</Small></Pressable>}</View>}</View>;
             })}
+            {gone.map((v) => <View key={v.id} testID={`gone-${v.id}`} style={[s.scheduleDivider, { paddingHorizontal: 12, paddingVertical: 10, flexDirection: "row", alignItems: "center", gap: 10 }]}>
+              <View style={{ flex: 1 }}><Small weight="700" color={colors.mutedFg} style={{ textDecorationLine: "line-through" }}>{`${v.name}${v.date ? ` · ${fmtScheduleDate(v.date)}` : ""}`}</Small>
+                <Small>{`Removed by ${v.by || "the study team"} on ${fmtScheduleDate(v.at)}${v.reason ? `: “${v.reason}”` : ""}`}</Small></View>
+              <Small weight="700" color={colors.mutedFg}>Removed</Small></View>)}
           </View>}
         </View>
 
@@ -613,12 +644,6 @@ export default function ClinicalVisitDetail() {
                 <Small color={colors.destructive} weight="700">{sheetError}</Small>
               </View>
             )}
-            {sheetFeedback && (
-              <View accessibilityLiveRegion="polite" style={s.sheetFeedback}>
-                <Check size={14} color={colors.success} />
-                <Small color={colors.success} weight="700">{sheetFeedback}</Small>
-              </View>
-            )}
 
             {/* Trial context (read-only) */}
             <View style={s.context}>
@@ -730,7 +755,10 @@ export default function ClinicalVisitDetail() {
             </View>
           </ScrollView>
         </View>
+        {reason.card()}
+        <MessageLayer inWindow />
       </Modal>
+      {!editing && reason.card(true)}
       {/* ── Add Visit bottom sheet ─────────────────────── */}
       <Modal visible={addOpen} transparent animationType="slide" onRequestClose={() => setAddOpen(false)}>
         <Pressable style={s.backdrop} onPress={() => (addSaving ? null : setAddOpen(false))} />
@@ -822,6 +850,7 @@ export default function ClinicalVisitDetail() {
         <Pressable style={s.selectBackdrop} onPress={() => setVisitTypeOpen(false)} />
         <View style={s.selectMenu}>{["Hospital", "Phone", "Remote", "Home"].map(option => <Pressable key={option} testID={`visit-type-${option.toLowerCase()}`} onPress={() => { setForm(current => ({ ...current, visitType: option })); setVisitTypeOpen(false); }} style={[s.selectOption, form.visitType === option && s.selectOptionActive]}><Small color={form.visitType === option ? colors.primaryFg : colors.foreground} weight={form.visitType === option ? "700" : "400"}>{option}</Small></Pressable>)}</View>
       </Modal>
+      {detailsOpen ? <PatientDetails of={{ kind: "patients", id: String(patient.id) }} onClose={() => setDetailsOpen(false)} onSaved={() => void load()} /> : null}
     </ScreenContainer>
   );
 }
@@ -957,7 +986,6 @@ const s = StyleSheet.create({
   input: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.md, backgroundColor: colors.background, paddingHorizontal: 12, paddingVertical: 10, color: colors.foreground, fontSize: 15 },
   statusChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, borderWidth: 1, backgroundColor: colors.card },
   sheetError: { backgroundColor: colors.destructive + "14", borderWidth: 1, borderColor: colors.destructive + "55", borderRadius: radii.md, padding: spacing.sm },
-  sheetFeedback: { flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: colors.success + "14", borderWidth: 1, borderColor: colors.success + "55", borderRadius: radii.md, padding: spacing.sm },
   taskSummary: { flexDirection: "row", justifyContent: "space-between", marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderColor: colors.border },
   sectionHeading: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 6 },
   emptyTasks: { padding: spacing.sm, borderRadius: radii.md, backgroundColor: colors.surface },

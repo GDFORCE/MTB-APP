@@ -2,7 +2,8 @@
 // Add Trial but never pressed Save trial. The server keeps it as their draft (GET /brief/drafts) until the trial
 // is saved or they discard it. "Save trial" reopens Add Trial where they left off.
 import React, { useEffect, useState } from "react";
-import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { useRouter } from "expo-router";
 import { useAuth } from "@/src/auth/AuthContext";
 import { FOCUS as G } from "@/src/features/common/focus";
@@ -10,23 +11,22 @@ import { fonts } from "@/src/theme/tokens";
 import { discardTrialDraft, listTrialDrafts, type TrialDraft } from "./api";
 import { untag } from "./timeline";
 
-// A new sign-in gives a new user object, so the pop-up comes back after logging in again, not on every visit
-// to the dashboard.
-const asked = new WeakSet<object>();
+// The pop-up comes back after logging in again, not on every visit to the dashboard.
+let asked = 0;
 const CAN_ADD = new Set(["sponsor", "cro", "pi"]);
 
 export function UnsavedTrialPrompt() {
-  const { user } = useAuth();
+  const { user, session } = useAuth();
   const router = useRouter();
   const [drafts, setDrafts] = useState<TrialDraft[]>([]);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!user || !CAN_ADD.has(user.role) || asked.has(user)) return;
-    asked.add(user);
+    if (!user || !(CAN_ADD.has(user.role) || user.org_admin) || asked === session) return;
+    asked = session;
     listTrialDrafts().then(setDrafts).catch(() => setDrafts([]));
-  }, [user]);
+  }, [user, session]);
 
   const draft = drafts[0];
   if (!draft) return null;
@@ -36,7 +36,7 @@ export function UnsavedTrialPrompt() {
 
   return <Modal visible transparent animationType="fade" onRequestClose={close}>
     <View style={st.backdrop}>
-      <View style={st.card} testID="unsaved-trial-prompt">
+      <ScrollView style={st.box} contentContainerStyle={st.card} testID="unsaved-trial-prompt">
         <Text style={st.eyebrow}>Not saved</Text>
         <Text style={st.title}>This trial is not saved</Text>
         <Text style={st.text}>
@@ -61,14 +61,15 @@ export function UnsavedTrialPrompt() {
           }}>
           <Text style={st.discard}>{confirmDiscard ? "Tap again to discard it" : "Discard this trial"}</Text>
         </Pressable>
-      </View>
+      </ScrollView>
     </View>
   </Modal>;
 }
 
 const st = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: "rgba(15, 27, 45, 0.45)", alignItems: "center", justifyContent: "center", padding: 24 },
-  card: { width: "100%", maxWidth: 420, backgroundColor: "#FFFFFF", borderRadius: 20, padding: 22, gap: 10 },
+  box: { flexGrow: 0, width: "100%", maxWidth: 420, backgroundColor: "#FFFFFF", borderRadius: 20 },
+  card: { padding: 22, gap: 10 },
   eyebrow: { color: G.amberInk, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.2, textTransform: "uppercase" },
   title: { color: G.ink, fontFamily: fonts.semibold, fontSize: 20 },
   text: { color: G.ink, fontFamily: fonts.regular, fontSize: 15, lineHeight: 21 },

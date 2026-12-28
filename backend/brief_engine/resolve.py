@@ -61,18 +61,34 @@ def _quote(side, idx: dict) -> dict | None:
 def questions(run: str | Path) -> list[dict]:
     run = Path(run)
     b = with_answers(run)
-    parse = run / "01_parse.json"
-    idx = block_index(load_doc(json.loads(parse.read_text(encoding="utf-8")))) if parse.exists() else {}
+    idx = _index(run)
+    return [_shown(c, idx) for c in b.conflicts if c.needs_human and not c.answer]
+
+
+def answered(run: str | Path) -> list[dict]:
+    """The questions a person answered, as ``questions`` gives them plus ``answer`` {option} or {text}: shown to check
+    when another organization copies a saved schedule (2026-12-27)."""
+    run = Path(run)
+    b = with_answers(run)
+    idx = _index(run)
     out = []
     for c in b.conflicts:
-        if not c.needs_human or c.answer:
-            continue
-        opts = c.options or [c.assumption]
-        out.append({"id": c.id, "question": c.question or c.issue, "issue": c.issue,
-                    "options": [{"index": i, "text": t, "recommended": i == 0} for i, t in enumerate(opts)],
-                    "allow_custom": True,
-                    "side_a": _quote(c.side_a, idx), "side_b": _quote(c.side_b, idx)})
+        if c.needs_human and c.answer:
+            opts = c.options or [c.assumption]
+            out.append(_shown(c, idx) | {"answer": {"option": opts.index(c.answer)} if c.answer in opts else {"text": c.answer}})
     return out
+
+
+def _index(run: Path) -> dict:
+    parse = run / "01_parse.json"
+    return block_index(load_doc(json.loads(parse.read_text(encoding="utf-8")))) if parse.exists() else {}
+
+
+def _shown(c, idx: dict) -> dict:
+    opts = c.options or [c.assumption]
+    return {"id": c.id, "question": c.question or c.issue, "issue": c.issue,
+            "options": [{"index": i, "text": t, "recommended": i == 0} for i, t in enumerate(opts)],
+            "allow_custom": True, "side_a": _quote(c.side_a, idx), "side_b": _quote(c.side_b, idx)}
 
 
 def apply(run: str | Path, answers: dict[str, dict]) -> list[str]:
@@ -100,7 +116,8 @@ def apply(run: str | Path, answers: dict[str, dict]) -> list[str]:
     # anything written from older answers is now stale
     for stale in ("55_brief_final.json", "55_apply_log.json", "60_narrative.md"):
         (run / stale).unlink(missing_ok=True)
-    shutil.rmtree(run / "handoff", ignore_errors=True)
+    for folder in ("handoff", "template"):       # a template exists only when an answer is changed later
+        shutil.rmtree(run / folder, ignore_errors=True)
     return pending(run)
 
 

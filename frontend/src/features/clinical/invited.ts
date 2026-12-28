@@ -13,6 +13,15 @@ export function invitedStatus(p: Invited): { words: string; over: boolean } {
   return { over: false, words: until ? `Waiting to join · code works until ${until}` : "Waiting to join" };
 }
 
+/** What really happened when the invitation was sent again; `sent` false when nothing went out. */
+export function sentAgain(answer: { sms_sent?: boolean; email_sent?: boolean; sms_limit?: number | null } | undefined, phone?: string): { words: string; sent: boolean } {
+  const { sms_sent: sms, email_sent: email, sms_limit: limit } = answer ?? {};
+  const to = phone ? `by SMS to ${phone}` : "by SMS";
+  if (sms || email) return { sent: true, words: `Sent again ${[sms && to, email && "by email"].filter(Boolean).join(" and ")}.` };
+  const why = limit ? `This phone already got ${limit} messages today.` : "No message was sent.";
+  return { sent: false, words: `${why} Please give the patient the code above.` };
+}
+
 /** "2 waiting to join · 1 code ran out" */
 export function invitedCounts(rows: Invited[]): string {
   const over = rows.filter((p) => p.status === "expired").length;

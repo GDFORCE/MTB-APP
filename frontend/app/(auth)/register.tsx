@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { View, Text, TextInput, StyleSheet, ScrollView, Pressable, Modal, KeyboardAvoidingView, Platform, ActivityIndicator, Linking } from "react-native";
+import { View, Text, TextInput, StyleSheet, ScrollView, Pressable, KeyboardAvoidingView, Platform, ActivityIndicator, Linking } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Redirect, useRouter, useLocalSearchParams } from "expo-router";
 import { Check, ClipboardCheck, ShieldCheck, Building2, Mail, ChevronDown } from "lucide-react-native";
@@ -7,7 +8,9 @@ import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
 import { RegistrationNotice } from "@/src/features/auth/RegistrationNotice";
 import { codeExpiry } from "@/src/features/auth/otp-verify";
+import { workAt, workOn } from "@/src/features/trial-team/words";
 import { heldInvite, keep, keptValue } from "@/src/features/auth/formMemory";
+import { enteredTwice, shownNames } from "@/src/features/auth/hospitalNames";
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { AuthHeader } from "@/src/components/AuthHeader";
@@ -22,7 +25,8 @@ import {
 } from "@/src/features/auth/registration-validation";
 import { GoogleHospitalPrediction, GooglePlacePrediction, useGooglePlaces, useHospitalPlaces } from "@/src/features/auth/use-hospital-places";
 import { sanitizeAddress, sanitizeDesignation, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
-import { PrivacyPolicy } from "@/src/features/auth/PrivacyPolicy";
+import { LegalNotLoaded, LegalText, PrivacyPolicy } from "@/src/features/auth/PrivacyPolicy";
+import { useLegal } from "@/src/features/auth/useLegal";
 import { DEFAULT_DEPARTMENT_OPTIONS, sameDepartment, withoutDuplicates } from "@/src/lib/departments";
 
 // ── Role → header label + which form variant to render ──────────────────────
@@ -341,7 +345,7 @@ function RegisterForm() {
   const [invite] = useState(() => (invited ? heldInvite() : null));
   const {
     org: orgParam, email: emailParam, full_name: fullNameParam, designation: designationParam,
-    phone: phoneParam, dob: dobParam, gender: genderParam, language: languageParam, token: inviteToken,
+    phone: phoneParam, dob: dobParam, gender: genderParam, language: languageParam, token: inviteToken, for_name: forName,
   } = invite || ({} as Partial<NonNullable<typeof invite>>);
   const variant = variantFor(role);
   const isPatient = variant === "patient";
@@ -349,7 +353,7 @@ function RegisterForm() {
   // Matches backend required_channels(): patients and invited users verify
   // phone only (one verify screen); everyone else verifies email AND phone
   // (two verify screens), which adds one extra step to the whole flow.
-  const registerTotalSteps = (isPatient || isInvite) ? 5 : 6;
+  const registerTotalSteps = (isPatient || isInvite) ? 4 : 5;
   const isSmoAdminRegistration = !isInvite && role === "smo";
   const isOrganizationAdminRegistration = !isInvite && ["sponsor", "cro", "smo", "site"].includes(String(role));
   const activeRegistrationInstructions = isSmoAdminRegistration
@@ -482,20 +486,11 @@ function RegisterForm() {
     return () => { ignore = true; clearTimeout(t); };
   }, [fld.orgName, role, isInvite, isPatient, variant]);
 
-  // ── Terms & Conditions content (static — no network call, so this popup can
-  // never be affected by backend load, slow endpoints like protocol
-  // extraction, or connectivity issues) ─────────────────────────────────────
-  const TERMS_BLOCKS: { heading: string; body: string }[] = [
-    { heading: "1. Use of Application", body: "This platform helps research teams manage clinical-trial visit schedules, patient records, and communication." },
-    { heading: "2. Data Privacy & Compliance", body: "All personal and clinical data is handled per applicable data-protection laws and used solely for clinical-trial management." },
-    { heading: "3. Data Security", body: "We use encryption at rest and in transit. You are responsible for keeping your credentials confidential." },
-    { heading: "4. Audit & Compliance", body: "All actions are logged for audit and may be shared with authorized regulators upon request." },
-  ];
-  const TERMS_VERSION = "2.1";
-  const TERMS_EFFECTIVE = "01 Jan 2025";
+  // The newest published terms and privacy policy: what is accepted here is what is shown here.
+  const { legal, error: legalError, busy: legalBusy, load: loadLegal } = useLegal(isPatient);
 
   const validation = useMemo(() => {
-    const result = validateRegistration(variant, { ...fld, phoneCountry });
+    const result = validateRegistration(variant, { ...fld, phoneCountry }, undefined, !!forName);
     if (!isInvite) return result;
     const errors = { ...result.errors };
     delete errors.orgName;
@@ -522,6 +517,8 @@ function RegisterForm() {
         const response = await api.post("/auth/register/check-availability", {
           email: email || undefined,
           phone: phone || undefined,
+          // Someone removed earlier and invited again signs up with the same email and phone.
+          invite_token: inviteToken || undefined,
         });
         if (ignore) return;
         const next: RegistrationErrors = {};
@@ -534,7 +531,7 @@ function RegisterForm() {
       }
     }, 450);
     return () => { ignore = true; clearTimeout(timer); };
-  }, [validation.errors.email, validation.errors.phone, validation.normalized.email, validation.normalized.phone]);
+  }, [inviteToken, validation.errors.email, validation.errors.phone, validation.normalized.email, validation.normalized.phone]);
 
   const smoHospitalsValid = !needsSmoHospitals || (
     smoHospitals.length > 0
@@ -544,13 +541,13 @@ function RegisterForm() {
     ? typedDepartmentMissing(fld)
     : needsSmoHospitals && smoHospitals.some(typedDepartmentMissing);
   // Everything still in the way of Continue, in words, so that pressing it always gets an answer.
-  const hospitalNames = smoHospitals.map((hospital) => `${normalizeOrgName(hospital.name)}|${normalizeOrgName(hospital.address)}`);
-  const sameHospitalTwice = needsSmoHospitals && smoHospitals.some((hospital, i) =>
-    !!hospital.name.trim() && hospitalNames.indexOf(hospitalNames[i]) !== i);
+  const sameHospitalTwice = needsSmoHospitals && enteredTwice(smoHospitals);
+  // Two hospitals of one name: each is shown with its place behind it.
+  const hospitalsShown = shownNames(smoHospitals);
   const problems = [
     ...Object.values({ ...validation.errors, ...availabilityErrors }),
     !smoHospitalsValid && "Complete the name, location, type and role of every hospital.",
-    sameHospitalTwice && "The same hospital is entered twice. Remove one.",
+    sameHospitalTwice && "This hospital is entered twice. Remove one.",
     customDepartmentMissing && "Department is required.",
     !termsAccepted && "Please accept the Terms & Conditions to continue.",
     !declarationAccepted && "Please accept the declaration to continue.",
@@ -597,10 +594,9 @@ function RegisterForm() {
       ...registrationPayload,
       inviteToken: inviteToken || "",
     };
-    // Every path — invited or not — verifies phone/email first, then answers
-    // security questions, then sets a password. Start the pending
-    // registration and send the OTP now; security questions are collected
-    // afterward once verification succeeds (see verify-phone.tsx / verify-email.tsx).
+    // Every path — invited or not — verifies phone/email first, then sets a
+    // password. Start the pending registration and send the OTP now.
+    if (!legal) return;
     setStartingVerification(true);
     setErr("");
     try {
@@ -617,8 +613,9 @@ function RegisterForm() {
         organization: payload.orgName || undefined,
         profile,
         invite_token: payload.inviteToken,
-        security_questions: [],
-        terms_version: TERMS_VERSION,
+        terms_version: legal.terms.version,
+        privacy_version: legal.privacy.version,
+        accepted_versions: [legal.terms.version_id, legal.privacy.version_id].filter(Boolean),
       });
       router.push({
         pathname: "/(auth)/verify-phone",
@@ -820,6 +817,8 @@ function RegisterForm() {
                 <Text style={f.entityKicker}>{isInvite ? "You are invited as" : "Registering as"}</Text>
                 <Text style={f.entityLabel}>{entityLabel}</Text>
                 {isInvite && !!orgParam && <Small>{orgParam}</Small>}
+                {isInvite && [workOn(invite?.trials), workAt(invite?.hospitals)].filter(Boolean).map((line) =>
+                  <Small key={line} testID="invited-work" weight="700" color={colors.success} style={{ marginTop: 2 }}>{line}</Small>)}
               </View>
             </View>
           </Rise>
@@ -859,7 +858,7 @@ function RegisterForm() {
                   />
                   {inviteEmailLocked && <Small color={colors.mutedFg} style={f.lockedHint}>Fixed by your invitation.</Small>}
                 </Field>
-                <View style={{ flexDirection: "row", gap: 12 }}>
+                {forName ? <Small testID="register-for" color={colors.mutedFg}>You will use the app for {forName}. Enter your own name, phone and email here.</Small> : <><View style={{ flexDirection: "row", gap: 12 }}>
                   <View style={{ flex: 1 }}>
                     <Field label="Date of Birth" required error={fieldError("dob")}><Input value={fld.dob} onChangeText={up("dob")} keyboardType="numbers-and-punctuation" placeholder="YYYY-MM-DD" style={fieldError("dob") && f.inputError} /></Field>
                   </View>
@@ -873,7 +872,7 @@ function RegisterForm() {
                 </View>
                 <Field label="Gender" required error={fieldError("gender")}>
                   <Select value={fld.gender} placeholder="Select gender" options={["Female", "Male", "Other", "Prefer not to say"]} onChange={up("gender")} />
-                </Field>
+                </Field></>}
                 <Field label="Preferred Language">
                   <Select value={fld.language} placeholder="Select language" options={["English", "Hindi", "Tamil", "Telugu", "Kannada", "Marathi"]} onChange={up("language")} />
                 </Field>
@@ -993,6 +992,9 @@ function RegisterForm() {
                               submitted={submitted}
                               onUpdate={(patch) => updateSmoHospital(index, patch)}
                             />
+                            {hospital.address.trim() && hospitalsShown[index] !== hospital.name.trim().replace(/\s+/g, " ") ? (
+                              <Small testID={`shown-as-${index}`} style={f.shownAs}>{`Shown as ${hospitalsShown[index]}`}</Small>
+                            ) : null}
                             <Field label="Type of Hospital" required error={submitted && !hospital.type ? "Hospital type is required." : undefined}>
                               <Select value={hospital.type} placeholder="Type of Hospital" options={["Private", "Government"]} onChange={(type) => updateSmoHospital(index, { type })} />
                             </Field>
@@ -1101,11 +1103,12 @@ function RegisterForm() {
           ))}
           <View style={f.quote}>
             <Small color={colors.foreground} style={{ lineHeight: 21 }}>{declarationText}</Small>
-            <PrivacyPolicy />
+            <PrivacyPolicy doc={legal?.privacy} />
           </View>
         </ScrollView>
         <View style={f.organizationNoticeFooter}>
-          <Pressable onPress={() => { setDeclarationAccepted(true); setShowInstructions(false); }} style={[f.cta, { backgroundColor: colors.primary }]}>
+          {!!legalError && !legal && <LegalNotLoaded error={legalError} busy={legalBusy} onRetry={() => void loadLegal()} />}
+          <Pressable testID="instructions-accept" disabled={!legal} onPress={() => { setDeclarationAccepted(true); setShowInstructions(false); }} style={[f.cta, { backgroundColor: colors.primary }, !legal && { opacity: 0.45 }]}>
             <Text style={{ fontFamily: fonts.bold, fontSize: 14, color: colors.primaryFg }}>I agree & continue</Text>
           </Pressable>
         </View>
@@ -1115,10 +1118,11 @@ function RegisterForm() {
       <ModalCard visible={showDeclaration} dismissible={false} onClose={() => router.back()}>
         <ModalHead icon={<ShieldCheck size={24} color={colors.primary} />} eyebrow="Please confirm" title="Declaration" subtitle="Read and confirm the statement below to continue." />
         <ScrollView style={f.organizationNoticeScroll} contentContainerStyle={{ paddingHorizontal: spacing.lg }}>
-          <View style={f.quote}><Small color={colors.foreground} style={{ lineHeight: 21 }}>{declarationText}</Small><PrivacyPolicy /></View>
+          <View style={f.quote}><Small color={colors.foreground} style={{ lineHeight: 21 }}>{declarationText}</Small><PrivacyPolicy doc={legal?.privacy} /></View>
         </ScrollView>
         <View style={{ padding: spacing.lg }}>
-          <Pressable onPress={() => { setDeclarationAccepted(true); setShowDeclaration(false); }} style={[f.cta, { backgroundColor: colors.primary }]}>
+          {!!legalError && !legal && <LegalNotLoaded error={legalError} busy={legalBusy} onRetry={() => void loadLegal()} />}
+          <Pressable testID="declaration-accept" disabled={!legal} onPress={() => { setDeclarationAccepted(true); setShowDeclaration(false); }} style={[f.cta, { backgroundColor: colors.primary }, !legal && { opacity: 0.45 }]}>
             <Text style={{ fontFamily: fonts.bold, fontSize: 14, color: colors.primaryFg }}>I Agree & Confirm</Text>
           </Pressable>
         </View>
@@ -1134,23 +1138,16 @@ function RegisterForm() {
           persistentScrollbar
           nestedScrollEnabled
         >
-          <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: spacing.md }}>
-            <Eyebrow color={colors.mutedFg}>Version {TERMS_VERSION}</Eyebrow>
-            <Small style={{ fontFamily: fonts.mono }}>Effective {TERMS_EFFECTIVE}</Small>
-          </View>
-          {TERMS_BLOCKS.map((block, i) => (
-            <View key={block.heading || i} style={{ marginBottom: 12 }}>
-              <Text style={{ fontFamily: fonts.heading, fontSize: 14, color: colors.foreground, marginBottom: 4 }}>{block.heading}</Text>
-              <Small style={{ lineHeight: 20 }}>{block.body}</Small>
-            </View>
-          ))}
-          <PrivacyPolicy />
+          {legal ? <><LegalText doc={legal.terms} /><PrivacyPolicy doc={legal.privacy} /></>
+            : legalError ? <LegalNotLoaded error={legalError} busy={legalBusy} onRetry={() => void loadLegal()} />
+            : <ActivityIndicator color={colors.primary} style={{ marginVertical: spacing.lg }} />}
         </ScrollView>
         <View style={f.organizationNoticeFooter}>
           <Pressable
             testID="terms-accept-button"
+            disabled={!legal}
             onPress={() => { setTermsAccepted(true); setShowTerms(false); }}
-            style={[f.cta, { backgroundColor: colors.primary }]}
+            style={[f.cta, { backgroundColor: colors.primary }, !legal && { opacity: 0.45 }]}
           >
             <Text style={{ fontFamily: fonts.bold, fontSize: 14, color: colors.primaryFg }}>I Accept</Text>
           </Pressable>
@@ -1222,6 +1219,7 @@ const f = StyleSheet.create({
   suggestGap: { height: 8, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border },
   googleAttribution: { paddingHorizontal: 12, paddingVertical: 7, textAlign: "right", fontFamily: fonts.medium, fontSize: 10, color: colors.mutedFg, backgroundColor: colors.surface },
   hospitalsSection: { marginTop: spacing.sm, marginBottom: spacing.md },
+  shownAs: { marginTop: -8, marginBottom: spacing.md },
   hospitalsHelp: { marginTop: -8, marginBottom: spacing.md, lineHeight: 18 },
   hospitalCard: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.lg, backgroundColor: colors.card, padding: spacing.md, marginBottom: 12 },
   hospitalCardHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.md },

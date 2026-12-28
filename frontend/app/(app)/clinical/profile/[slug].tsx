@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from "react";
+import { ContactMark } from "@/src/features/account/ContactMark";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import React, { useCallback, useEffect, useState } from "react";
 import {
-  View, Text, ScrollView, Pressable, Switch, TextInput, StyleSheet, Modal,
-  KeyboardAvoidingView, Platform, ActivityIndicator, StatusBar, AppState, Linking,
+  View, Text, ScrollView, Pressable, Switch, TextInput, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, StatusBar, AppState, Linking,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import {
@@ -14,20 +16,23 @@ import {
 import { colors, spacing, radii, fonts } from "@/src/theme/tokens";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { Rise } from "@/src/components/Rise";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { Springy } from "@/src/components/Springy";
 import { useAuth } from "@/src/auth/AuthContext";
-import { changePassword } from "@/src/auth/changePassword";
+import { changePassword, passwordLocked, useForgotPassword, useWhenLocked } from "@/src/auth/changePassword";
 import { errorText } from "@/src/api/errorText";
 import { CurrentPasswordInput } from "@/src/components/CurrentPasswordInput";
 import { registerForPush } from "@/src/notifications";
 import { api } from "@/src/api/client";
 import { downloadFile } from "@/src/lib/downloadFile";
 import * as PhoneNotifications from "expo-notifications";
-import { ReportPopup, type ReportTrial } from "@/src/features/clinical/components/ReportPopup";
+import { ReportPopup, type ReportChoice, type ReportPatient, type ReportTrial } from "@/src/features/clinical/components/ReportPopup";
 import { LegalDocuments } from "@/src/features/clinical/components/LegalDocuments";
 import { HelpSupport, type HelpView } from "@/src/features/clinical/components/HelpSupport";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { sanitizeName } from "@/src/lib/validators";
+import { refused, say } from "@/src/lib/messages";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 
 // ── Password strength rules (mirrors patient profile) ─────────────────────────
 const passwordRules = [
@@ -61,11 +66,13 @@ function SubHeader({ eyebrow, title, onBack, rightLabel, onRight }: {
             <Text style={h.eyebrow}>{eyebrow.toUpperCase()}</Text>
             <Text style={h.title} numberOfLines={1}>{title}</Text>
           </View>
+          <OfflineSign />
           {rightLabel ? (
             <Springy onPress={onRight} style={h.rightBtn}><Small weight="700" color={colors.primaryFg}>{rightLabel}</Small></Springy>
           ) : null}
         </View>
       </SafeAreaView>
+      <MessageAnchor />
     </View>
   );
 }
@@ -79,21 +86,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
-/** Verified mark under a saved phone or email; "Verify now" sends its OTP. */
-function ContactStatus({ verified, onVerify, testID }: { verified: boolean; onVerify: () => void; testID: string }) {
-  if (verified) return (
-    <View style={p.contactStatus}><ShieldCheck size={14} color={colors.success} /><Small color={colors.success} weight="700">Verified</Small></View>
-  );
-  return (
-    <View style={p.contactStatus}>
-      <AlertTriangle size={14} color={colors.warning} /><Small color={colors.warning} weight="700">Not verified</Small>
-      <Pressable testID={testID} accessibilityRole="button" onPress={onVerify} hitSlop={{ top: 13, bottom: 13, left: 8, right: 16 }} style={({ pressed }) => [{ marginLeft: 6 }, pressed && { opacity: 0.6 }]}>
-        <Small color={colors.primary} weight="700" style={{ textDecorationLine: "underline" }}>Verify now</Small>
-      </Pressable>
-    </View>
-  );
-}
-
 // ══════════════════════════════════════════════════════════════════════════════
 //  EDIT PROFILE  — PATCH /auth/me (name), OTP flow for phone/email
 // ══════════════════════════════════════════════════════════════════════════════
@@ -103,13 +95,14 @@ function EditProfile() {
   const [prof, setProf] = useState({ fullName: "", phone: "", email: "" });
   const [entity, setEntity] = useState({ type: "Site / Hospital", orgName: "—", orgAddress: "—", role: "" });
   const [loaded, setLoaded] = useState({ phone: "", email: "" });
-  const [verified, setVerified] = useState({ phone: false, email: false });
-  const [verifyOnly, setVerifyOnly] = useState(false);   // "Verify now": stay on this page afterwards
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   const [loadError, setLoadError] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [emailError, setEmailError] = useState("");
+  const [nameError, setNameError] = useState("");
+  const [phoneError, setPhoneError] = useState("");
 
   type OtpItem = { field: "email" | "phone"; value: string };
   const [otp, setOtp] = useState<{ open: boolean; field: "email" | "phone"; value: string; code: string; step: "password" | "sending" | "code" | "failed"; error: string; busy: boolean }>(
@@ -145,7 +138,6 @@ function EditProfile() {
         if (cancelled) return;
         setProf({ fullName: me.full_name || "", phone: (me.phone || "").replace(/^\+91\s?/, ""), email: me.email || "" });
         setLoaded({ phone: me.phone || "", email: me.email || "" });
-        setVerified({ phone: me.phone_verified === true, email: me.email_verified === true });
         const role = ({
           sponsor: "Sponsor",
           cro: "CRO",
@@ -166,23 +158,17 @@ function EditProfile() {
       finally { if (!cancelled) setLoading(false); }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [attempt]);
+  useReconnect(useCallback(() => { if (loadError) setAttempt((n) => n + 1); }, [loadError]));
 
   const beginOtpQueue = (queue: OtpItem[]) => {
     if (!queue.length) { router.back(); return; }
-    setVerifyOnly(false);
     setOtpQueue(queue);
     // A new email or phone can take over the account, so the password is asked first.
     setContactPassword("");
     setOtp({ open: true, field: queue[0].field, value: queue[0].value, code: "", step: "password", error: "", busy: false });
   };
-  const verifySaved = (field: "email" | "phone") => {
-    const saved = loaded[field].trim();
-    const item = { field, value: field === "phone" && !saved.startsWith("+") ? "+91" + saved.replace(/\D/g, "") : saved };
-    setVerifyOnly(true);
-    setOtpQueue([item]);
-    startContact(item);
-  };
+  const forgotPassword = useForgotPassword();
   const startContact = async (item: OtpItem) => {
     setOtp({ open: true, field: item.field, value: item.value, code: "", step: "sending", error: "", busy: true });
     setResendCount(0);
@@ -191,6 +177,7 @@ function EditProfile() {
       await api.post("/auth/change-contact/start", { field: item.field, value: item.value, current_password: contactPassword || undefined });
       setOtp(o => ({ ...o, step: "code", busy: false }));
     } catch (e: any) {
+      if (passwordLocked(e)) { cancelOtp(); forgotPassword(); return; }
       // No code was sent, so no code is asked for.
       setOtp(o => ({ ...o, step: contactPassword ? "password" : "failed", busy: false, error: errorText(e, "Could not send the verification code.") }));
     }
@@ -213,14 +200,13 @@ function EditProfile() {
       await api.post("/auth/change-contact/verify", { code: otp.code });
       const { field, value } = otp;
       setLoaded(l => ({ ...l, [field]: value }));
-      setVerified(v => ({ ...v, [field]: true }));
       if (field === "email") setProf(pp => ({ ...pp, email: value }));
       else setProf(pp => ({ ...pp, phone: value.replace(/^\+91\s?/, "") }));
       await refresh();
       const rest = otpQueue.slice(1);
       setOtpQueue(rest);
       if (rest.length) startContact(rest[0]);
-      else { setContactPassword(""); setOtp(o => ({ ...o, open: false, busy: false })); if (!verifyOnly) router.back(); }
+      else { setContactPassword(""); setOtp(o => ({ ...o, open: false, busy: false })); router.back(); }
     } catch (e: any) {
       setOtp(o => ({ ...o, busy: false, error: errorText(e, "Incorrect code. Please try again.") }));
     }
@@ -239,8 +225,12 @@ function EditProfile() {
     const newEmail = cleanEmail(prof.email);
     const loadedEmail = (loaded.email || "").trim().toLowerCase();
     const problem = newEmail && newEmail !== loadedEmail ? emailProblem(newEmail) : "";
-    setEmailError(problem);
-    if (problem) return;
+    // An emptied field is said here and nothing is sent: a saved phone or email can be changed, never removed.
+    const noEmail = !newEmail && !!loadedEmail ? "You cannot remove your email" : problem;
+    const noPhone = !prof.phone.replace(/\D/g, "") && !!loaded.phone ? "You cannot remove your phone" : "";
+    const noName = prof.fullName.trim() ? "" : "Name is required";
+    setEmailError(noEmail); setPhoneError(noPhone); setNameError(noName);
+    if (noEmail || noPhone || noName) return;
     setSaving(true); setSaveError("");
     try {
       const newPhoneDigits = prof.phone.replace(/\D/g, "");
@@ -295,7 +285,8 @@ function EditProfile() {
                 <View><Eyebrow color={colors.primary}>PERSONAL DETAILS</Eyebrow><Small style={{ marginTop: 1 }}>How your name appears across the app</Small></View>
               </View>
               <Field label="Full Name *">
-                <TextInput testID="edit-full-name" value={prof.fullName} onChangeText={v => setProf({ ...prof, fullName: sanitizeName(v) })} placeholder="Enter your full name" placeholderTextColor={colors.mutedFg + "88"} style={p.editInput} />
+                <TextInput testID="edit-full-name" value={prof.fullName} onChangeText={v => { setProf({ ...prof, fullName: sanitizeName(v) }); setNameError(""); }} placeholder="Enter your full name" placeholderTextColor={colors.mutedFg + "88"} style={p.editInput} />
+                {nameError ? <Small color={colors.destructive} style={{ marginTop: 6 }}>{nameError}</Small> : null}
               </Field>
             </View>
           </Rise>
@@ -309,14 +300,15 @@ function EditProfile() {
               <Field label="Phone Number">
                 <View style={p.phoneRow}>
                   <View style={p.editPrefix}><Text style={p.prefixText}>+91</Text></View>
-                  <TextInput testID="edit-phone" value={prof.phone} onChangeText={v => setProf({ ...prof, phone: v })} keyboardType="phone-pad" style={[p.editInput, { flex: 1 }]} />
+                  <TextInput testID="edit-phone" value={prof.phone} onChangeText={v => { setProf({ ...prof, phone: v }); setPhoneError(""); }} keyboardType="phone-pad" style={[p.editInput, { flex: 1 }]} />
                 </View>
-                {savedPhoneShown && <ContactStatus testID="verify-phone" verified={verified.phone} onVerify={() => verifySaved("phone")} />}
+                {phoneError ? <Small color={colors.destructive} style={{ marginTop: 6 }}>{phoneError}</Small> : null}
+                {savedPhoneShown && <View style={p.contactStatus}><ContactMark field="phone" /></View>}
               </Field>
               <Field label="Email ID">
                 <TextInput testID="edit-email" value={prof.email} onChangeText={v => { setProf({ ...prof, email: v }); setEmailError(""); }} keyboardType="email-address" autoCapitalize="none" style={p.editInput} />
                 {emailError ? <Small color={colors.destructive} style={{ marginTop: 6 }}>{emailError}</Small> : null}
-                {savedEmailShown && <ContactStatus testID="verify-email" verified={verified.email} onVerify={() => verifySaved("email")} />}
+                {savedEmailShown && <View style={p.contactStatus}><ContactMark field="email" /></View>}
               </Field>
               <View style={p.otpNote}><ShieldCheck size={14} color={colors.warning} /><Small color={colors.mutedFg} style={{ flex: 1, lineHeight: 17 }}>Changing phone or email requires OTP verification before it is saved.</Small></View>
             </View>
@@ -326,7 +318,7 @@ function EditProfile() {
             <View style={[p.editCard, { marginTop: 14 }]}>
               <View style={p.editSectionHead}>
                 <View style={[p.editSectionIcon, { backgroundColor: colors.accent + "18" }]}><Building2 size={16} color={colors.accent} /></View>
-                <View><Eyebrow color={colors.accent}>ORGANIZATION</Eyebrow><Small style={{ marginTop: 1 }}>Managed by your organization administrator</Small></View>
+                <View><Eyebrow color={colors.accent}>ORGANIZATION</Eyebrow><Small style={{ marginTop: 1 }}>Checked by MyTrialBoard. Send a request to change it.</Small></View>
               </View>
               {[
                 { label: "Entity Type", val: entity.type },
@@ -428,6 +420,7 @@ function EntityChange() {
   const [newValue, setNewValue] = useState("");
   const [note, setNote] = useState("");
   const [pending, setPending] = useState<any | null>(null);
+  const [refused, setRefused] = useState<any | null>(null);      // the last request, closed by support in the past 30 days
   const [sentId, setSentId] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
@@ -453,12 +446,15 @@ function EntityChange() {
         }
         if (cancelled) return;
         setCurrent({ name, type });
-        setPending((ticketRes.data || []).find((t: any) => t.category === ORG_CHANGE_CATEGORY && !["Resolved", "Closed"].includes(t.status)) || null);
+        const asked = (ticketRes.data || []).filter((t: any) => t.category === ORG_CHANGE_CATEGORY);      // the newest first
+        setPending(asked.find((t: any) => !["Resolved", "Closed"].includes(t.status)) || null);
+        setRefused(asked[0]?.status === "Closed" && Date.now() - Date.parse(asked[0].updated_at || asked[0].created_at) < 30 * 86400000 ? asked[0] : null);
       } catch { if (!cancelled) setLoadError(true); }
       finally { if (!cancelled) setLoading(false); }
     })();
     return () => { cancelled = true; };
   }, [attempt]);
+  useReconnect(useCallback(() => { if (loadError) setAttempt((n) => n + 1); }, [loadError]));
 
   const isType = field === "type";
   const label = isType ? "Organization type" : "Organization name";
@@ -543,6 +539,7 @@ function EntityChange() {
                 </View>
               ) : (
                 <>
+                  {refused ? <Small testID="org-change-closed" style={{ marginTop: spacing.md, lineHeight: 20 }}>{`Your request ${refused.ticket_id || ""} was closed by our team. You can read their answer in Help & Support.`}</Small> : null}
                   <Text style={o.question}>What is wrong?</Text>
                   <View style={o.segment}>
                     {([["name", "Name"], ["type", "Type"]] as [OrgField, string][]).map(([key, text]) => (
@@ -635,6 +632,9 @@ function ChangePassword() {
   const same = strong && pw.next === pw.current;
   const match = pw.next === pw.confirm;
   const canUpdate = !!pw.current && strong && !same && match && !saving;
+  const forgot = useForgotPassword();
+  const onlyForgot = useCallback(() => forgot(true), [forgot]);
+  useWhenLocked(true, onlyForgot);
 
   const submit = async () => {
     if (!canUpdate) return;
@@ -644,6 +644,7 @@ function ChangePassword() {
       setPw({ current: "", next: "", confirm: "" });
       setDone(true);
     } catch (e: any) {
+      if (passwordLocked(e)) { onlyForgot(); return; }
       const detail = e?.response?.data?.detail;
       setErr(typeof detail === "string" ? detail : "Couldn’t change your password. Check your internet and try again.");
     } finally { setSaving(false); }
@@ -656,7 +657,7 @@ function ChangePassword() {
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.lg }}>
         <View style={p.successCircle}><Check size={32} color={colors.success} /></View>
         <Text style={o.sentTitle}>Password changed</Text>
-        <Small style={o.sentText}>You are still signed in here. Your other devices were signed out.</Small>
+        <Small style={o.sentText}>You are still signed in here. All your other phones and computers were signed out.</Small>
       </View>
       <View style={p.footer}>
         <Springy testID="password-done" onPress={() => router.back()} style={[p.cta, { backgroundColor: colors.primaryDeep }]}><Text style={p.ctaText}>Done</Text></Springy>
@@ -694,7 +695,7 @@ function ChangePassword() {
           </Pressable>
 
           {input("next", "New password", "Enter a new password")}
-          {same ? <Small color={colors.destructive} style={{ marginTop: 10 }}>Choose a password different from your current one.</Small> : null}
+          {same ? <Small color={colors.destructive} style={{ marginTop: 10 }}>You used this password before. Please choose another one.</Small> : null}
 
           {input("confirm", "Type the new password again", "Enter it once more")}
           {pw.confirm ? (
@@ -717,7 +718,7 @@ function ChangePassword() {
           </View>
         </ScrollView>
         <View style={p.footer}>
-          <Small style={{ textAlign: "center", marginBottom: 10 }}>Your other devices will be signed out.</Small>
+          <Small style={{ textAlign: "center", marginBottom: 10 }}>When you save, all your other phones and computers are signed out.</Small>
           <Springy testID="password-save" onPress={submit} disabled={!canUpdate} style={[p.cta, { backgroundColor: canUpdate || saving ? colors.primaryDeep : colors.border }]}>
             <Text style={[p.ctaText, !(canUpdate || saving) && { color: colors.mutedFg }]}>{saving ? "Changing…" : "Change Password"}</Text>
           </Springy>
@@ -740,6 +741,8 @@ async function phonePushState(): Promise<PushState> {
 }
 
 function Notifications() {
+  const { user } = useAuth();
+  const forSponsor = ["sponsor", "cro"].includes(user?.role || "");
   const [prefs, setPrefs] = useState<Record<string, boolean> | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -755,6 +758,7 @@ function Notifications() {
       .catch(() => { if (!cancelled) setLoadError(true); });
     return () => { cancelled = true; };
   }, [attempt]);
+  useReconnect(useCallback(() => { if (loadError) setAttempt((n) => n + 1); }, [loadError]));
 
   // Checked again when the app comes back to the front: the person may have just allowed it in the phone's settings.
   useEffect(() => {
@@ -786,12 +790,14 @@ function Notifications() {
     { key: "notifications_push", icon: Smartphone, label: "Phone notifications", desc: push ? "Shown on your phone" : "Off. Safety alerts won’t show on your phone either.", usable: true },
     { key: "notifications_email", icon: Mail, label: "Email", desc: "Safety alerts, summaries and protocol results", usable: true },
   ];
-  const kinds = [
+  const everyKind = [
     { key: "visit_push", icon: CalendarDays, label: "Visits", desc: "Tomorrow’s visits, overdue visits, dates to enter", usable: push },
     { key: "pi_messages", icon: MessageCircle, label: "Messages", desc: "New chat messages", usable: push },
-    { key: "trial_updates", icon: FlaskConical, label: "Trials", desc: "New patients, protocol results, new schedules", usable: push || email },
+    { key: "trial_updates", icon: FlaskConical, label: "Trials", desc: forSponsor ? "Protocol results, sites that joined, trial access" : "New patients, protocol results, new schedules", usable: push || email },
     { key: "system_notifs", icon: Bell, label: "Summaries and reminders", desc: "Daily and weekly summary, answers needed, pending invitations", usable: push || email },
   ];
+  // A sponsor or CRO gets no notices about visits and no summaries. One they had turned off stays here, to turn on again.
+  const kinds = everyKind.filter((kind) => !forSponsor || ["pi_messages", "trial_updates"].includes(kind.key) || prefs?.[kind.key] === false);
   const rows = (items: typeof kinds) => (
     <View style={[o.card, { paddingVertical: 0 }]}>
       {items.map((it, i) => (
@@ -852,26 +858,32 @@ function Notifications() {
 //  downloads. Data is limited to the caller's real trial relationships and
 //  Sponsor/CRO exports stay de-identified server-side.
 // ══════════════════════════════════════════════════════════════════════════════
-type RoleReportType = "enrolment-summary" | "visit-compliance" | "patient-status";
+type RoleReportType = "visit-list" | "next-30-days" | "enrolment-summary" | "visit-compliance" | "patient-status";
 type RoleReport = {
   id: string; type: string; name?: string; format?: string; rows?: number;
   created_at?: string; download_url?: string;
 };
 
 function Reports() {
-  const CARDS: { key: RoleReportType; label: string; desc: string; tint: string }[] = [
+  const router = useRouter();
+  const { user } = useAuth();
+  // `patients`: a file with patients in it, so it asks what it is for.
+  const CARDS: { key: RoleReportType; label: string; desc: string; tint: string; patients?: boolean }[] = [
+    { key: "visit-list", label: "Visit list", desc: "Planned day, real day, days late, reason", tint: colors.primary, patients: true },
+    { key: "next-30-days", label: "Next 30 days", desc: "What is coming, for one or all patients", tint: colors.warning, patients: true },
     { key: "enrolment-summary", label: "Enrolment Summary", desc: "Enrolled vs target with per-status breakdown", tint: colors.info },
     { key: "visit-compliance", label: "Visit Compliance", desc: "Completed, upcoming, overdue & missed visits", tint: colors.success },
-    { key: "patient-status", label: "Patient Status", desc: "Subjects by trial with current status", tint: colors.violet },
+    { key: "patient-status", label: "Patient Status", desc: "Subjects by trial with current status", tint: colors.violet, patients: true },
   ];
   const [format, setFormat] = useState<"pdf" | "xlsx">("pdf");
   const [generating, setGenerating] = useState<RoleReportType | null>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [recent, setRecent] = useState<RoleReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [trials, setTrials] = useState<ReportTrial[]>([]);
+  const [hospitals, setHospitals] = useState<string[]>([]);
+  const [patients, setPatients] = useState<ReportPatient[]>([]);
   const [configuring, setConfiguring] = useState<RoleReportType | null>(null);
   const [trialsFailed, setTrialsFailed] = useState(false);
   const [popupError, setPopupError] = useState("");
@@ -889,20 +901,25 @@ function Reports() {
     try {
       const res = await api.get<ReportTrial[]>("/reports/options");
       setTrials(Array.isArray(res.data) ? res.data : []);
+      const places = await api.get<string[]>("/reports/hospitals");
+      setHospitals(Array.isArray(places.data) ? places.data : []);
+      const people = await api.get<ReportPatient[]>("/reports/patients");
+      setPatients(Array.isArray(people.data) ? people.data : []);
     } catch { setTrialsFailed(true); }
   };
   useEffect(() => { void loadRecent(); void loadOptions(); }, []);
+  useReconnect(useCallback(() => { void loadRecent(); void loadOptions(); }, []));     // eslint-disable-line react-hooks/exhaustive-deps
 
-  const generate = async (type: RoleReportType, choice: { trialIds: string[]; from: string; to: string }) => {
-    setGenerating(type); setNotice(null); setPopupError("");
+  const generate = async (type: RoleReportType, choice: ReportChoice) => {
+    setGenerating(type); setPopupError("");
     try {
       const res = await api.post("/reports/generate", {
-        type, format, trial_ids: choice.trialIds, date_from: choice.from || null, date_to: choice.to || null,
+        type, format: choice.format, why: choice.why, patient_ids: choice.patients, trial_ids: choice.trialIds, hospitals: choice.hospitals, date_from: choice.from || null, date_to: choice.to || null,
       });
       setConfiguring(null);
       void loadRecent();
       if (res.data?.rows) await download(res.data);       // opens the file at once; it also stays in the list below
-      else setNotice({ kind: "err", text: "Nothing to show for these trials and dates, so the report is empty." });
+      else refused("Nothing to show for these trials and dates, so the report is empty.");
     } catch (e: any) {
       const detail = e?.response?.data?.detail;
       setPopupError(typeof detail === "string" ? detail : "Couldn't generate the report. Check your internet and try again.");
@@ -910,19 +927,19 @@ function Reports() {
   };
 
   const download = async (rep: RoleReport) => {
-    setDownloading(rep.id); setNotice(null);
+    setDownloading(rep.id);
     try {
       const filename = rep.name || `report.${rep.format || "pdf"}`;
       const mime = rep.format === "xlsx"
         ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         : "application/pdf";
       await downloadFile(`/reports/${rep.id}/download`, filename, mime);
-      setNotice({ kind: "ok", text: "Your report is ready. A copy is in Recent Reports below." });
+      say("Your report is ready. A copy is in Recent Reports below.");
     } catch (e: any) {
       // The server's own message is not readable here: a file request answers in bytes.
       const gone = e?.response?.status === 404 || e?.response?.status === 410;
-      setNotice({ kind: "err", text: gone ? "This file is no longer available. Please make the report again."
-        : "Couldn't open the file. It is in Recent Reports below: tap the download button to try again." });
+      refused(gone ? "This file is no longer available. Please make the report again."
+        : "Couldn't open the file. It is in Recent Reports below: tap the download button to try again.");
     } finally { setDownloading(null); }
   };
 
@@ -971,16 +988,20 @@ function Reports() {
               </View>
               {generating === r.key
                 ? <ActivityIndicator size="small" color={colors.primary} />
+                : r.patients ? <Small weight="700" color={colors.primary}>PDF · Excel</Small>
                 : <ChevronRight size={16} color={colors.mutedFg} />}
             </Pressable>
           </Rise>
         ))}
 
-        {notice ? (
-          <View style={[p.warn, { marginTop: spacing.xs, borderColor: (notice.kind === "ok" ? colors.success : colors.destructive) + "44", backgroundColor: (notice.kind === "ok" ? colors.success : colors.destructive) + "0F" }]} accessibilityLiveRegion="polite">
-            {notice.kind === "ok" ? <Check size={14} color={colors.success} /> : <AlertTriangle size={14} color={colors.destructive} />}
-            <Small color={notice.kind === "ok" ? colors.success : colors.destructive} style={{ flex: 1, fontSize: 12 }}>{notice.text}</Small>
-          </View>
+
+        {user?.org_admin ? (
+          <Pressable testID="open-downloads" accessibilityRole="button" onPress={() => router.push("/(app)/org-admin/downloads" as any)}
+            style={[p.card, { marginTop: spacing.sm, flexDirection: "row", alignItems: "center", gap: 12 }]}>
+            <View style={[p.iconTile, { backgroundColor: colors.primary + "12" }]}><Download size={18} color={colors.primary} /></View>
+            <View style={{ flex: 1, minWidth: 0 }}><Body weight="600">Downloads</Body><Small style={{ marginTop: 2 }}>Who took a file with patients, and what for</Small></View>
+            <ChevronRight size={16} color={colors.mutedFg} />
+          </Pressable>
         ) : null}
 
         {/* Recent reports */}
@@ -1023,8 +1044,9 @@ function Reports() {
       </ScrollView>
       {configuring ? (
         <ReportPopup
-          key={configuring} datesLabel={configuring === "visit-compliance" ? "Visit dates" : "Enrolment dates"}
-          trialsFailed={trialsFailed} onRetryTrials={() => void loadOptions()} title={CARDS.find((card) => card.key === configuring)!.label} format={format} trials={trials}
+          key={configuring} datesLabel={configuring === "next-30-days" ? "" : configuring === "patient-status" || configuring === "enrolment-summary" ? "Enrolment dates" : "Visit dates"}
+          ofPatients={CARDS.find((card) => card.key === configuring)!.patients} patients={configuring === "next-30-days" ? patients : undefined}
+          trialsFailed={trialsFailed} onRetryTrials={() => void loadOptions()} title={CARDS.find((card) => card.key === configuring)!.patients ? `Download “${CARDS.find((card) => card.key === configuring)!.label}”` : CARDS.find((card) => card.key === configuring)!.label} format={format} trials={trials} hospitals={hospitals}
           today={new Date().toLocaleDateString("sv-SE")} busy={!!generating} error={popupError}
           onClose={() => { setConfiguring(null); setPopupError(""); }} onGenerate={(choice) => void generate(configuring, choice)}
         />

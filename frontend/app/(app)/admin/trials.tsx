@@ -10,21 +10,24 @@
 // status. Every number is a server aggregate — no patient records are fetched.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  View, ScrollView, Pressable, StatusBar, Text as RNText, Modal, Animated,
- StyleSheet, ActivityIndicator,
+  View, ScrollView, Pressable, StatusBar, Text as RNText, StyleSheet, ActivityIndicator,
 } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
 import {
-  Menu, RefreshCcw, X, FlaskConical, Building2, Calendar,
-  Activity, CheckCircle2, XCircle, Clock, ChevronRight, ShieldAlert,
+  RefreshCcw, X, FlaskConical, Building2, Calendar,
+  Activity, Archive, CheckCircle2, XCircle, Clock, ChevronRight, ShieldAlert,
 } from "lucide-react-native";
 import { useLocalSearchParams } from "expo-router";
 import { api } from "@/src/api/client";
 import { colors as C, fonts } from "@/src/theme/tokens";
-import { useAdminDrawer } from "./_layout";
-import { Loading, ErrorCard, EmptyCard, Toast, SearchBar, st } from "./users";
+import { MenuButton } from "./_layout";
+import { Loading, ErrorCard, EmptyCard, SearchBar, st } from "./users";
+import { MessageLayer } from "@/src/components/MessageLayer";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { refused } from "@/src/lib/messages";
 
 type Visits = { completed?: number; upcoming?: number; missed?: number };
 type Subject = { subject?: string; initials?: string; full_name?: string; email?: string; status?: string; enrolled_date?: string };
@@ -36,6 +39,8 @@ type Trial = {
   lastModified?: string; modifiedBy?: string; modifiedByRole?: string;
   changeSummary?: string; changedFields?: string[];
   subjects?: Subject[]; unmasked?: boolean;
+  /** The organizations that archived it, each for itself. */
+  archivedBy?: string[];
 };
 
 const errMsg = (e: any, fb: string): string => e?.response?.data?.detail || fb;
@@ -61,7 +66,6 @@ function fmtDate(iso?: string): string {
 }
 
 export default function AdminTrials() {
-  const { open } = useAdminDrawer();
   const [trials, setTrials] = useState<Trial[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -69,19 +73,6 @@ export default function AdminTrials() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [selected, setSelected] = useState<Trial | null>(null);
-
-  const [toast, setToast] = useState("");
-  const toastAnim = useRef(new Animated.Value(0)).current;
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    Animated.timing(toastAnim, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastAnim, { toValue: 0, duration: 220, useNativeDriver: true }).start(() => setToast(""));
-    }, 2600);
-  }, [toastAnim]);
-  useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current); }, []);
 
   const load = useCallback(async () => {
     setError(null);
@@ -93,6 +84,7 @@ export default function AdminTrials() {
     } finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useReconnect(load);
   const onRefresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
 
   // Global-search deep link: /admin/trials?focus=<id> opens that exact record.
@@ -134,7 +126,7 @@ export default function AdminTrials() {
         keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.primary} />}
       >
-        <Hero onMenu={open} onRefresh={onRefresh} />
+        <Hero onRefresh={onRefresh} />
         {loading ? (
           <Loading label="Loading trials…" />
         ) : error ? (
@@ -185,6 +177,7 @@ export default function AdminTrials() {
                         <Building2 size={13} color={C.mutedFg} />
                         <RNText style={tr.metaTxt} numberOfLines={1}>{t.sponsor || "Sponsor n/a"}</RNText>
                       </View>
+                      {t.archivedBy?.length ? <View style={tr.metaRow}><Archive size={13} color={C.mutedFg} /><RNText testID={`archived-by-${t.id}`} style={tr.metaTxt}>{`Archived by ${t.archivedBy.join(", ")}`}</RNText></View> : null}
 
                       <View style={{ marginTop: 10 }}>
                         <View style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 5 }}>
@@ -214,18 +207,17 @@ export default function AdminTrials() {
         )}
       </ScrollView>
 
-      <TrialSheet trial={selected} onClose={() => setSelected(null)} onError={showToast} />
-      <Toast text={toast} anim={toastAnim} />
+      <TrialSheet trial={selected} onClose={() => setSelected(null)} onError={refused} />
     </View>
   );
 }
 
-function Hero({ onMenu, onRefresh }: { onMenu: () => void; onRefresh: () => void }) {
+function Hero({ onRefresh }: { onRefresh: () => void }) {
   return (
     <LinearGradient colors={[C.primary, C.primaryDeep] as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={st.hero}>
       <SafeAreaView edges={["top"]}>
         <View style={st.heroTop}>
-          <Pressable testID="admin-menu" onPress={onMenu} style={st.iconBtn} hitSlop={8}><Menu size={20} color={C.primaryFg} /></Pressable>
+          <MenuButton />
           <View style={{ flex: 1, minWidth: 0 }}>
             <RNText style={st.eyebrow} numberOfLines={1}>PLATFORM ADMIN</RNText>
             <RNText style={st.heroTitle} numberOfLines={1}>Trial monitoring</RNText>
@@ -300,7 +292,8 @@ function TrialSheet({ trial, onClose, onError }: { trial: Trial | null; onClose:
                 <Detail label="Phase" value={t.phase || "—"} />
                 <Detail label="Condition" value={t.condition || "—"} />
                 <Detail label={t.ownerType || "Sponsor / CRO"} value={t.sponsorOrCroName || t.sponsor || "—"} />
-                <Detail label="Schedule" value={`v${t.scheduleVersion ?? 1}${t.schedule_status ? ` · ${t.schedule_status}` : ""}`} />
+                <Detail label="Schedule" value={t.scheduleVersion ? `v${t.scheduleVersion}${t.schedule_status ? ` · ${t.schedule_status}` : ""}` : "No schedule"} />
+                {t.archivedBy?.length ? <Detail label="Archived by" value={t.archivedBy.join(", ")} /> : null}
               </View>
 
               <View style={{ gap: 2 }}>
@@ -352,6 +345,7 @@ function TrialSheet({ trial, onClose, onError }: { trial: Trial | null; onClose:
           )}
         </View>
       </View>
+      <MessageLayer inWindow />
     </Modal>
   );
 }

@@ -22,6 +22,11 @@ export function sanitizeName(value: string): string {
   return value.normalize("NFC").replace(NAME_DISALLOWED, "");
 }
 
+/** The most a name or a designation may hold; the server has the same limit. */
+export const NAME_MAX = 120;
+/** One letter is not a name. An empty field says nothing: a form that needs the name says so itself. */
+export const nameProblem = (value: string) => (value.trim().length === 1 ? "Write the full name." : "");
+
 /** Job titles / roles: letters plus separators used in real designations (MD/PhD, Sr. Nurse). No digits. */
 export function sanitizeDesignation(value: string): string {
   return value.normalize("NFC").replace(DESIGNATION_DISALLOWED, "");

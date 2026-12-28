@@ -104,6 +104,7 @@ def to_yaml_dict(b: Brief) -> dict:
                else (e.effects[0].effect if e.effects else None))
         out["events"].append(_clean({"id": e.id, "name": e.name, "trigger": e.trigger, "inputs": e.inputs,
                                      "effect": eff, "changes_dates": e.changes_dates, "note": e.note,
+                                     "screen_again": e.screen_again.model_dump() if e.screen_again else None,
                                      "more": _more(e), "src": _pages(e.src)}))
     for c in b.conflicts:
         sides = {}

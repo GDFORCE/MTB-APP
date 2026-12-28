@@ -1,21 +1,30 @@
+import Constants from "expo-constants";
+import { ContactMark } from "@/src/features/account/ContactMark";
+import { FingerprintSwitch } from "@/src/features/account/FingerprintSwitch";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { View, Text, ScrollView, Pressable, Switch, TextInput, StyleSheet, Modal, KeyboardAvoidingView, Platform, ActivityIndicator, Image, Linking } from "react-native";
+import { View, Text, ScrollView, Pressable, Switch, TextInput, StyleSheet, KeyboardAvoidingView, Platform, ActivityIndicator, Image, Linking } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import {
   ChevronLeft, ChevronRight, ChevronDown, Camera, User, Lock, Globe, Bell, FileText, Shield, ShieldCheck,
-  HelpCircle, LogOut, AlertTriangle, Eye, EyeOff, Check, X, MessageCircle, Mail, Phone, Clock, Ticket, Sparkles,
+  HelpCircle, LogOut, AlertTriangle, Eye, EyeOff, Check, X, MessageCircle, Mail, Phone, Clock, Ticket, Sparkles, Info, MonitorSmartphone,
+  BookOpen,
 } from "lucide-react-native";
+import { FirstStepsCard } from "@/src/features/guides/FirstSteps";
 import { colors, spacing, radii, fonts, dawnGradient } from "@/src/theme/tokens";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { Eyebrow, Body, Small } from "@/src/components/ui";
 import { Rise } from "@/src/components/Rise";
 import { Springy } from "@/src/components/Springy";
 import { useAuth } from "@/src/auth/AuthContext";
 import { cleanEmail, emailProblem } from "@/src/lib/email";
 import { api } from "@/src/api/client";
+import { fetchMyTrials } from "@/src/features/patient/myTrials";
 import { errorText } from "@/src/api/errorText";
 import { CurrentPasswordInput } from "@/src/components/CurrentPasswordInput";
-import { changePassword as changeAccountPassword } from "@/src/auth/changePassword";
+import { changePassword as changeAccountPassword, passwordLocked, useForgotPassword, useWhenLocked } from "@/src/auth/changePassword";
 import { LinearGradient } from "expo-linear-gradient";
 import { fetchFileUri } from "@/src/lib/upload";
 import { useAvatarUpload } from "@/src/hooks/use-avatar-upload";
@@ -23,6 +32,8 @@ import { AvatarPickerSheet } from "@/src/components/AvatarPickerSheet";
 import { PatientBottomNav, PATIENT_NAV_CONTENT_BOTTOM } from "@/src/features/patient/components/PatientBottomNav";
 import { APP_LOCALES, localeLabel, normalizeLocale, setLanguage, type AppLocale } from "@/src/i18n";
 import { sanitizeName } from "@/src/lib/validators";
+import { MessageAnchor } from "@/src/components/MessageLayer";
+import { refused, say, solved } from "@/src/lib/messages";
 
 type Section = "main" | "edit-profile" | "change-password" | "notification-prefs" | "terms" | "privacy" | "help" | "faq" | "contact-support" | "tickets";
 
@@ -65,14 +76,18 @@ function computeAge(dob: string): number | null {
 // ── Shared bits ───────────────────────────────────────────────────────────────
 function Header({ title, eyebrow = "Profile & settings", onBack, rightLabel, onRight }: { title: string; eyebrow?: string; onBack: () => void; rightLabel?: string; onRight?: () => void }) {
   return (
+    <>
     <View style={h.wrap}>
       <Springy onPress={onBack} style={h.back}><ChevronLeft size={22} color={colors.primaryFg} /></Springy>
       <View style={{ flex: 1 }}>
         <Eyebrow color={colors.overlay25}>{eyebrow}</Eyebrow>
         <Text style={h.title} numberOfLines={1}>{title}</Text>
       </View>
+      <OfflineSign />
       {rightLabel ? <Springy onPress={onRight} style={h.rightBtn}><Small weight="700" color={colors.primaryFg}>{rightLabel}</Small></Springy> : null}
     </View>
+    <MessageAnchor />
+    </>
   );
 }
 function Toggle({ on, onToggle, testID, disabled = false }: { on: boolean; onToggle: () => void; testID?: string; disabled?: boolean }) {
@@ -94,7 +109,8 @@ export default function Profile() {
   const { user, signOut, refresh } = useAuth();
   // Other screens may open one section directly (e.g. chat's "Notification settings" -> ?section=notification-prefs).
   const { section: sectionParam, at: openedAt } = useLocalSearchParams<{ section?: string; at?: string }>();
-  const [section, setSection] = useState<Section>(sectionParam === "notification-prefs" || sectionParam === "tickets" ? sectionParam : "main");
+  const [section, setSection] = useState<Section>(sectionParam === "notification-prefs" || sectionParam === "tickets" || sectionParam === "change-password" ? sectionParam : "main");
+  const [firstSteps, setFirstSteps] = useState(false);     // the four pages, opened from Help
   const [showLogout, setShowLogout] = useState(false);
   const [showLang, setShowLang] = useState(false);
   const [genderOpen, setGenderOpen] = useState(false);
@@ -113,7 +129,6 @@ export default function Profile() {
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileLoadError, setProfileLoadError] = useState("");
   const [emailError, setEmailError] = useState("");
-  const [profileFeedback, setProfileFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Password change
   const [pw, setPw] = useState({ current: "", next: "", confirm: "" });
@@ -125,7 +140,6 @@ export default function Profile() {
   const [prefsLoading, setPrefsLoading] = useState(true);
   const [prefsError, setPrefsError] = useState("");
   const [prefSaving, setPrefSaving] = useState<string | null>(null);
-  const [prefsFeedback, setPrefsFeedback] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Help / tickets
   const [faqOpen, setFaqOpen] = useState<number | null>(null);
@@ -164,11 +178,15 @@ export default function Profile() {
   const [languageBusy, setLanguageBusy] = useState(false);
   const [languageError, setLanguageError] = useState("");
 
+  // Whom a parent, guardian or helper uses the app for; "" for a patient, who has a birth date and gender of their own.
+  const [forName, setForName] = useState("");
+
   const loadProfile = useCallback(async () => {
     setProfileLoading(true);
     setProfileLoadError("");
     try {
-      const me = (await api.get("/auth/me")).data;
+      const [me, mine] = await Promise.all([api.get("/auth/me").then((r) => r.data), fetchMyTrials().catch(() => null)]);
+      if (mine) setForName(mine.trials.length && mine.trials.every((t) => t.for_name) ? [...new Set(mine.trials.map((t) => t.for_name))].join(", ") : "");
       const pf = me.profile || {};
       const language = normalizeLocale(pf.language);
       setProf({
@@ -219,6 +237,7 @@ export default function Profile() {
   }, []);
 
   // A support notice opens the tickets with the new reply.
+  useEffect(() => { if (sectionParam === "change-password") setSection("change-password"); }, [sectionParam, openedAt]);
   useEffect(() => { if (sectionParam === "tickets") { setSection("tickets"); void loadTickets(); } }, [sectionParam, openedAt, loadTickets]);
 
   const loadFaq = useCallback(async () => {
@@ -252,6 +271,7 @@ export default function Profile() {
     loadFaq();
     loadSupportContact();
   }, [loadFaq, loadPreferences, loadProfile, loadSupportContact, loadTickets]);
+  useReconnect(useCallback(() => { void loadTickets(); if (profileLoadError) void loadProfile(); }, [loadProfile, loadTickets, profileLoadError]));
 
   // Fetch legal copy the first time each doc's section is opened.
   useEffect(() => {
@@ -289,6 +309,7 @@ export default function Profile() {
   const validateProfile = (): string => {
     const name = prof.fullName.trim();
     if (name.length < 2) return "Enter your full name.";
+    if (!forName) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(prof.dob)) return "Enter date of birth as YYYY-MM-DD.";
     const dob = new Date(`${prof.dob}T00:00:00Z`);
     if (Number.isNaN(dob.getTime()) || dob.toISOString().slice(0, 10) !== prof.dob) return "Enter a valid date of birth.";
@@ -296,6 +317,7 @@ export default function Profile() {
     if (dob > new Date()) return "Date of birth cannot be in the future.";
     if (age == null || age > 120) return "Enter a valid date of birth.";
     if (!GENDERS.includes(prof.gender)) return "Select your gender.";
+    }
     const phoneDigits = prof.phone.replace(/\D/g, "");
     if (phoneDigits && phoneDigits.length !== 10) return "Enter a valid 10-digit phone number.";
     return "";
@@ -305,36 +327,33 @@ export default function Profile() {
     if (savingProfile) return;
     const validation = validateProfile();
     if (validation) {
-      setProfileFeedback({ type: "error", message: validation });
+      refused(validation, { key: "profile" });
       return;
     }
     const newEmail = cleanEmail(prof.email);
     const problem = newEmail && newEmail !== loaded.email ? emailProblem(newEmail) : "";
     setEmailError(problem);
-    setProfileFeedback(null);
+    solved("profile");
     if (problem) return;
     setSavingProfile(true);
     try {
       const newPhone = prof.phone ? "+91" + prof.phone.replace(/\D/g, "") : "";
       // Non-contact fields save immediately; email/phone changes require OTP.
       await api.patch("/auth/me", {
-        full_name: prof.fullName.trim(), dob: prof.dob, gender: prof.gender, language: normalizeLocale(prof.language),
+        full_name: prof.fullName.trim(), ...(forName ? {} : { dob: prof.dob, gender: prof.gender }), language: normalizeLocale(prof.language),
       });
       await refresh();
       const queue: OtpItem[] = [];
       if (newEmail && newEmail !== loaded.email) queue.push({ field: "email", value: newEmail });
       if (newPhone && newPhone !== loaded.phone) queue.push({ field: "phone", value: newPhone });
       if (queue.length) {
-        setProfileFeedback({ type: "success", message: "Profile details saved. Verify your changed contact details to finish." });
+        say("Profile details saved. Verify your changed contact details to finish.");
         beginOtpQueue(queue);
       } else {
-        setProfileFeedback({ type: "success", message: "Profile changes saved." });
+        say("Profile changes saved.");
       }
     } catch (error: any) {
-      setProfileFeedback({
-        type: "error",
-        message: error?.response?.data?.detail || "Couldn't save your profile. Please try again.",
-      });
+      refused(error?.response?.data?.detail || "Couldn't save your profile. Please try again.", { key: "profile" });
     } finally { setSavingProfile(false); }
   };
 
@@ -362,6 +381,7 @@ export default function Profile() {
     setContactPassword("");
     setOtp({ open: true, field: queue[0].field, value: queue[0].value, code: "", step: "password", error: "", busy: false });
   };
+  const forgotPassword = useForgotPassword();
   const startContact = async (item: OtpItem) => {
     setOtp({ open: true, field: item.field, value: item.value, code: "", step: "sending", error: "", busy: true });
     setResendCount(0);
@@ -370,6 +390,7 @@ export default function Profile() {
       await api.post("/auth/change-contact/start", { field: item.field, value: item.value, current_password: contactPassword || undefined });
       setOtp(o => ({ ...o, step: "code", busy: false }));
     } catch (e: any) {
+      if (passwordLocked(e)) { cancelOtp(); forgotPassword(); return; }
       // No code was sent, so no code is asked for.
       setOtp(o => ({ ...o, step: contactPassword ? "password" : "failed", busy: false, error: errorText(e, "Could not send the verification code.") }));
     }
@@ -401,7 +422,7 @@ export default function Profile() {
       else {
         setContactPassword("");
         setOtp(o => ({ ...o, open: false, busy: false }));
-        setProfileFeedback({ type: "success", message: "Profile and verified contact details saved." });
+        say("Profile and verified contact details saved.");
       }
     } catch (e: any) {
       setOtp(o => ({ ...o, busy: false, error: errorText(e, "Incorrect code. Please try again.") }));
@@ -419,6 +440,12 @@ export default function Profile() {
   const passMatch = pw.confirm.length > 0 && pw.next === pw.confirm;
   const canUpdatePass = pw.current.length > 0 && passStrength === 5 && passMatch && !pwSaving;
 
+  const onlyForgot = useCallback(() => {
+    setPw({ current: "", next: "", confirm: "" }); setPwErr("");
+    setSection("main");
+    forgotPassword();
+  }, [forgotPassword]);
+  useWhenLocked(section === "change-password", onlyForgot);
   const changePassword = async () => {
     if (!canUpdatePass) return;
     setPwSaving(true); setPwErr("");
@@ -426,7 +453,7 @@ export default function Profile() {
       await changeAccountPassword(pw.current, pw.next);
       setPw({ current: "", next: "", confirm: "" });
       setSection("main");
-    } catch (e: any) { setPwErr(e?.response?.data?.detail || "Could not change password."); } finally { setPwSaving(false); }
+    } catch (e: any) { if (passwordLocked(e)) onlyForgot(); else setPwErr(e?.response?.data?.detail || "Could not change password."); } finally { setPwSaving(false); }
   };
 
   const togglePref = async (k: string) => {
@@ -434,17 +461,14 @@ export default function Profile() {
     const previous = prefs[k];
     const value = !previous;
     setPrefSaving(k);
-    setPrefsFeedback(null);
+    solved("preferences");
     setPrefs((current: any) => ({ ...current, [k]: value }));
     try {
       await api.patch("/preferences", { [k]: value });
-      setPrefsFeedback({ type: "success", message: "Preference saved." });
+      say("Preference saved.");
     } catch (error: any) {
       setPrefs((current: any) => ({ ...current, [k]: previous }));
-      setPrefsFeedback({
-        type: "error",
-        message: error?.response?.data?.detail || "Couldn't save that preference. Your previous setting was restored.",
-      });
+      refused(error?.response?.data?.detail || "Couldn't save that preference. Your previous setting was restored.", { key: "preferences" });
     } finally {
       setPrefSaving(null);
     }
@@ -453,17 +477,14 @@ export default function Profile() {
     if (prefSaving) return;
     const previous = prefs.visit_remind_days;
     setPrefSaving("visit_remind_days");
-    setPrefsFeedback(null);
+    solved("preferences");
     setPrefs((current: any) => ({ ...current, visit_remind_days: d }));
     try {
       await api.patch("/preferences", { visit_remind_days: d });
-      setPrefsFeedback({ type: "success", message: "Reminder timing saved." });
+      say("Reminder timing saved.");
     } catch (error: any) {
       setPrefs((current: any) => ({ ...current, visit_remind_days: previous }));
-      setPrefsFeedback({
-        type: "error",
-        message: error?.response?.data?.detail || "Couldn't save reminder timing. Your previous setting was restored.",
-      });
+      refused(error?.response?.data?.detail || "Couldn't save reminder timing. Your previous setting was restored.", { key: "preferences" });
     } finally {
       setPrefSaving(null);
     }
@@ -537,16 +558,6 @@ export default function Profile() {
                 <Pressable onPress={loadProfile}><Small color={colors.primary} weight="700">Retry</Small></Pressable>
               </View>
             ) : null}
-            {profileFeedback ? (
-              <View style={[p.feedbackBanner, profileFeedback.type === "success" ? p.feedbackSuccess : p.feedbackError]}>
-                {profileFeedback.type === "success"
-                  ? <Check size={16} color={colors.success} />
-                  : <AlertTriangle size={16} color={colors.destructive} />}
-                <Small color={profileFeedback.type === "success" ? colors.success : colors.destructive} style={{ flex: 1 }}>
-                  {profileFeedback.message}
-                </Small>
-              </View>
-            ) : null}
             <Rise delay={40} style={{ alignItems: "center", marginBottom: spacing.sm }}>
               <View>
                 {avatarUri ? (
@@ -572,14 +583,15 @@ export default function Profile() {
             />
             <Rise delay={110}>
               <View style={p.card}>
-                <Field label="Full Name *"><TextInput value={prof.fullName} onChangeText={v => { setProf({ ...prof, fullName: sanitizeName(v) }); setProfileFeedback(null); }} style={p.input} /></Field>
-                <Field label="Date of Birth *"><TextInput value={prof.dob} onChangeText={v => { setProf({ ...prof, dob: v }); setProfileFeedback(null); }} placeholder="YYYY-MM-DD" placeholderTextColor={colors.mutedFg + "99"} style={p.input} /></Field>
+                <Field label="Full Name *"><TextInput value={prof.fullName} onChangeText={v => { setProf({ ...prof, fullName: sanitizeName(v) }); solved("profile"); }} style={p.input} /></Field>
+                {forName ? <Small testID="profile-for" style={{ marginBottom: 12 }}>You use the app for {forName}. Their birth date is kept by the study team.</Small> : <>
+                <Field label="Date of Birth *"><TextInput value={prof.dob} onChangeText={v => { setProf({ ...prof, dob: v }); solved("profile"); }} placeholder="YYYY-MM-DD" placeholderTextColor={colors.mutedFg + "99"} style={p.input} /></Field>
                 <Field label="Gender *">
                   <Pressable onPress={() => setGenderOpen(true)} style={[p.input, { flexDirection: "row", alignItems: "center", justifyContent: "space-between" }]}>
                     <Text style={{ color: prof.gender ? colors.foreground : colors.mutedFg + "99", fontFamily: fonts.regular, fontSize: 15 }}>{prof.gender || "Select gender"}</Text>
                     <ChevronDown size={18} color={colors.mutedFg} />
                   </Pressable>
-                </Field>
+                </Field></>}
               </View>
             </Rise>
             <Rise delay={200}>
@@ -588,13 +600,15 @@ export default function Profile() {
                 <Field label="Phone Number">
                   <View style={{ flexDirection: "row", gap: 8 }}>
                     <View style={p.prefix}><Text style={{ color: colors.mutedFg, fontFamily: fonts.semibold }}>+91</Text></View>
-                    <TextInput value={prof.phone} onChangeText={v => { setProf({ ...prof, phone: v }); setProfileFeedback(null); }} keyboardType="phone-pad" style={[p.input, { flex: 1 }]} />
+                    <TextInput value={prof.phone} onChangeText={v => { setProf({ ...prof, phone: v }); solved("profile"); }} keyboardType="phone-pad" style={[p.input, { flex: 1 }]} />
                   </View>
+                  {!!loaded.phone && prof.phone.replace(/\D/g, "") === loaded.phone.replace(/^\+91\s?/, "").replace(/\D/g, "") && <View style={{ marginTop: 8, alignItems: "flex-start" }}><ContactMark field="phone" /></View>}
                   <View style={p.warn}><AlertTriangle size={14} color={colors.warning} /><Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Changing this notifies your research team and requires OTP verification.</Small></View>
                 </Field>
                 <Field label="Email ID">
-                  <TextInput value={prof.email} onChangeText={v => { setProf({ ...prof, email: v }); setEmailError(""); setProfileFeedback(null); }} keyboardType="email-address" autoCapitalize="none" style={p.input} />
+                  <TextInput value={prof.email} onChangeText={v => { setProf({ ...prof, email: v }); setEmailError(""); solved("profile"); }} keyboardType="email-address" autoCapitalize="none" style={p.input} />
                   {emailError ? <Small color={colors.destructive} style={{ marginTop: 6 }}>{emailError}</Small> : null}
+                  {!!loaded.email && cleanEmail(prof.email) === loaded.email.trim().toLowerCase() && <View style={{ marginTop: 8, alignItems: "flex-start" }}><ContactMark field="email" /></View>}
                   <View style={p.warn}><AlertTriangle size={14} color={colors.warning} /><Small color={colors.warning} style={{ flex: 1, fontSize: 12 }}>Changing this notifies your research team and requires OTP verification.</Small></View>
                 </Field>
               </View>
@@ -609,7 +623,7 @@ export default function Profile() {
           <Pressable style={p.sheetOverlay} onPress={() => setGenderOpen(false)}>
             <View style={p.sheetCenter}>
               {GENDERS.map(g => (
-                <Pressable key={g} onPress={() => { setProf({ ...prof, gender: g }); setProfileFeedback(null); setGenderOpen(false); }} style={[p.sheetItem, prof.gender === g && { backgroundColor: colors.secondary + "55" }]}>
+                <Pressable key={g} onPress={() => { setProf({ ...prof, gender: g }); solved("profile"); setGenderOpen(false); }} style={[p.sheetItem, prof.gender === g && { backgroundColor: colors.secondary + "55" }]}>
                   <Text style={{ color: prof.gender === g ? colors.primary : colors.foreground, fontFamily: prof.gender === g ? fonts.semibold : fonts.regular, fontSize: 15 }}>{g}</Text>
                   {prof.gender === g && <Check size={16} color={colors.primary} strokeWidth={3} />}
                 </Pressable>
@@ -733,6 +747,7 @@ export default function Profile() {
               </Rise>
             ))}
             {pwErr ? <Small color={colors.destructive}>{pwErr}</Small> : null}
+            <Small style={{ marginTop: 8 }}>When you save, all your other phones and computers are signed out.</Small>
           </ScrollView>
           <View style={p.footer}>
             <Springy onPress={changePassword} disabled={!canUpdatePass} style={[p.cta, { backgroundColor: canUpdatePass ? colors.primaryDeep : colors.surface }]}>
@@ -766,16 +781,6 @@ export default function Profile() {
               <AlertTriangle size={16} color={colors.destructive} />
               <Small color={colors.destructive} style={{ flex: 1 }}>{prefsError}</Small>
               <Pressable onPress={loadPreferences}><Small color={colors.primary} weight="700">Retry</Small></Pressable>
-            </View>
-          ) : null}
-          {prefsFeedback ? (
-            <View style={[p.feedbackBanner, prefsFeedback.type === "success" ? p.feedbackSuccess : p.feedbackError]}>
-              {prefsFeedback.type === "success"
-                ? <Check size={16} color={colors.success} />
-                : <AlertTriangle size={16} color={colors.destructive} />}
-              <Small color={prefsFeedback.type === "success" ? colors.success : colors.destructive} style={{ flex: 1 }}>
-                {prefsFeedback.message}
-              </Small>
             </View>
           ) : null}
           {groups.map((g, gi) => (
@@ -955,7 +960,7 @@ export default function Profile() {
   }
 
   if (section === "tickets") {
-    const statusTone = (s: string) => s === "Resolved" ? colors.success : s === "In Progress" ? colors.warning : colors.info;
+    const statusTone = (s: string) => s === "Closed" ? colors.mutedFg : s === "Resolved" ? colors.success : s === "In Progress" ? colors.warning : colors.info;
     return (
       <SafeAreaView style={p.container} edges={["top"]}>
         <Header title="My Tickets" eyebrow="Help & support" onBack={() => setSection("help")} />
@@ -995,6 +1000,7 @@ export default function Profile() {
 
   if (section === "help") {
     const items = [
+      { icon: BookOpen, tint: colors.primary, label: "First steps in the app", sub: "Four short pages", go: () => setFirstSteps(true) },
       { icon: HelpCircle, tint: colors.info, label: "Frequently Asked Questions", sub: "Browse common questions", go: () => setSection("faq") },
       { icon: MessageCircle, tint: colors.success, label: "Contact Support", sub: "Get help from our team", go: () => setSection("contact-support") },
       { icon: Ticket, tint: colors.violet, label: "My Tickets", sub: "Track your raised tickets", go: () => setSection("tickets") },
@@ -1051,22 +1057,23 @@ export default function Profile() {
             </View>
           </View>
         </ScrollView>
+        {firstSteps ? <FirstStepsCard again name="" onClose={() => setFirstSteps(false)} /> : null}
       </SafeAreaView>
     );
   }
 
   // ══════════════════════ MAIN ══════════════════════
-  const infoRows: { label: string; val: string; verify?: boolean }[] = [
-    { label: "Date of birth", val: prof.dob ? (computeAge(prof.dob) != null ? `${formatDob(prof.dob)} · ${computeAge(prof.dob)} yrs` : formatDob(prof.dob)) : "—" },
-    { label: "Gender", val: prof.gender || "—" },
-    { label: "Phone number", val: prof.phone ? `+91 ${prof.phone}` : "—", verify: true },
-    { label: "Email ID", val: prof.email || "—", verify: true },
+  const infoRows: { label: string; val: string; mark?: "phone" | "email" }[] = [
+    ...(forName ? [{ label: "You use the app for", val: forName }] : [{ label: "Date of birth", val: prof.dob ? (computeAge(prof.dob) != null ? `${formatDob(prof.dob)} · ${computeAge(prof.dob)} yrs` : formatDob(prof.dob)) : "—" },
+    { label: "Gender", val: prof.gender || "—" }]),
+    { label: "Phone number", val: prof.phone ? `+91 ${prof.phone}` : "—", mark: "phone" },
+    { label: "Email ID", val: prof.email || "—", mark: "email" },
     { label: "Preferred language", val: localeLabel(prof.language) },
   ];
   const menuGroups: { eyebrow: string; items: { icon: any; label: string; meta?: string; go: () => void }[] }[] = [
-    { eyebrow: "Account", items: [{ icon: User, label: "Edit Profile", go: () => setSection("edit-profile") }, { icon: Lock, label: "Change Password", go: () => setSection("change-password") }] },
+    { eyebrow: "Account", items: [{ icon: User, label: "Edit Profile", go: () => setSection("edit-profile") }, { icon: Lock, label: "Change Password", go: () => setSection("change-password") }, { icon: MonitorSmartphone, label: "Signed-in devices", go: () => router.push("/(app)/devices" as never) }] },
     { eyebrow: "Preferences", items: [{ icon: Globe, label: "Preferred Language", meta: localeLabel(prof.language).split(" —")[0], go: () => { setPendingLanguage(prof.language); setLanguageError(""); setShowLang(true); } }, { icon: Bell, label: "Notification Preferences", go: () => setSection("notification-prefs") }] },
-    { eyebrow: "Legal & support", items: [{ icon: FileText, label: "Terms & Conditions", go: () => setSection("terms") }, { icon: Shield, label: "Privacy Policy", go: () => setSection("privacy") }, { icon: HelpCircle, label: "Help & Support", go: () => setSection("help") }] },
+    { eyebrow: "Legal & support", items: [{ icon: FileText, label: "Terms & Conditions", go: () => setSection("terms") }, { icon: Shield, label: "Privacy Policy", go: () => setSection("privacy") }, { icon: HelpCircle, label: "Help & Support", go: () => setSection("help") }, { icon: Info, label: "About and security", go: () => router.push("/(app)/about" as never) }] },
   ];
 
   return (
@@ -1107,7 +1114,7 @@ export default function Profile() {
             <Eyebrow color={colors.mutedFg} style={{ marginBottom: 4 }}>Personal details</Eyebrow>
             {infoRows.map((r, i) => (
               <View key={r.label} style={[{ paddingVertical: 10 }, i > 0 && { borderTopWidth: 1, borderTopColor: colors.border + "99" }]}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}><Small>{r.label}</Small>{r.verify && <ShieldCheck size={12} color={colors.success} />}</View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}><Small>{r.label}</Small>{r.mark && <ContactMark field={r.mark} />}</View>
                 <Body weight="600" style={{ marginTop: 2 }}>{r.val}</Body>
               </View>
             ))}
@@ -1129,6 +1136,7 @@ export default function Profile() {
                 </Springy>
               ))}
             </View>
+            {group.eyebrow === "Account" && <FingerprintSwitch />}
           </Rise>
         ))}
 
@@ -1141,7 +1149,7 @@ export default function Profile() {
         </Rise>
 
         <View style={{ alignItems: "center", paddingTop: spacing.md }}>
-          <Small color={colors.mutedFg}>My Trial Board · v2.1.0</Small>
+          <Small color={colors.mutedFg}>My Trial Board · v{Constants.expoConfig?.version || ""}</Small>
           <Small color={colors.mutedFg}>© 2026 MTB Health Technologies</Small>
         </View>
       </ScrollView>
@@ -1219,7 +1227,6 @@ const p = StyleSheet.create({
   warn: { flexDirection: "row", alignItems: "flex-start", gap: 8, marginTop: 8, backgroundColor: colors.warning + "14", borderWidth: 1, borderColor: colors.warning + "33", borderRadius: radii.md, padding: 10 },
   sectionState: { alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: spacing.lg },
   feedbackBanner: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: radii.md, padding: 10, marginBottom: spacing.md },
-  feedbackSuccess: { backgroundColor: colors.success + "14", borderColor: colors.success + "40" },
   feedbackError: { backgroundColor: colors.destructive + "12", borderColor: colors.destructive + "40" },
   avatarLg: { width: 80, height: 80, borderRadius: 40, alignItems: "center", justifyContent: "center" },
   camBtn: { position: "absolute", bottom: -2, right: -2, width: 28, height: 28, borderRadius: 14, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" },

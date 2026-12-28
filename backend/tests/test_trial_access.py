@@ -1,4 +1,4 @@
-"""Sharing a trial: picked PIs/CRCs of one's own organization, another organization, and asking for one - all view only."""
+"""Who may only look at a trial: people given it before sharing ended (28 December 2026), and what ended with it."""
 import asyncio
 import sys
 import uuid
@@ -46,7 +46,7 @@ def w():
     patient = {"id": str(uuid.uuid4()), "trial_id": trials["own"]["id"], "pi_id": people["pi"]["id"], "crc_id": None,
                "full_name": f"Secret Patient {RUN}", "avatar_initials": "SP", "subject_id": "S-1", "status": "active",
                "email": "", "phone": "+910000000000"}
-    document = {"id": str(uuid.uuid4()), "key": "k", "owner_id": people["pi"]["id"], "name": "protocol.pdf",
+    document = {"id": str(uuid.uuid4()), "key": "k", "owner_id": people["pi"]["id"], "name": "protocol.pdf", "content_type": "application/pdf",
                 "scope": {"type": "trial", "id": trials["own"]["id"]}, "created_at": server.now()}
 
     async def build():
@@ -88,7 +88,7 @@ async def view_only(w, who):
         if part == "brief":
             assert answer.json()["canEdit"] is False
         if part == "team":
-            assert who["id"] not in [m["id"] for m in answer.json()]
+            assert who["id"] not in [m["id"] for m in answer.json() if m.get("state") != "looking"]
     assert await server._file_access_allowed(who, w["document"])
     assert not await server._can_work_on_trial(who, w["own"])
     assert not await server._caller_in_trial(who, tid, work=True)
@@ -140,148 +140,155 @@ def test_an_admin_opens_the_trials_their_own_people_treat_patients_in(w):
     run(flow())
 
 
-def test_only_the_picked_colleagues_can_open_it(w):
+async def look(w, org, *people):
+    """What the app stored while trials were still shared."""
+    tid = w["own"]["id"]
+    if org:
+        await db.org_trial_access.insert_one({"id": str(uuid.uuid4()), "org_id": w["orgs"][org]["id"], "trial_id": tid, "granted": True,
+                                              "owner_org_name": HOSPITAL, "granted_at": server.now()})
+    for person in people:
+        await db.trial_shares.insert_one({"trial_id": tid, "user_id": person["id"], "organization": person["organization"], "shared_by_name": "Dr Owner"})
+
+
+async def forget(w):
+    for name in ("org_trial_access", "trial_access_requests", "trial_shares"):
+        await db[name].delete_many({"trial_id": w["own"]["id"]})
+
+
+def test_people_who_were_given_a_trial_to_look_at_keep_it(w):
     async def flow():
-        tid = w["own"]["id"]
-        for who in (w["pi2"], w["crc"], w["crc2"]):          # the sponsor name alone opens nothing any more
+        for who in (w["pi2"], w["crc"], w["smo"]):
             await closed(w, who)
-        for who in (w["pi"], w["admin"]):                    # who added it, and the administrator
-            assert (await call("GET", f"/trials/{tid}", who)).json()["access"] == "full"
-        choices = (await call("GET", "/trial-shares", w["pi"])).json()
-        own = next(t for t in choices["trials"] if t["id"] == tid)
-        assert set(own["people_ids"]) == {w["pi2"]["id"], w["crc"]["id"], w["crc2"]["id"]} and own["shared"] == []
-        assert set(choices["people"][0]) == {"id", "full_name", "role", "designation"}
-
-        for bad in (w["smo_pi"]["id"], w["pharma"]["id"], "nobody"):
-            assert (await call("POST", f"/trials/{tid}/shares", w["pi"], json={"user_ids": [bad]})).status_code == 400
-        body = {"user_ids": [w["pi2"]["id"], w["crc"]["id"]]}
-        assert (await call("POST", f"/trials/{tid}/shares", w["pi2"], json=body)).status_code == 403
-        assert len((await call("POST", f"/trials/{tid}/shares", w["pi"], json=body)).json()["added"]) == 2
-        assert (await call("POST", f"/trials/{tid}/shares", w["pi"], json=body)).json()["added"] == []   # told once
-
-        rows = (await call("GET", "/trial-access/attention", w["pi2"])).json()
-        assert [(r["type"], r["subtitle"], r["trial_id"]) for r in rows] == [("trial_access_allowed", "Dr Owner", tid)]
-        assert (await call("GET", "/pi/dashboard", w["pi2"])).json()["access_tasks"] == rows
-        await view_only(w, w["pi2"])
-        assert (await call("GET", "/trial-access/attention", w["pi2"])).json() == []                     # opened
-        await view_only(w, w["crc"])
-        await closed(w, w["crc2"])
-        assert (await call("POST", f"/trials/{tid}/shares", w["pi2"], json={"user_ids": [w["crc2"]["id"]]})).status_code == 403
-
+        await look(w, SMO, w["pi2"], w["crc"])
+        for who in (w["pi2"], w["crc"], w["smo"], w["smo_member"], w["smo_pi"]):
+            await view_only(w, who)
+        await closed(w, w["smo_crc"])
         # a share belongs to the organization it was made in
         await db.users.update_one({"id": w["crc"]["id"]}, {"$set": {"organization": SMO}})
         assert not await server._can_access_trial({**w["crc"], "organization": SMO}, w["own"])
         await db.users.update_one({"id": w["crc"]["id"]}, {"$set": {"organization": HOSPITAL}})
-
-        assert (await call("DELETE", f"/trials/{tid}/shares/{w['pi2']['id']}", w["admin"])).status_code == 200
-        await closed(w, w["pi2"])
-        last = await db.notifications.find_one({"user_id": w["pi2"]["id"]}, sort=[("created_at", -1)])
-        assert last["title"] == "Trial access removed" and last["route"] == "/(app)/clinical/my-trials"
-        for action in ("trial.share", "trial.unshare"):
-            assert await db.audit_logs.find_one({"action": action, "target_id": tid})
+        # only looking is not working: it is in no total
+        home = (await call("GET", "/smo/dashboard", w["smo"])).json()
+        assert home["totals"]["trials"] == 0 and home["trials"] == [] and [t["id"] for t in home["looking_trials"]] == [w["own"]["id"]]
+        await forget(w)
     run(flow())
 
 
-def test_another_organization_asks_and_the_owner_decides(w):
+def test_nothing_can_be_shared_or_asked_for_any_more(w):
     async def flow():
-        smo, hospital, tid = w["orgs"][SMO]["id"], w["orgs"][HOSPITAL]["id"], w["own"]["id"]
-        ask = {"organization_id": hospital, "protocol_id": f" own-{RUN} ", "reason": "We manage the coordinators."}
-        path = f"/org/{smo}/trial-access-requests"
-        assert (await call("POST", path, w["smo_crc"], json=ask)).status_code == 403
-        assert (await call("POST", path, w["smo"], json={**ask, "protocol_id": "NOPE"})).status_code == 404
-        # the sponsor decides this one, so the hospital "has" no such trial and never sees a request for it
-        assert (await call("POST", path, w["smo"], json={**ask, "protocol_id": f"PAID-{RUN}"})).status_code == 404
-        paid = await call("POST", path, w["smo"], json={**ask, "protocol_id": f"PAID-{RUN}", "organization_id": w["orgs"][PHARMA]["id"]})
-        assert paid.status_code == 200
-        asked = await call("POST", path, w["smo"], json=ask)
-        assert asked.status_code == 200, asked.text
-        assert (await call("POST", path, w["smo"], json=ask)).status_code == 400
-        rid = asked.json()["id"]
-        inbox = (await call("GET", f"/org/{hospital}/trial-access-requests", w["admin"])).json()
-        assert [r["id"] for r in inbox] == [rid] and inbox[0]["reason"] == ask["reason"]
-        rows = (await call("GET", "/trial-access/attention", w["admin"])).json()
-        assert [(r["type"], r["subtitle"]) for r in rows] == [("trial_access_request", SMO)]
-        assert await db.notifications.find_one({"user_id": w["admin"]["id"], "request_id": rid, "code": "S20"})
-        sent = {r["id"]: r for r in (await call("GET", f"{path}/sent", w["smo_pi"])).json()}
-        assert sent[rid]["owner_org_name"] == HOSPITAL and sent[rid]["trial_title"] == ""   # nothing leaks before a yes
-        await closed(w, w["smo"])
+        hospital, tid = w["orgs"][HOSPITAL]["id"], w["own"]["id"]
+        gone, team = "Trials are no longer shared between organizations.", "Add the person to the trial's team."
+        for method, path, body, words in (
+                ("GET", f"/org/{hospital}/share-options", None, gone),
+                ("POST", f"/org/{hospital}/trial-access-requests", {"organization_id": "x", "protocol_id": "x", "reason": "hello"}, gone),
+                ("POST", f"/org/{hospital}/trials/{tid}/organizations", {"org_id": w["orgs"][SMO]["id"]}, gone),
+                ("POST", f"/trials/{tid}/access-requests", {"org_id": hospital}, gone),
+                *(("POST", f"/trials/{tid}/access-requests/r/{answer}", {}, gone) for answer in ("grant", "reject", "revoke")),
+                ("POST", f"/trials/{tid}/shares", {"user_ids": [w["pi2"]["id"]]}, team)):
+            answer = await call(method, path, w["admin"], **({"json": body} if body is not None else {}))
+            assert answer.status_code == 410 and answer.json()["detail"] == words, (path, answer.text)
+        assert (await call("GET", f"/org/{hospital}/trial-access-requests", w["admin"])).json() == []
+        assert not await db.trial_shares.find_one({"trial_id": tid}) and not await db.org_trial_access.find_one({"trial_id": tid})
+    run(flow())
 
-        assert (await call("POST", f"/trials/{tid}/access-requests/{rid}/grant", w["smo"])).status_code == 403
-        assert (await call("POST", f"/trials/{tid}/access-requests/{rid}/grant", w["pi2"])).status_code == 403
-        assert (await call("POST", f"/trials/{tid}/access-requests/{rid}/grant", w["admin"])).status_code == 200
-        assert (await call("GET", "/trial-access/attention", w["admin"])).json() == []
-        for who in (w["smo"], w["smo_pi"]):
-            assert [r["title"] for r in (await call("GET", "/trial-access/attention", who)).json()] == [f"Allowed you to open OWN-{RUN}"]
-        for who in (w["smo"], w["smo_member"], w["smo_pi"]):
-            await view_only(w, who)
-        await closed(w, w["smo_crc"])
-        assert (await call("POST", path, w["smo"], json=ask)).status_code == 409
 
-        assert (await call("POST", f"/trials/{tid}/access-requests/{rid}/revoke", w["smo"])).status_code == 403
-        assert (await call("POST", f"/trials/{tid}/access-requests/{rid}/revoke", w["admin"])).status_code == 200
-        for who in (w["smo"], w["smo_pi"]):
+def test_waiting_requests_are_closed_not_deleted(w):
+    async def flow():
+        await db.trial_access_requests.insert_one({"id": RUN, "trial_id": w["own"]["id"], "org_id": w["orgs"][SMO]["id"], "status": "pending"})
+        assert await server.old_access.close_waiting(db) >= 1 and await server.old_access.close_waiting(db) == 0
+        assert (await db.trial_access_requests.find_one({"id": RUN}))["status"] == "closed"
+        await forget(w)
+    run(flow())
+
+
+def test_the_list_of_access_given_before_and_ending_it(w):
+    async def flow():
+        tid = w["own"]["id"]
+        await look(w, SMO, w["smo_crc"])
+        await look(w, PHARMA)
+        rows = {r["to"]: r for r in await server.old_access.given(db) if r["trial_id"] == tid}
+        assert set(rows) == {SMO, PHARMA}
+        assert rows[SMO]["given_by"] == HOSPITAL and rows[SMO]["type"] == "smo" and rows[SMO]["patients"] == 0
+        assert rows[SMO]["people"] == [w["smo_crc"]["full_name"]] and not rows[SMO]["sponsor_and_cro"]
+        assert f"OWN-{RUN}" in server.old_access.words(list(rows.values()))
+        assert await db.org_trial_access.count_documents({"trial_id": tid, "granted": True}) == 2      # the list changes nothing
+        await server.old_access.end(db, [rows[SMO]["id"]], server.write_audit, w["pharma"])
+        for who in (w["smo"], w["smo_pi"], w["smo_crc"]):
             await closed(w, who)
-        assert (await call("POST", f"/trials/{tid}/access-requests/{rid}/revoke", w["admin"])).status_code == 400
-        again = (await call("POST", path, w["smo"], json=ask)).json()["id"]                  # may ask again
-        assert (await call("POST", f"/trials/{tid}/access-requests/{again}/reject", w["admin"], json={"reason": "Not now"})).status_code == 200
-        sent = (await call("GET", f"{path}/sent", w["smo"])).json()
-        assert [(r["status"], r.get("decision_reason")) for r in sent if r["trial_id"] == tid] == [("rejected", "Not now")]
+            assert await db.notifications.count_documents({"user_id": who["id"], "title": "Trial access removed"}) == 1
+        await view_only(w, w["pharma"])                                                                # not on the list that was ended
+        assert (await db.org_trial_access.find_one({"trial_id": tid, "org_id": w["orgs"][SMO]["id"]}))["granted"] is False
+        await db.trial_shares_ended.delete_many({"trial_id": tid})
+        await forget(w)
     run(flow())
 
 
-def test_the_owner_shares_without_being_asked(w):
+def test_a_merge_takes_shared_trials_sites_and_ownership_along(w):
     async def flow():
-        hospital, pharma, tid = w["orgs"][HOSPITAL]["id"], w["orgs"][PHARMA]["id"], w["own"]["id"]
-        options = (await call("GET", f"/org/{hospital}/share-options", w["admin"])).json()
-        assert [t["id"] for t in options["trials"]] == [tid]            # not the one whose sponsor decides
-        assert hospital not in [o["id"] for o in options["organizations"]]
-        path = f"/org/{hospital}/trials/{tid}/organizations"
-        assert (await call("POST", path, w["pi"], json={"org_id": pharma})).status_code == 403
-        assert (await call("POST", f"/org/{hospital}/trials/{w['paid']['id']}/organizations", w["admin"],
-                           json={"org_id": w["orgs"][SMO]["id"]})).status_code == 403
-        shared = await call("POST", path, w["admin"], json={"org_id": pharma})
-        assert shared.status_code == 200, shared.text
-        assert (await call("POST", path, w["admin"], json={"org_id": pharma})).status_code == 409
-        await view_only(w, w["pharma"])
-        patients = await call("GET", "/patients", w["pharma"])
-        assert w["patient"]["full_name"] not in patients.text
-        row = next(r for r in (await call("GET", f"/org/{hospital}/trial-access-requests?status=granted", w["admin"])).json()
-                   if r["org_id"] == pharma)
-        assert row["shared_directly"] and row["granted_by_name"]
-        # sharing answers a request that is already waiting
-        smo = w["orgs"][SMO]["id"]
-        waiting = (await call("POST", f"/org/{smo}/trial-access-requests", w["smo"], json={
-            "organization_id": hospital, "protocol_id": f"OWN-{RUN}", "reason": "Asking first"})).json()["id"]
-        assert (await call("POST", path, w["admin"], json={"org_id": smo})).json()["id"] == waiting
-        assert await db.trial_access_requests.count_documents({"trial_id": tid, "org_id": smo, "status": "pending"}) == 0
-    run(flow())
+        a, b = ({"id": str(uuid.uuid4()), "name": f"{x} {RUN}", "type": "sponsor", "status": "active"} for x in ("Dup", "Real"))
+        c = {**w["orgs"][PHARMA]}
+        boss, person = user("admin", ""), user("sponsor", a["name"])
+        t = {k: {"id": str(uuid.uuid4()), "protocol_id": f"{k}-{RUN}", "title": k, "created_by": w["pharma"]["id"],
+                 "sponsor_name": PHARMA} for k in ("given", "both", "asked", "back")}
+        t["owned"] = {"id": str(uuid.uuid4()), "protocol_id": f"owned-{RUN}", "title": "owned", "created_by": "gone",
+                      "sponsor_name": "", "owning_organization_id": a["id"], "owning_organization_name": a["name"]}
+        ids = {k: v["id"] for k, v in t.items()}
 
+        def grant(org, trial, granted=True, owner=PHARMA):
+            return {"id": str(uuid.uuid4()), "org_id": org["id"], "trial_id": ids[trial], "granted": granted, "owner_org_name": owner}
 
-def test_an_smo_picks_which_of_its_people_see_a_trial_shared_with_it(w):
-    async def flow():
-        tid, boss, crc, smo = w["own"]["id"], w["smo"], w["smo_crc"], w["orgs"][SMO]["id"]
-        offered = lambda: call("GET", "/trial-shares", boss)  # noqa: E731
-        for name in ("org_trial_access", "trial_access_requests", "trial_shares"):      # what the tests above shared
-            await db[name].delete_many({"trial_id": tid})
-        assert tid not in [t["id"] for t in (await offered()).json()["trials"]]
-        body = {"user_ids": [crc["id"]]}
-        assert (await call("POST", f"/trials/{tid}/shares", boss, json=body)).status_code == 403
-        given = await call("POST", f"/org/{w['orgs'][HOSPITAL]['id']}/trials/{tid}/organizations", w["admin"], json={"org_id": smo})
-        assert given.status_code == 200, given.text
-        card = next(t for t in (await offered()).json()["trials"] if t["id"] == tid)
-        assert card["shared_by"] == HOSPITAL and card["shared"] == [] and crc["id"] in card["people_ids"]
-        await closed(w, crc)                                            # nobody sees it before being picked
-        assert (await call("GET", "/trial-shares", w["smo_member"])).json()["trials"] == []       # administrators only
-        assert (await call("POST", f"/trials/{tid}/shares", boss, json={"user_ids": [w["pi2"]["id"]]})).status_code == 400
-        assert (await call("POST", f"/trials/{tid}/shares", boss, json=body)).json()["added"] == [crc["id"]]
-        await view_only(w, crc)
-        assert (await call("GET", f"/trials/{tid}/subjects", crc)).json() == []                   # not the hospital's patients
-        assert (await call("GET", "/trial-shares", crc)).json()["trials"] == []                   # and cannot pass it on
-        request = next(r for r in (await call("GET", f"/org/{w['orgs'][HOSPITAL]['id']}/trial-access-requests", w["admin"])).json()
-                       if r["trial_id"] == tid and r["status"] == "granted")
-        assert (await call("POST", f"/trials/{tid}/access-requests/{request['id']}/revoke", w["admin"])).status_code == 200
-        await closed(w, crc)                                            # taken back from everybody at once
-        assert not await db.trial_shares.find_one({"trial_id": tid, "organization": SMO})
-        last = await db.notifications.find_one({"user_id": crc["id"]}, sort=[("created_at", -1)])
-        assert last["title"] == "Trial access removed"
+        def ask(org, trial, status):
+            return {"id": str(uuid.uuid4()), "org_id": org["id"], "org_name": org["name"], "trial_id": ids[trial],
+                    "status": status, "created_at": server.now()}
+
+        def site(org, name, trials, email, **more):
+            return {"id": str(uuid.uuid4()), "org_id": org["id"], "name": name, "trial_ids": trials, "pi_email": email,
+                    "pi_name": email, "trial_targets": {x: 5 for x in trials}, "status": "active", **more}
+        sites = [site(a, "Apollo", ["t1"], "one@x.in"), site(b, "Apollo", ["t2"], "two@x.in"), site(a, "Care", ["t3"], "three@x.in"),
+                 site(a, "Clinic", ["t4"], "four@x.in"), site(b, "Clinic", ["t4"], "five@x.in"),
+                 {"id": str(uuid.uuid4()), "org_id": b["id"], "name": "Bare"}, site(a, "Bare", ["t5"], "six@x.in")]
+        try:
+            await db.organizations.insert_many([dict(a), dict(b)])
+            await db.users.insert_many([dict(boss), dict(person)])
+            await db.trials.insert_many([dict(x) for x in t.values()])
+            # "owned" was shared by the duplicate with the real one: after the merge it is simply their own
+            await db.org_trial_access.insert_many([grant(a, "given"), grant(a, "both"), grant(b, "both", False),
+                                                   grant(b, "owned", owner=a["name"]), grant(c, "owned", owner=a["name"])])
+            await db.trial_access_requests.insert_many([ask(a, "given", "granted"), ask(b, "both", "pending"),
+                                                        ask(a, "asked", "pending"), ask(b, "asked", "pending"), ask(b, "owned", "granted")])
+            await db.org_sites.insert_many([dict(s) for s in sites])
+            assert (await call("GET", f"/trials/{ids['given']}", person)).status_code == 200
+            r = await call("POST", f"/admin/organizations/{a['id']}/merge", boss, json={
+                "target_org_id": b["id"], "justification": "The same company twice"})
+            assert r.status_code == 200, r.text
+
+            for key, code in (("given", 200), ("both", 200), ("asked", 403), ("back", 403)):
+                assert (await call("GET", f"/trials/{ids[key]}", person)).status_code == code, key
+            grants = await db.org_trial_access.find({"trial_id": {"$in": list(ids.values())}}).to_list(None)
+            assert {(g["org_id"], g["trial_id"], g["granted"], g["owner_org_name"]) for g in grants} == {
+                (b["id"], ids["given"], True, PHARMA), (b["id"], ids["both"], True, PHARMA), (c["id"], ids["owned"], True, b["name"])}
+            assert len(grants) == 3
+            asked = await db.trial_access_requests.find({"trial_id": {"$in": list(ids.values())}}).to_list(None)
+            assert {(q["org_id"], q["org_name"]) for q in asked} == {(b["id"], b["name"])}
+            assert sorted((q["trial_id"], q["status"]) for q in asked) == sorted([
+                (ids["given"], "granted"), (ids["both"], "granted"), (ids["asked"], "pending"), (ids["asked"], "rejected"),
+                (ids["owned"], "revoked")])
+            owned = await db.trials.find_one({"id": ids["owned"]})
+            assert (owned["owning_organization_id"], owned["owning_organization_name"]) == (b["id"], b["name"])
+            assert (await server.trial_access.owner_orgs(db, [owned]))[ids["owned"]]["id"] == b["id"]
+
+            rows = await db.org_sites.find({"org_id": {"$in": [a["id"], b["id"]]}}).to_list(None)
+            assert {s["org_id"] for s in rows} == {b["id"]}
+            assert sorted(s["name"] for s in rows) == ["Apollo", "Bare", "Care", "Clinic", "Clinic"]       # two PIs in one trial: both stay
+            apollo, bare = (next(s for s in rows if s["name"] == n) for n in ("Apollo", "Bare"))
+            assert set(apollo["trial_ids"]) == {"t1", "t2"} == set(apollo["trial_targets"])
+            assert [server.trial_access.site_pi(apollo, x)["pi_email"] for x in ("t1", "t2")] == ["one@x.in", "two@x.in"]
+            assert bare["trial_ids"] == ["t5"] and server.trial_access.site_pi(bare, "t5")["pi_email"] == "six@x.in"
+        finally:
+            for name in ("org_trial_access", "trial_access_requests"):
+                await db[name].delete_many({"trial_id": {"$in": list(ids.values())}})
+            await db.org_sites.delete_many({"org_id": {"$in": [a["id"], b["id"]]}})
+            await db.trials.delete_many({"id": {"$in": list(ids.values())}})
+            await db.organizations.delete_many({"id": {"$in": [a["id"], b["id"]]}})
+            await db.users.delete_many({"id": {"$in": [boss["id"], person["id"]]}})
     run(flow())

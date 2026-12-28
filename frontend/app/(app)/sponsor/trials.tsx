@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
@@ -12,13 +12,19 @@ import {
 } from "react-native";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { LinearGradient } from "expo-linear-gradient";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLive } from "@/src/hooks/use-live";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { AlertTriangle, ArrowUpRight, Bell, FlaskConical, Search, SlidersHorizontal, UserCheck, X } from "lucide-react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "@/src/auth/AuthContext";
 import { Rise } from "@/src/components/Rise";
 import { useUnreadCount } from "@/src/hooks/use-unread-count";
+import { OfflineSign } from "@/src/components/OfflineSign";
+import { NothingYet } from "@/src/features/sponsor/components/NothingYet";
+import { stateTone } from "@/src/features/sponsor/stateTone";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
+import { getTrialBrief } from "@/src/features/brief/api";
 import { getSponsorDashboard } from "@/src/features/sponsor/api";
 import type { SponsorTrial } from "@/src/features/sponsor/types";
 import { colors, dawnGradient, fonts, shadows } from "@/src/theme/tokens";
@@ -54,23 +60,23 @@ function phaseKey(value?: string) {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9/]/g, "");
 }
 
-function tone(status: string) {
-  const value = status.toLowerCase();
-  if (value === "active") return { fg: colors.success, bg: "rgba(30,122,70,0.14)" };
-  if (value === "completed") return { fg: colors.info, bg: "rgba(45,108,181,0.14)" };
-  if (value === "terminated") return { fg: colors.destructive, bg: "rgba(194,48,48,0.12)" };
-  return { fg: colors.mutedFg, bg: colors.surface };
-}
-
 export default function SponsorTrialsScreen() {
   const router = useRouter();
   const { user } = useAuth();
+  // Opened from Home's "Visit schedules": a trial opens its schedule; one without a schedule opens as usual.
+  const forSchedule = useLocalSearchParams<{ open?: string }>().open === "schedule";
+  const openTrial = async (trial: SponsorTrial) => {
+    const has = forSchedule && await getTrialBrief(trial.id).then(() => true, () => false);
+    if (has) router.push({ pathname: "/(app)/sponsor/brief-review", params: { id: trial.id, trialName: trial.protocolId || trial.title } } as never);
+    else router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } } as never);
+  };
   const unread = useUnreadCount();
   const fullName = user?.full_name || "";
   const initials = user?.avatar_initials || fullName.split(/\s+/).filter(Boolean).map((word) => word[0]).slice(0, 2).join("").toUpperCase() || "?";
   const roleLabel = user?.role === "cro" ? "CRO" : "Sponsor";
   const organization = user?.organization || "";
   const [trials, setTrials] = useState<SponsorTrial[]>([]);
+  const [lookingTrials, setLookingTrials] = useState<SponsorTrial[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -81,10 +87,11 @@ export default function SponsorTrialsScreen() {
   const [canAddTrial, setCanAddTrial] = useState(false);
 
   const load = useCallback(async () => {
-    setError("");
     try {
       const dashboard = await getSponsorDashboard();
+      setError("");
       setTrials(dashboard.trials);
+      setLookingTrials(dashboard.lookingTrials);
       setCanAddTrial(Boolean(dashboard.capabilities.canAddTrial));
     } catch (e: any) {
       setError(e?.response?.data?.detail || "Couldn't load your trials.");
@@ -94,11 +101,12 @@ export default function SponsorTrialsScreen() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useLive(load, 0);
+  useReconnect(load);
 
-  const filtered = useMemo(() => {
+  const { filtered, looking } = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return trials.filter((trial) => {
+    const fits = (trial: SponsorTrial) => {
       const matchesStatus = status === "All" || trial.status.toLowerCase() === status.toLowerCase();
       const selectedPhase = phaseFilters.find((filter) => filter.label === phase);
       const matchesPhase = phase === "All" || Boolean(
@@ -106,8 +114,9 @@ export default function SponsorTrialsScreen() {
       );
       const haystack = [trial.protocolId, trial.title, trial.phase, trial.condition, trial.drug].filter(Boolean).join(" ").toLowerCase();
       return matchesStatus && matchesPhase && (!needle || haystack.includes(needle));
-    });
-  }, [phase, search, status, trials]);
+    };
+    return { filtered: trials.filter(fits), looking: lookingTrials.filter(fits) };
+  }, [phase, search, status, trials, lookingTrials]);
 
   return (
     <View style={s.page}>
@@ -117,10 +126,11 @@ export default function SponsorTrialsScreen() {
           <Text style={s.headerEyebrow} numberOfLines={1}>{roleLabel}{organization ? ` · ${organization}` : ""}</Text>
           <Text style={s.headerTitle}>Trials</Text>
         </View>
+        <OfflineSign />
         <Pressable onPress={() => router.push("/(app)/sponsor/notifications" as never)} style={s.iconButton}>
           <Bell size={18} color={colors.primaryFg} />
           {!!unread && unread > 0 && (
-            <View style={s.notifBadge}><Text style={s.notifBadgeText}>{Math.min(9, unread)}</Text></View>
+            <View style={s.notifBadge}><Text style={s.notifBadgeText}>{unread}</Text></View>
           )}
         </Pressable>
         <Pressable onPress={() => router.push("/(app)/sponsor/profile" as never)} style={s.iconButton}>
@@ -164,7 +174,7 @@ export default function SponsorTrialsScreen() {
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={s.statusScroll} contentContainerStyle={s.statusRow}>
         {statuses.map((value) => {
-          const count = value === "All" ? trials.length : trials.filter((trial) => trial.status.toLowerCase() === value.toLowerCase()).length;
+          const count = loading || error ? "–" : value === "All" ? trials.length : trials.filter((trial) => trial.status.toLowerCase() === value.toLowerCase()).length;
           const active = status === value;
           return (
             <Pressable key={value} onPress={() => setStatus(value)} style={[s.statusChip, active && s.statusChipActiveBorder]}>
@@ -190,13 +200,13 @@ export default function SponsorTrialsScreen() {
           showsVerticalScrollIndicator={false}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor={colors.primary} />}
         >
-          {filtered.length ? filtered.map((trial, index) => {
+          {filtered.length || looking.length ? filtered.map((trial, index) => {
             const pct = trial.target > 0 ? Math.min(100, Math.round((trial.enrolled / trial.target) * 100)) : 0;
-            const badge = tone(trial.status);
+            const badge = stateTone(trial.status);
             return (
               <Rise key={trial.id} delay={Math.min(index, 8) * 55}>
                 <Pressable
-                  onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } } as never)}
+                  onPress={() => void openTrial(trial)}
                   style={({ pressed }) => [s.card, pressed && s.pressed]}
                 >
                 <LinearGradient colors={dawnGradient as any} style={s.accentRail} />
@@ -215,11 +225,11 @@ export default function SponsorTrialsScreen() {
                 </View>
                 <View style={s.progressMeta}>
                   <Text style={s.progressLabel}>Enrolled</Text>
-                  <Text style={s.progressValue}>{trial.enrolled}</Text>
+                  <Text style={s.progressValue}>{trial.target > 0 ? `${trial.enrolled}/${trial.target} · ${pct}%` : trial.enrolled}</Text>
                 </View>
-                <View style={s.track}>
+                {trial.target > 0 && <View style={s.track}>
                   <AnimatedProgress percentage={pct} />
-                </View>
+                </View>}
                 <View style={s.attribution}>
                   <UserCheck size={13} color={colors.primary} />
                   <Text style={s.attributionText} numberOfLines={1}>
@@ -231,13 +241,33 @@ export default function SponsorTrialsScreen() {
                 </Pressable>
               </Rise>
             );
-          }) : (
+          }) : !trials.length && !lookingTrials.length ? (
+            <NothingYet title="You have no trials yet" text={canAddTrial ? "Add your first trial with its protocol." : "Trials appear here once they are added."}
+              button={canAddTrial ? "Add Trial" : undefined} onPress={() => router.push("/(app)/sponsor/add-trial" as never)} />
+          ) : (
             <View style={s.empty}>
               <View style={s.emptyIcon}><FlaskConical size={25} color={colors.primary} /></View>
               <Text style={s.emptyTitle}>No trials found</Text>
               <Text style={s.emptyText}>Try a different search or filter.</Text>
             </View>
           )}
+          {looking.map((trial) => (
+            <Pressable key={trial.id} testID={`looking-${trial.id}`} onPress={() => void openTrial(trial)}
+              style={({ pressed }) => [s.card, pressed && s.pressed]}>
+              <View style={[s.accentRail, { backgroundColor: colors.border }]} />
+              <View style={s.cardTop}>
+                <View style={s.protocolPill}><Text style={s.protocol}>{trial.protocolId}</Text></View>
+                <View style={s.cardTopRight}>
+                  <View style={[s.badge, { backgroundColor: "rgba(178,106,0,0.14)" }]}><Text style={[s.badgeText, { color: colors.warning, textTransform: "none" }]}>Only looking</Text></View>
+                  <View style={s.arrow}><ArrowUpRight size={15} color={colors.primary} /></View>
+                </View>
+              </View>
+              <Text style={s.trialTitle}>{trial.title}</Text>
+              <View style={s.tags}>
+                {[trial.phase, trial.condition, trial.drug].filter(Boolean).map((value) => <View key={value} style={s.tag}><Text style={s.tagText}>{value}</Text></View>)}
+              </View>
+            </Pressable>
+          ))}
         </ScrollView>
       )}
       <SponsorBottomNav active="trials" />

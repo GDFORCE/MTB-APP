@@ -141,6 +141,18 @@ def test_only_the_pi_and_crc_of_the_patients_are_in_a_group_with_them(codes):
             spath = f"/api/conversations/{staff.json()['id']}"
             assert (await add(spath, one)).status_code == 403
             link = (await cli.get(spath + '/invite-link', headers=pi['h'])).json()['token']
+            # opening the link only asks (2026-12-28, no. 298): nobody is in the group before "Join", and only who may join sees it
+            asked = await cli.get(f'/api/conversations/join/{link}', headers=w['boss']['h'])
+            assert asked.json() == {'member': False, 'title': staff.json()['title'], 'people': 3, 'organization': asked.json()['organization'],
+                                    'invited_by': pi['full_name']}
+            stored = await server.db.conversations.find_one({'id': staff.json()['id']})
+            assert w['boss']['id'] not in stored['participant_ids'] and link not in str(stored)
+            no = await cli.get(f'/api/conversations/join/{link}', headers=one['h'])
+            assert no.status_code == 403 and staff.json()['title'] not in no.text
+            own = (await cli.get(spath + '/invite-link', headers=crc['h'])).json()['token']
+            assert own != link and (await cli.get(f'/api/conversations/join/{own}', headers=crc['h'])).json() == {'member': True, 'id': staff.json()['id']}
+            await server.db.conversations.update_one({'id': staff.json()['id']}, {'$set': {'invite_token': 'sent-before'}})
+            assert (await cli.get('/api/conversations/join/sent-before', headers=w['boss']['h'])).json()['invited_by'] == ''
             assert (await cli.post(f'/api/conversations/join/{link}', headers=w['boss']['h'])).status_code == 200
             assert await server.db.audit_logs.find_one({'target_id': staff.json()['id'], 'action': 'conversation.join_link'})
     run(flow())

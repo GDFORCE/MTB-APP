@@ -17,7 +17,7 @@ export default function VerifyPhone() {
     resends_used?: string;
   }>();
   const channels: string[] = (() => { try { return JSON.parse(params.channels || "[]"); } catch { return []; } })();
-  const totalSteps = channels.length + 4; // entity-type, register, [verify screen(s)], security-questions, set-password
+  const totalSteps = channels.length + 3; // entity-type, register, [verify screen(s)], set-password
 
   return (
     <OtpVerifyScreen
@@ -46,7 +46,7 @@ export default function VerifyPhone() {
           resend_wait_until: codeExpiry(data.resend_wait?.email || undefined),
         };
         if (data.verified) {
-          router.push({ pathname: "/(auth)/security-questions", params: nextParams });
+          router.push({ pathname: "/(auth)/set-password", params: nextParams });
         } else {
           // Phone alone isn't enough for this registration — email is also required.
           router.push({ pathname: "/(auth)/verify-email", params: nextParams });

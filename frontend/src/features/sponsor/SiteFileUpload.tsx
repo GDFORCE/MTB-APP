@@ -8,7 +8,7 @@ import { api } from "@/src/api/client";
 import type { PickedAsset } from "@/src/lib/upload";
 import { indianMobileDigits, sanitizeAddress, sanitizeDesignation, sanitizeDigits, sanitizeName, sanitizeOrgName } from "@/src/lib/validators";
 import { colors, fonts } from "@/src/theme/tokens";
-import { alreadyThere, FIELD_WORDS, saveLabel, siteProblems, siteState, stateCounts, toFileSite, toSave, type FileSite, type SiteField, type SiteInTrial, type SiteState } from "./siteFile";
+import { alreadyThere, changeSite, confirmSite, FIELD_WORDS, otherHospital, piKey, saveLabel, siteProblems, siteState, stateCounts, toFileSite, toSave, type FileSite, type SiteField, type SiteInTrial, type SiteState } from "./siteFile";
 
 const said = (e: any, otherwise: string) => {
   const detail = e?.response?.data?.detail;
@@ -18,12 +18,13 @@ const siteWords = (n: number) => `${n} site${n === 1 ? "" : "s"}`;
 const SAVE_AT_ONCE = 25;          // sites in one request
 const ASK_EVERY = 3000;
 const LOST_AFTER = 40;            // failed questions in a row: about two minutes without internet
-const ACCESS: [string, string][] = [["full", "Full"], ["restricted", "Restricted"], ["view_only", "View only"]];
 
-export function SiteFileUpload({ trialId, trialPicker, protocolId, inTrial, onUnsaved, onSaved, onDone }: {
+export function SiteFileUpload({ trialId, trialPicker, protocolId, inTrial, onUnsaved, onSaving, onSaved, onDone }: {
   trialId: string; trialPicker: React.ReactNode; protocolId?: string; inTrial: SiteInTrial[];
   /** True while sites are on screen that are not saved yet, or being saved. */
-  onUnsaved: (unsaved: boolean) => void; onSaved: () => void; onDone: () => void;
+  onUnsaved: (unsaved: boolean) => void;
+  /** True while they are being saved: the sheet stays open until every site is done. */
+  onSaving: (saving: boolean) => void; onSaved: () => void; onDone: () => void;
 }) {
   const [asset, setAsset] = useState<PickedAsset | null>(null);
   const [sites, setSites] = useState<FileSite[] | null>(null);
@@ -41,6 +42,27 @@ export function SiteFileUpload({ trialId, trialPicker, protocolId, inTrial, onUn
   const checking = !!sites?.length;
   useEffect(() => { onUnsaved(checking || busy === "saving"); }, [checking, busy, onUnsaved]);
   useEffect(() => () => onUnsaved(false), [onUnsaved]);
+  useEffect(() => { onSaving(busy === "saving"); return () => onSaving(false); }, [busy, onSaving]);
+
+  // Each PI is compared with their hospital, after the file is read and again when an email or a hospital's name changes.
+  // Without an answer nothing is lost: the server compares them once more when they are saved.
+  const compared = useRef(new Map<string, boolean>());
+  const [asked, setAsked] = useState(0);
+  const waits = (sites ?? []).filter((site) => piKey(site) && !compared.current.has(piKey(site)));
+  const waiting = [...new Set(waits.map(piKey))].slice(0, 500).join("\n");
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(async () => {
+      const keys = waiting.split("\n");
+      try {
+        const { data } = await api.post<boolean[]>("/sponsor/pi-hospitals", { sites: keys.map((key) => { const at = key.lastIndexOf("|"); return { name: key.slice(0, at), pi_email: key.slice(at + 1) }; }) });
+        keys.forEach((key, i) => compared.current.set(key, !!data[i]));
+        if (here.current) setSites((all) => all && all.map((site) => ({ ...site, notInList: compared.current.get(piKey(site)) || undefined })));
+      } catch { keys.forEach((key) => compared.current.set(key, false)); }
+      if (here.current) setAsked((n) => n + 1);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [waiting, asked]);
 
   const pick = async () => {
     setError("");
@@ -92,8 +114,14 @@ export function SiteFileUpload({ trialId, trialPicker, protocolId, inTrial, onUn
       while (done < sites.length) {
         const batch = sites.slice(done, done + SAVE_AT_ONCE);
         const { data } = await api.post(`/sponsor/trials/${trialId}/sites/bulk`, { sites: batch.map(toSave) }, { timeout: 330000 });
-        const failed = new Map<number, string>(data.results.filter((r: any) => r.status !== "imported").map((r: any) => [r.row - 1, r.error || "This site could not be added."]));
-        left.push(...batch.flatMap((site, i) => failed.has(i) ? [{ ...site, failed: failed.get(i) }] : []));
+        const failed = new Map<number, any>(data.results.filter((r: any) => r.status !== "imported").map((r: any) => [r.row - 1, r]));
+        left.push(...batch.flatMap((site, i) => {
+          const why = failed.get(i);
+          if (!why) return [];
+          // Their PI is not in this hospital's list: that is to be confirmed, not wrong.
+          if (why.status === "check") compared.current.set(piKey(site), true);
+          return [why.status === "check" ? { ...site, notInList: true, confirmed: undefined } : { ...site, failed: why.error || "This site could not be added." }];
+        }));
         setSaved((names) => [...names, ...batch.filter((_, i) => !failed.has(i)).map((site) => site.name)]);
         done += batch.length;
         setSites([...left, ...sites.slice(done)]); setProgress({ done, total: sites.length });
@@ -103,8 +131,11 @@ export function SiteFileUpload({ trialId, trialPicker, protocolId, inTrial, onUn
     finally { setBusy(""); if (done) onSaved(); }
   };
 
-  const change = (key: string, field: SiteField, value: string) => setSites((all) => all && all.map((site) => site.key === key
-    ? { ...site, [field]: value, failed: undefined, check: site.check.filter((f) => f !== field) } : site));
+  const change = (key: string, field: SiteField, value: string) => setSites((all) => all && all.map((site) => {
+    if (site.key !== key) return site;
+    const next = changeSite(site, field, value);
+    return { ...next, notInList: next.notInList ?? (compared.current.get(piKey(next)) || undefined) };
+  }));
   const again = () => { setSites(null); setAsset(null); setSaved([]); setError(""); };
 
   if (sites && !sites.length && saved.length) {
@@ -157,7 +188,7 @@ export function SiteFileUpload({ trialId, trialPicker, protocolId, inTrial, onUn
         </>}
         renderItem={({ item: site }) => <SiteCard number={numbers.get(site.key)!} site={site} all={sites} note={alreadyThere(site, inTrial)} open={open === site.key} disabled={!!busy}
           onToggle={() => setOpen(open === site.key ? "" : site.key)} onChange={(field, value) => change(site.key, field, value)}
-          onChecked={() => setSites((all) => all && all.map((other) => other.key === site.key ? { ...other, check: [] } : other))}
+          onChecked={() => setSites((all) => all && all.map((other) => other.key === site.key ? confirmSite(other) : other))}
           onRemove={() => setSites((all) => all && all.filter((other) => other.key !== site.key))} />} />
       {!!error && <Text testID="site-file-error" style={s.error}>{error}</Text>}
       <Main label={busy ? `Saving${progress.total > SAVE_AT_ONCE ? ` ${progress.done} of ${progress.total}` : ""}…` : saveLabel(sites)} busy={!!busy} disabled={!ready} onPress={() => void save()} testID="site-file-save" />
@@ -236,13 +267,18 @@ function SiteCard({ number, site, all, note, open, disabled, onToggle, onChange,
         <View style={s.two}>{field("pi_phone", "PI phone", indianMobileDigits, { keyboardType: "phone-pad" }, true)}{field("target_enrollment", "Target patients", (v) => sanitizeDigits(v, 6), { keyboardType: "number-pad" }, true)}</View>
         {field("department", "Department", sanitizeDesignation)}
         <Text style={s.label}>What the PI may do</Text>
-        {chips("access_type", ACCESS)}
       </>}
       {state === "check" && <>
-        {!open && <View style={s.flag}><AlertTriangle size={14} color={tone} /><Text style={[s.flagText, { color: tone }]}>Compare the {site.check.map((f) => FIELD_WORDS[f]).join(" and ")} with your file.</Text></View>}
-        <Pressable testID={`site-checked-${number}`} accessibilityRole="button" disabled={disabled} onPress={onChecked} style={({ pressed }) => [s.checked, pressed && s.pressed]}>
-          <Check size={15} color={colors.warning} /><Text style={[s.editText, { color: colors.warning }]}>It is right</Text>
-        </Pressable>
+        {!open && !!site.check.length && <View style={s.flag}><AlertTriangle size={14} color={tone} /><Text style={[s.flagText, { color: tone }]}>Compare the {site.check.map((f) => FIELD_WORDS[f]).join(" and ")} with your file.</Text></View>}
+        {!!otherHospital(site) && <View testID={`site-other-hospital-${number}`} style={s.flag}><AlertTriangle size={14} color={tone} /><Text style={[s.flagText, { color: tone }]}>{otherHospital(site)}</Text></View>}
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          {!open && !!otherHospital(site) && <Pressable testID={`site-edit-${number}`} accessibilityRole="button" disabled={disabled} onPress={onToggle} style={({ pressed }) => [s.checked, { flex: 1, backgroundColor: colors.secondary }, pressed && s.pressed]}>
+            <Text style={s.editText}>Edit</Text>
+          </Pressable>}
+          <Pressable testID={`site-checked-${number}`} accessibilityRole="button" disabled={disabled} onPress={onChecked} style={({ pressed }) => [s.checked, { flex: 1 }, pressed && s.pressed]}>
+            <Check size={15} color={colors.warning} /><Text style={[s.editText, { color: colors.warning }]}>It is right</Text>
+          </Pressable>
+        </View>
       </>}
       {open && <Pressable testID={`site-remove-${number}`} accessibilityRole="button" disabled={disabled} onPress={onRemove} style={({ pressed }) => [s.remove, pressed && s.pressed]}>
         <Trash2 size={15} color={colors.destructive} /><Text style={[s.editText, { color: colors.destructive }]}>Remove from this list</Text>

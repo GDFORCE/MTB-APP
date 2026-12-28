@@ -4,6 +4,6 @@ import { AuditTrail } from "@/src/features/audit/AuditTrail";
 import { useAdminDrawer } from "./_layout";
 
 export default function AuditLogs() {
-  const { open } = useAdminDrawer();
-  return <AuditTrail onMenu={open} />;
+  const { open, persistent } = useAdminDrawer();
+  return <AuditTrail onMenu={persistent ? undefined : open} />;
 }

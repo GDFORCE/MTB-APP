@@ -10,25 +10,38 @@
 //     stay in the thread as "Not sent" with tap-to-retry / long-press-discard;
 //   • send stays disabled without text; HTTP sending works even while the
 //     socket is down, so the offline banner never blocks output silently.
+import { errorText } from "@/src/api/errorText";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { View, ScrollView, TextInput, Pressable, StyleSheet, FlatList, KeyboardAvoidingView, Platform, ActivityIndicator, Modal, Alert, StatusBar, AppState, Image } from "react-native";
+import { View, ScrollView, TextInput, Pressable, StyleSheet, FlatList, BackHandler, KeyboardAvoidingView, Platform, ActivityIndicator, StatusBar, AppState, Image } from "react-native";
+import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { ChevronLeft, Send, WifiOff, RefreshCcw, AlertTriangle, Pin, BellOff, SquarePen, Users, X, Search, Archive, Paperclip, Camera as CameraIcon, Smile, FileText, Image as ImageIcon, Mic, Square, Check, CheckCheck, MoreVertical, ShieldCheck, Play, Pause } from "lucide-react-native";
 import * as ImagePicker from "expo-image-picker";
 import * as DocumentPicker from "expo-document-picker";
 import { colors, spacing, radii, shadows, fonts } from "@/src/theme/tokens";
+import { OfflineSign } from "@/src/components/OfflineSign";
+import { MessageAnchor } from "@/src/components/MessageLayer";
 import { Eyebrow, H1, Body, Small, Card } from "@/src/components/ui";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api, tokenStore, wsUrl } from "@/src/api/client";
 import { animateNextLayout } from "@/src/lib/motion";
 import { uploadFile, downloadFile, fetchFileUri, PickedAsset } from "@/src/lib/upload";
-import { useAudioRecorder, useAudioRecorderState, RecordingPresets, AudioModule, useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
+import { canTryAgain, howFar, photoName, whyNotOpened, whyNotSent } from "@/src/lib/uploadRules";
+import { useStayWhile } from "@/src/auth/StillThere";
+import { useAudioRecorder, useAudioRecorderState, RecordingPresets, AudioModule, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
 import { NewChat } from "@/src/features/chat/NewChat";
+import { ClosedChat, type ClosedFor } from "@/src/features/chat/ClosedChat";
 import { GoneChatCard, goneChat, type GoneChat } from "@/src/features/chat/GoneChat";
+import { roleLine, roleName } from "@/src/features/chat/roleNames";
 import { PatientBottomNav } from "@/src/features/patient/components/PatientBottomNav";
 import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
+import { refused } from "@/src/lib/messages";
+
+// What was typed and not sent, per person and chat: it waits there until it is sent. Only while the app runs.
+const drafts = new Map<string, string>();
+type FileOnItsWay = { chatId: string; to: string; name: string; sent: number; total: number };
 
 const QUICK_EMOJI = ["👍", "❤️", "😂", "🙏", "👏", "✅", "🎉", "😊"];
 
@@ -135,8 +148,8 @@ function VoiceBubble({ fileId, duration, mine }: { fileId: string; duration?: nu
   const toggle = async () => {
     if (!uri) {
       setLoadingUri(true);
-      try { const { fetchFileUri } = await import("@/src/lib/upload"); setUri(await fetchFileUri(fileId)); }
-      catch { Alert.alert("Couldn't play", "This voice message could not be loaded. Try again in a moment."); }
+      try { setUri(await fetchFileUri(fileId)); }
+      catch (e) { refused("Couldn't play this voice message.", { detail: whyNotOpened(e) }); }
       finally { setLoadingUri(false); }
       return;
     }
@@ -183,6 +196,11 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
   const [filter, setFilter] = useState<"all" | "unread" | "groups" | "archived">("all");
   const [details, setDetails] = useState<any | null>(null);
   const [flagBusy, setFlagBusy] = useState(false);
+  const [flagError, setFlagError] = useState("");
+  // One file at a time goes out, while the person goes on writing.
+  const [file, setFile] = useState<FileOnItsWay | null>(null);
+  const [fileError, setFileError] = useState<{ chatId: string; text: string; again?: () => void } | null>(null);
+  const fileRef = useRef<AbortController | null>(null);
   const [composeOpen, setComposeOpen] = useState(params.compose === "1");
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [inboxMenuOpen, setInboxMenuOpen] = useState(false);
@@ -194,8 +212,10 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
   const recorderState = useAudioRecorderState(audioRecorder);
   const [recording, setRecording] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
+  useStayWhile(recording);
   const recordStartRef = useRef<number>(0);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recordChatRef = useRef<string | null>(null);     // the chat being recorded for, also while the microphone starts
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttempts = useRef(0);
@@ -225,8 +245,8 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
       }
       preview = uri;
       setPhoto(previous => previous?.id === id ? { ...previous, uri } : previous);
-    }).catch(() => {
-      if (open) { setPhoto(null); Alert.alert("Couldn't open photo", "Try again in a moment."); }
+    }).catch((e) => {
+      if (open) { setPhoto(null); refused("Couldn't open photo.", { detail: whyNotOpened(e) }); }
     });
     return () => { open = false; if (preview && Platform.OS === "web") URL.revokeObjectURL(preview); };
   }, [photo?.id]);
@@ -272,8 +292,8 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
         return [...data, ...prev.filter(row => !newest.has(row.id) && Date.parse(row.updated_at) <= Date.parse(last.updated_at))];
       });
       setLoadError("");
-    } catch {
-      if (!silent) setLoadError("Couldn't load your messages. Check your connection and retry.");
+    } catch (e) {
+      if (!silent) setLoadError(errorText(e, "Couldn't load your messages. Check your connection and retry."));
     } finally {
       setLoading(false);
       setDirectoryLoaded(true);
@@ -335,6 +355,17 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
         historyCursor.current = null;
         setHasOlder(false);
         setMessages([]);
+      }
+      const over = goneChat(err);
+      if (over) {      // removed, or deleted, while it was open: say so, over the list of chats
+        activeIdRef.current = undefined;
+        threadVersion.current += 1;
+        setThreadLoading(false);
+        setThreadSearch(null);
+        setActive(null);
+        setConvs(prev => prev.filter(c => c.id !== id));
+        setGone(over);
+        return;
       }
       setThreadError("Couldn't load this conversation.");
     }
@@ -441,6 +472,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
             }
           } else if (data.type === "sync" || data.type === "conversations:changed") {
             sync();
+            if (data.type === "conversations:changed") void refreshActiveRef.current();
           }
         } catch { /* Ignore malformed events. */ }
       };
@@ -496,6 +528,19 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
     };
   }, [userId, loadDirectory, markRead, resyncActive]);
 
+  // The open chat's name and members can change while it is open: on its info page, or by somebody else.
+  const refreshActive = useCallback(async () => {
+    const id = activeIdRef.current;
+    if (!id) return;
+    try {
+      const { data } = await api.get(`/conversations/${id}`);
+      if (activeIdRef.current === id) setActive((now: any) => now?.id === id ? { ...now, ...data, closed: data.closed, other_participant: now.other_participant } : now);
+    } catch { /* the chat stays as it is; opening or writing says what is wrong */ }
+  }, []);
+  useFocusEffect(useCallback(() => { void refreshActive(); }, [refreshActive]));
+  const refreshActiveRef = useRef(refreshActive);
+  refreshActiveRef.current = refreshActive;
+
   const openConv = useCallback(async (c: any) => {
     const switched = activeIdRef.current !== c.id;
     const version = ++threadVersion.current;
@@ -504,7 +549,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
       const cached = recentThreads.current.get(c.id) || [];
       const pending = [...unsent.current.values()].filter(row => row.conversation_id === c.id);
       setMessages(mergeMessages(cached, pending));
-      setText("");
+      setText(drafts.get(`${userId}|${c.id}`) || "");
       historyCursor.current = null;
       newestMessage.current = null;
       setHasOlder(false);
@@ -520,7 +565,12 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
     setConvs(prev => prev.map(x => x.id === c.id ? { ...x, unread_count: 0 } : x));
     await resyncActive();
     if (threadVersion.current === version) setThreadLoading(false);
-  }, [resyncActive]);
+  }, [resyncActive, userId]);
+  useEffect(() => {
+    if (!activeId) return;
+    const key = `${userId}|${activeId}`;
+    if (text) drafts.set(key, text); else drafts.delete(key);
+  }, [activeId, text, userId]);
 
   const startWith = useCallback(async (otherId: string) => {
     const r = await api.post("/conversations", { participant_ids: [otherId] });
@@ -589,7 +639,11 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
       unsent.current.delete(localId);
       if (activeIdRef.current === active.id) setMessages(prev => mergeMessages(prev.filter(m => m.id !== localId), [response.data]));
       applySent(active.id, response.data);
-    } catch {
+    } catch (e: any) {
+      if (e?.response?.status === 403 && activeIdRef.current === active.id) {
+        // A patient's doctor or coordinator changed while this was typed: the chat says who to write to now.
+        if (user?.role === "patient" && !active.is_group) void refreshActiveRef.current(); else setError(e.response.data?.detail || "");
+      }
       if (unsent.current.has(localId)) {
         const failed = { ...optimistic, pending: false, failed: true };
         unsent.current.set(localId, failed);
@@ -598,93 +652,128 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
     } finally {
       setSending(false);
     }
-  }, [active, applySent, userId]);
+  }, [active, applySent, user?.role, userId]);
 
-  const sendAttachment = useCallback(async (asset: PickedAsset, msgType: "image" | "document") => {
-    if (!active) return;
-    setSending(true);
+  // A photo, a document or a voice message, for the chat it was chosen in, whatever is open when it arrives.
+  const sendFile = async (asset: PickedAsset, type: "image" | "document" | "voice", chat: any, more: { duration?: number } = {}, key = `file-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`) => {
+    if (fileRef.current) return;
+    const stop = new AbortController();
+    fileRef.current = stop;
+    setFileError(null);
+    setFile({ chatId: chat.id, to: chat.title || chat.other_participant?.full_name || "another chat", name: type === "voice" ? "Voice message" : asset.name, sent: 0, total: 0 });
     try {
-      const uploaded = await uploadFile(asset, { scopeType: "conversation", scopeId: active.id });
-      const response = await api.post(`/conversations/${active.id}/messages`, {
-        content: "", type: msgType,
-        attachment: { file_id: uploaded.id, name: uploaded.name, size: uploaded.size, content_type: uploaded.content_type },
+      const uploaded = await uploadFile(asset, { scopeType: "conversation", scopeId: chat.id },
+        { signal: stop.signal, onProgress: (sent, total) => setFile((now) => now && { ...now, sent, total }) });
+      const { data } = await api.post(`/conversations/${chat.id}/messages`, {
+        content: "", type, client_id: key,
+        attachment: { file_id: uploaded.id, name: uploaded.name, size: uploaded.size, content_type: uploaded.content_type, ...more },
       });
-      if (activeIdRef.current === active.id) setMessages(prev => mergeMessages(prev, [response.data]));
-      applySent(active.id, response.data);
-      setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 50);
-    } catch {
-      Alert.alert("Couldn't send attachment", "Try again in a moment.");
+      if (activeIdRef.current === chat.id) {
+        setMessages(prev => mergeMessages(prev, [data]));
+        setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 50);
+      }
+      applySent(chat.id, data);
+    } catch (e: any) {
+      const words = whyNotSent(e, true);
+      if (!words) return;                                    // cancelled
+      if (activeIdRef.current !== chat.id) refused(`${type === "voice" ? "Your voice message" : asset.name} was not sent.`, { detail: words });
+      setFileError({ chatId: chat.id, text: words, again: canTryAgain(e) ? () => void sendFileRef.current(asset, type, chat, more, key) : undefined });
     } finally {
-      setSending(false);
+      fileRef.current = null;
+      setFile(null);
     }
-  }, [active]);
+  };
+  const sendFileRef = useRef(sendFile);
+  sendFileRef.current = sendFile;
 
   const pickAndSendImage = async (fromCamera: boolean) => {
+    const chat = active;
+    if (!chat || fileRef.current) return;
     const perm = fromCamera ? await ImagePicker.requestCameraPermissionsAsync() : await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) { Alert.alert("Permission needed", fromCamera ? "Camera access is required to take a photo." : "Photo library access is required."); return; }
+    if (!perm.granted) { refused(fromCamera ? "Camera access is required to take a photo." : "Photo library access is required."); return; }
     const result = fromCamera
       ? await ImagePicker.launchCameraAsync({ quality: 0.7 })
       : await ImagePicker.launchImageLibraryAsync({ quality: 0.7, mediaTypes: ["images"] });
     if (result.canceled || !result.assets?.length) return;
     const a = result.assets[0];
-    await sendAttachment({ uri: a.uri, name: a.fileName || `photo-${Date.now()}.jpg`, mimeType: a.mimeType || "image/jpeg" }, "image");
+    await sendFile({ uri: a.uri, name: photoName(a.fileName, a.mimeType), mimeType: a.mimeType || "image/jpeg", size: a.fileSize, file: (a as any).file }, "image", chat);
   };
 
   const pickAndSendDocument = async () => {
+    const chat = active;
+    if (!chat || fileRef.current) return;
     const result = await DocumentPicker.getDocumentAsync({
-      type: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+      type: ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "image/png", "image/jpeg"],
       copyToCacheDirectory: true,
     });
     if (result.canceled || !result.assets?.length) return;
     const a = result.assets[0];
-    await sendAttachment({ uri: a.uri, name: a.name || "document", mimeType: a.mimeType, file: (a as any).file }, "document");
+    const name = a.name || "document";
+    await sendFile({ uri: a.uri, name, mimeType: a.mimeType, file: (a as any).file, size: a.size }, /\.(png|jpe?g)$/i.test(name) ? "image" : "document", chat);
   };
 
   const startRecording = async () => {
-    const status = await AudioModule.requestRecordingPermissionsAsync();
-    if (!status.granted) { Alert.alert("Permission needed", "Microphone access is required to record a voice message."); return; }
+    const chatId = active?.id;
+    if (!chatId || recordChatRef.current || fileRef.current) return;
+    recordChatRef.current = chatId;
+    try {
+      const status = await AudioModule.requestRecordingPermissionsAsync();
+      if (!status.granted) {
+        recordChatRef.current = null;
+        refused("Microphone access is required to record a voice message.");
+        return;
+      }
+      // An iPhone records only while the app has asked for it.
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await audioRecorder.prepareToRecordAsync();
+      if (recordChatRef.current !== chatId) { await stopRecorder(); return; }     // they left the chat meanwhile
+      audioRecorder.record();
+    } catch {
+      recordChatRef.current = null;
+      await stopRecorder();
+      refused("Couldn't record.", { detail: "The microphone did not start. Close other apps that use it and try again." });
+      return;
+    }
     setAttachMenuOpen(false); setEmojiRowOpen(false);
     recordStartRef.current = Date.now();
     setRecordingTime(0);
     if (recordTimerRef.current) clearInterval(recordTimerRef.current);
     recordTimerRef.current = setInterval(() => setRecordingTime(t => t + 1), 1000);
-    await audioRecorder.prepareToRecordAsync();
-    audioRecorder.record();
     setRecording(true);
   };
 
+  /** Stops the microphone; the phone plays sound as usual again. Never fails: there may be nothing to stop. */
+  const stopRecorder = async () => {
+    try { await audioRecorder.stop(); } catch { /* it was not recording */ }
+    try { await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }); } catch { /* keep the sound as it is */ }
+  };
+
   const stopAndSendRecording = async () => {
+    const chat = active;
+    const chatId = recordChatRef.current;      // the chat it was recorded for, whatever is open now
+    recordChatRef.current = null;
+    const durationSec = Math.round((Date.now() - recordStartRef.current) / 1000);
     setRecording(false);
     if (recordTimerRef.current) { clearInterval(recordTimerRef.current); recordTimerRef.current = null; }
     setRecordingTime(0);
-    await audioRecorder.stop();
+    await stopRecorder();
     const uri = audioRecorder.uri;
-    if (!uri || !active) return;
-    const durationSec = Math.round((Date.now() - recordStartRef.current) / 1000);
-    if (durationSec < 1) return;
-    setSending(true);
-    try {
-      const uploaded = await uploadFile({ uri, name: `voice-${Date.now()}.m4a`, mimeType: "audio/m4a" }, { scopeType: "conversation", scopeId: active.id });
-      const response = await api.post(`/conversations/${active.id}/messages`, {
-        content: "", type: "voice",
-        attachment: { file_id: uploaded.id, name: uploaded.name, size: uploaded.size, content_type: uploaded.content_type, duration: durationSec },
-      });
-      if (activeIdRef.current === active.id) setMessages(prev => mergeMessages(prev, [response.data]));
-      applySent(active.id, response.data);
-      setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: true }), 50);
-    } catch {
-      Alert.alert("Couldn't send voice message", "Try again in a moment.");
-    } finally {
-      setSending(false);
-    }
+    if (!uri || !chatId || chat?.id !== chatId || durationSec < 1) return;
+    await sendFile({ uri, name: `voice-${Date.now()}.m4a`, mimeType: "audio/m4a" }, "voice", chat, { duration: durationSec });
   };
 
   const cancelRecording = async () => {
+    recordChatRef.current = null;
     setRecording(false);
     if (recordTimerRef.current) { clearInterval(recordTimerRef.current); recordTimerRef.current = null; }
     setRecordingTime(0);
-    await audioRecorder.stop().catch(() => {});
+    await stopRecorder();
   };
+  // Leaving the chat, for another one or another screen, throws the recording away: it is never sent to someone else.
+  const dropRecording = useRef(cancelRecording);
+  dropRecording.current = cancelRecording;
+  useEffect(() => () => { if (recordChatRef.current) void dropRecording.current(); }, [activeId]);
+  useFocusEffect(useCallback(() => () => { if (recordChatRef.current) void dropRecording.current(); }, []));
 
   const send = async () => {
     const content = text.trim();
@@ -705,14 +794,15 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
 
   // Per-user pin/mute via POST /conversations/{id}/flags (member-gated).
   const setFlags = async (c: any, flags: { pinned?: boolean; muted?: boolean; archived?: boolean }) => {
-    setFlagBusy(true);
+    setFlagBusy(true); setFlagError("");
     try {
       const r = await api.post(`/conversations/${c.id}/flags`, flags);
       animateNextLayout();
       setConvs(prev => prev.map(x => x.id === c.id ? { ...x, pinned: r.data.pinned, muted: r.data.muted, archived: r.data.archived } : x));
       setDetails((prev: any) => prev && prev.id === c.id ? { ...prev, pinned: r.data.pinned, muted: r.data.muted, archived: r.data.archived } : prev);
-    } catch {
-      setError("Couldn't update this conversation. Try again.");
+    } catch (e: any) {
+      const over = goneChat(e);
+      setFlagError(over ? `${over.title}.` : "We could not change this. Check your internet and try again.");
     } finally { setFlagBusy(false); }
   };
 
@@ -729,6 +819,21 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
     }
   };
 
+  const toList = () => { activeIdRef.current = undefined; threadVersion.current += 1; setThreadSearch(null); setAttachMenuOpen(false); setEmojiRowOpen(false); setActive(null); };
+  // The phone's Back closes what is open in the chat first, then goes to the list of chats, as the arrow does.
+  const goBack = useRef(toList);
+  goBack.current = () => {
+    if (attachMenuOpen) setAttachMenuOpen(false);
+    else if (emojiRowOpen) setEmojiRowOpen(false);
+    else if (threadSearch !== null) setThreadSearch(null);
+    else toList();
+  };
+  useFocusEffect(useCallback(() => {
+    if (!activeId) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => { goBack.current(); return true; });
+    return () => listener.remove();
+  }, [activeId]));
+
   const isPatient = user?.role === "patient";
   const isSponsorLike = user?.role === "sponsor" || user?.role === "cro";
   const isClinical = user?.role === "pi"
@@ -742,7 +847,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
       : user?.role === "smo"
         ? "smo"
         : "pi";
-  const inboxRole = user?.role === "cro" ? "CRO" : (user?.role || "Secure inbox").toUpperCase();
+  const inboxRole = (roleName(user) || "Secure inbox").toUpperCase();
   const inboxEyebrow = user?.organization
     ? `${inboxRole} · ${user.organization.toUpperCase()}`
     : inboxRole;
@@ -794,6 +899,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
             <Eyebrow color={colors.primaryFg + "A3"} numberOfLines={1}>{inboxEyebrow}</Eyebrow>
             <H1 color={colors.primaryFg} style={{ fontSize: 20 }}>Messages</H1>
           </View>
+          <OfflineSign size={32} />
           <Pressable testID="chat-compose" onPress={() => setComposeOpen(true)} hitSlop={10} style={s.headerIconBtn} accessibilityLabel="New message">
             <SquarePen size={20} color={colors.primaryFg} />
           </Pressable>
@@ -802,6 +908,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
           </Pressable>
         </View>
         {connectionBanner}
+        <MessageAnchor />
         {!loading && !loadError && (
           <View style={s.inboxSearch}>
             <Search size={18} color={colors.mutedFg} />
@@ -881,7 +988,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
             const timestamp = formatRowTimestamp(c.updated_at);
             const theme = isSupport ? SUPPORT_AVATAR_THEME : avatarTheme(c.id);
             return (
-              <Pressable key={c.id} testID={`conv-${c.id}`} onPress={() => openConv(c)} onLongPress={() => setDetails(c)} style={[s.convRow, isUnread && { backgroundColor: colors.primary + "09" }]}>
+              <Pressable key={c.id} testID={`conv-${c.id}`} onPress={() => openConv(c)} onLongPress={() => { setFlagError(""); setDetails(c); }} style={[s.convRow, isUnread && { backgroundColor: colors.primary + "09" }]}>
                 <View style={[s.listAvatar, { backgroundColor: theme.bg, borderColor: theme.ring }]}>
                   {c.is_group
                     ? <Users size={22} color={theme.fg} />
@@ -972,7 +1079,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
                           <View style={[s.avatar, { width: 34, height: 34, borderRadius: 17 }]}><Small weight="700" color={colors.primary}>{p.avatar_initials || "?"}</Small></View>
                           <View style={{ flex: 1, minWidth: 0 }}>
                             <Body weight="600" numberOfLines={1}>{p.full_name}{p.id === userId ? " (you)" : ""}</Body>
-                            <Small numberOfLines={1}>{(p.role || "").toUpperCase()}{p.organization ? ` · ${p.organization}` : ""}</Small>
+                            <Small numberOfLines={1}>{roleLine(p)}</Small>
                           </View>
                           {p.is_online && <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.success }} />}
                         </View>
@@ -981,8 +1088,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
                   </>
                 ) : details.other_participant ? (
                   <Small style={{ marginBottom: 4 }}>
-                    {(details.other_participant.role || "").toUpperCase()}
-                    {details.other_participant.organization ? ` · ${details.other_participant.organization}` : ""}
+                    {roleLine(details.other_participant)}
                   </Small>
                 ) : null}
                 <View style={{ flexDirection: "row", gap: 10, marginTop: spacing.md }}>
@@ -1014,6 +1120,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
                   <Archive size={14} color={details.archived ? colors.primaryFg : colors.primary} />
                   <Small weight="700" color={details.archived ? colors.primaryFg : colors.primary}>{details.archived ? "Unarchive" : "Archive"}</Small>
                 </Pressable>
+                {!!flagError && <View testID="conv-flag-error" style={[s.redBox, { marginTop: 12 }]}><Small color={colors.destructive}>{flagError}</Small></View>}
                 <Pressable onPress={() => { const c = details; setDetails(null); openConv(c); }} style={[s.flagBtn, { marginTop: 10, borderColor: colors.border }]}>
                   <Small weight="700" color={colors.foreground}>Open conversation</Small>
                 </Pressable>
@@ -1039,6 +1146,19 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
 
   // ── Active conversation view ──
   const other = active.other_participant;
+  // What was typed for somebody who no longer looks after the patient goes along to the new chat, where it is sent by hand.
+  const failedHere = () => [...unsent.current.values()].filter((m) => m.conversation_id === active.id && m.failed && !m.attachment);
+  const unsentText = () => [...failedHere().map((m) => m.content), text.trim()].filter(Boolean).join("\n");
+  const writeTo = async (next: NonNullable<ClosedFor["next"]>) => {
+    const typed = unsentText(), sentBefore = failedHere();
+    setSending(true); setError("");
+    try {
+      await startWith(next.id);
+      sentBefore.forEach((m) => unsent.current.delete(m.id));
+      setText(typed);
+    } catch (e: any) { setError(e?.response?.data?.detail || "Couldn't open that chat. Check your internet and try again."); }
+    finally { setSending(false); }
+  };
   const memberCount = (active.participants || []).length;
   const onlineCount = (active.participants || []).filter((p: any) => p.is_online).length;
   const isThreadSupport = !active.is_group && other?.role === "admin";
@@ -1052,7 +1172,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
       ? "typing…"
       : active.is_group
         ? `${groupSubline}${onlineCount ? ` · ${onlineCount} online` : ""}`
-        : other?.role?.toUpperCase() || "Direct message";
+        : roleName(other) || "Direct message";
   const searchWords = threadSearch?.trim().toLowerCase() || "";
   const shownMessages = searchWords
     ? messages.filter((m) => `${previewFor(m)} ${m?.sender_name || ""}`.toLowerCase().includes(searchWords))
@@ -1074,7 +1194,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
         <View style={s.header}>
-          <Pressable onPress={() => { activeIdRef.current = undefined; threadVersion.current += 1; setThreadSearch(null); setActive(null); }} hitSlop={12}><ChevronLeft size={24} color={colors.primaryFg} /></Pressable>
+          <Pressable testID="chat-back" onPress={toList} hitSlop={12}><ChevronLeft size={24} color={colors.primaryFg} /></Pressable>
           <Pressable testID="chat-header-info" onPress={() => router.push({ pathname: "/(app)/conversation/[id]", params: { id: active.id } })} style={{ flexDirection: "row", alignItems: "center", flex: 1 }}>
             <View style={s.threadAvatar}>
               {active.is_group
@@ -1093,6 +1213,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
           </Pressable>
         </View>
         {connectionBanner}
+        <MessageAnchor />
         {threadSearch !== null && (
           <View style={[s.inboxSearch, { marginBottom: 8 }]}>
             <Search size={18} color={colors.mutedFg} />
@@ -1151,7 +1272,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
                   ) : (
                     <Pressable
                       testID={`attachment-${item.id}`}
-                      onPress={() => downloadFile({ id: item.attachment.file_id, name: item.attachment.name, content_type: item.attachment.content_type }).catch(() => Alert.alert("Couldn't open file", "Try again in a moment."))}
+                      onPress={() => downloadFile({ id: item.attachment.file_id, name: item.attachment.name, content_type: item.attachment.content_type }).catch((e) => refused("Couldn't open this file.", { detail: whyNotOpened(e) }))}
                       style={[s.docBox, { backgroundColor: mine ? colors.overlay20 : colors.surface }]}
                     >
                       <FileText size={28} color={mine ? colors.primaryFg + "CC" : colors.destructive} />
@@ -1243,7 +1364,7 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
         )}
         {attachMenuOpen && !recording && (
           <View style={s.attachRow}>
-            <Pressable testID="attach-document" onPress={() => { setAttachMenuOpen(false); pickAndSendDocument(); }} style={s.attachOption}>
+            <Pressable testID="attach-document" onPress={() => { setAttachMenuOpen(false); void pickAndSendDocument(); }} style={s.attachOption}>
               <View style={[s.attachCircle, { backgroundColor: colors.destructive + "1A" }]}><FileText size={20} color={colors.destructive} /></View>
               <Small color={colors.mutedFg} style={{ fontSize: 11 }}>Document</Small>
             </Pressable>
@@ -1278,18 +1399,38 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
           </Pressable>
         </Modal>
 
-        <View style={s.inputBar}>
+        {file && !active.closed && (
+          <View testID="chat-file-row" style={s.fileRow}>
+            <FileText size={18} color={colors.primary} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Small color={colors.foreground} numberOfLines={1} style={{ fontFamily: fonts.semibold }}>{file.name}{file.chatId === active.id ? "" : ` · to ${file.to}`}</Small>
+              <View style={s.fileTrack}><View style={[s.fileFill, { width: `${file.total ? Math.min(100, Math.round(file.sent / file.total * 100)) : 0}%` }]} /></View>
+            </View>
+            <Small testID="chat-file-far">{file.total && file.sent >= file.total ? "Almost done" : howFar(file.sent, file.total) || "Sending…"}</Small>
+            <Pressable testID="chat-file-cancel" accessibilityRole="button" onPress={() => fileRef.current?.abort()} hitSlop={10}>
+              <Small color={colors.primary} weight="700">Cancel</Small>
+            </Pressable>
+          </View>
+        )}
+        {fileError && fileError.chatId === active.id && !active.closed && (
+          <View testID="chat-file-error" accessibilityLiveRegion="polite" style={[s.redBox, s.fileErrorBox]}>
+            <Small color={colors.destructive} style={{ flex: 1 }}>{fileError.text}</Small>
+            {fileError.again && <Pressable testID="chat-file-again" accessibilityRole="button" onPress={fileError.again} hitSlop={10}><Small color={colors.primary} weight="700">Try again</Small></Pressable>}
+            <Pressable testID="chat-file-error-close" accessibilityRole="button" accessibilityLabel="Close" onPress={() => setFileError(null)} hitSlop={10}><X size={16} color={colors.destructive} /></Pressable>
+          </View>
+        )}
+        {active.closed ? <ClosedChat closed={active.closed} busy={sending} error={error} typed={unsentText()} onWrite={writeTo} /> : <View style={s.inputBar}>
           {error ? <Small color={colors.destructive} style={s.inputError}>{error}</Small> : null}
           <View style={s.inputPill}>
             <Pressable testID="chat-emoji-toggle" onPress={() => { setAttachMenuOpen(false); setEmojiRowOpen((v) => !v); }} hitSlop={8}>
               <Smile size={20} color={colors.mutedFg} />
             </Pressable>
             <TextInput testID="chat-input" placeholder="Message" placeholderTextColor={colors.mutedFg + "99"} value={text} onChangeText={onType} style={s.textInput} maxLength={5000} accessibilityLabel="Message" multiline />
-            <Pressable testID="chat-attach-toggle" onPress={() => { setEmojiRowOpen(false); setAttachMenuOpen((v) => !v); }} hitSlop={8}>
+            <Pressable testID="chat-attach-toggle" accessibilityLabel="Attach a file" disabled={!!file || recording} style={(!!file || recording) && { opacity: 0.4 }} onPress={() => { setEmojiRowOpen(false); setAttachMenuOpen((v) => !v); }} hitSlop={8}>
               <Paperclip size={20} color={colors.mutedFg} />
             </Pressable>
             {!text.trim() && (
-              <Pressable testID="chat-camera" onPress={() => pickAndSendImage(true)} hitSlop={8}>
+              <Pressable testID="chat-camera" accessibilityLabel="Take a photo" disabled={!!file || recording} style={(!!file || recording) && { opacity: 0.4 }} onPress={() => pickAndSendImage(true)} hitSlop={8}>
                 <CameraIcon size={20} color={colors.mutedFg} />
               </Pressable>
             )}
@@ -1304,13 +1445,13 @@ function ChatScreen({ user }: { user: ReturnType<typeof useAuth>["user"] }) {
               accessibilityRole="button"
               accessibilityLabel={recording ? "Stop and send voice message" : "Record a voice message"}
               onPress={recording ? stopAndSendRecording : startRecording}
-              disabled={sending}
-              style={[s.sendBtn, recording && { backgroundColor: colors.destructive }, sending && { opacity: 0.5 }]}
+              disabled={!!file}
+              style={[s.sendBtn, recording && { backgroundColor: colors.destructive }, !!file && { opacity: 0.5 }]}
             >
               {recording ? <Square size={16} color={colors.primaryFg} fill={colors.primaryFg} /> : <Mic size={20} color={colors.primaryFg} />}
             </Pressable>
           )}
-        </View>
+        </View>}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -1345,6 +1486,11 @@ const s = StyleSheet.create({
   retryBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: 12, paddingVertical: 10, borderRadius: 999, borderWidth: 1, borderColor: colors.primary + "44", backgroundColor: colors.primary + "0D" },
   inputBar: { flexDirection: "row", flexWrap: "wrap", alignItems: "flex-end", gap: 8, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.border },
   inputError: { width: "100%" },
+  redBox: { borderRadius: radii.md, borderWidth: 1, borderColor: colors.destructive + "55", backgroundColor: colors.destructive + "0D", paddingHorizontal: 12, paddingVertical: 10 },
+  fileErrorBox: { flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: 10, marginVertical: 8 },
+  fileRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: colors.card, borderTopWidth: 1, borderTopColor: colors.border },
+  fileTrack: { height: 4, borderRadius: 2, marginTop: 6, backgroundColor: colors.border, overflow: "hidden" },
+  fileFill: { height: 4, borderRadius: 2, backgroundColor: colors.primary },
   threadError: { flexDirection: "row", alignItems: "center", gap: 8, padding: spacing.sm, backgroundColor: colors.surface },
   inputPill: { flex: 1, flexDirection: "row", alignItems: "center", gap: 8, borderRadius: radii.pill, backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 12, minHeight: 44 },
   textInput: { flex: 1, maxHeight: 100, paddingVertical: 10, color: colors.foreground, fontSize: 15 },

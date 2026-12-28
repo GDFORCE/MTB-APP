@@ -5,16 +5,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ActivityIndicator, BackHandler, FlatList, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AlertTriangle, ArrowRight, CalendarCheck, ChevronLeft, ChevronRight, Download, FlaskConical, Lock, Menu, Search, SlidersHorizontal, User, UserCog, Users, X } from "lucide-react-native";
+import { BlurCard } from "@/src/components/BlurCard";
+import { OfflineSign } from "@/src/components/OfflineSign";
 import { ScreenHeader } from "@/src/components/ScreenHeader";
 import { Body, Small } from "@/src/components/ui";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { useAuth } from "@/src/auth/AuthContext";
 import { downloadFile } from "@/src/lib/downloadFile";
+import { api } from "@/src/api/client";
+import { WhyCard } from "@/src/features/downloads/WhatFor";
+import type { Why } from "@/src/features/downloads/why";
 import { colors, fonts, spacing } from "@/src/theme/tokens";
 import {
-  active, byDay, dateText, dayText, getEntries, getGroups, getPatientHistory, getScope, NO_FILTERS, params, roleText, timeText, valueText, zoneText,
+  active, byDay, countEntries, dateText, dayText, getEntries, getGroups, getPatientHistory, getScope, NO_FILTERS, params, roleText, thousands, timeText, valueText, zoneText,
   type Area, type Entry, type Filters, type Group, type GroupRow, type Scope,
 } from "./api";
+import { useReconnect } from "@/src/hooks/use-reconnect";
 import { FiltersCard } from "./FiltersCard";
 
 const AREAS: { key: Area | ""; label: string }[] = [{ key: "", label: "All" }, { key: "patients", label: "Patients" }, { key: "trials", label: "Trials" }, { key: "team", label: "Team" }, { key: "account", label: "Account" }];
@@ -42,9 +48,10 @@ function Header({ eyebrow, title, onBack, onMenu, onDownload, downloading, frame
   if (frame) return <><ScreenHeader eyebrow={frame.eyebrow} title={frame.title} onBack={onBack} right={save} />{frame.below}</>;
   return (
     <View style={s.header}>
-      <Pressable testID={onMenu ? "admin-menu" : "audit-back"} accessibilityRole="button" accessibilityLabel={onMenu ? "Menu" : "Back"} hitSlop={8} onPress={onMenu || onBack} style={s.back}>
-        {onMenu ? <Menu size={20} color={colors.white} /> : <ChevronLeft size={22} color={colors.white} />}</Pressable>
+      {onMenu || onBack ? <Pressable testID={onMenu ? "admin-menu" : "audit-back"} accessibilityRole="button" accessibilityLabel={onMenu ? "Menu" : "Back"} hitSlop={8} onPress={onMenu || onBack} style={s.back}>
+        {onMenu ? <Menu size={20} color={colors.white} /> : <ChevronLeft size={22} color={colors.white} />}</Pressable> : null}
       <View style={{ flex: 1, minWidth: 0 }}><Text numberOfLines={1} style={s.eyebrow}>{eyebrow.toUpperCase()}</Text><Text numberOfLines={1} style={s.title}>{title}</Text></View>
+      <OfflineSign />
       {save}
     </View>
   );
@@ -116,20 +123,23 @@ type Line =
   | { type: "more"; key: string; group: GroupRow }
   | { type: "person"; key: string; group: GroupRow; first: boolean; last: boolean };
 
-function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu, frame }: {
-  scope: Scope | null; kind: Kind; fixed?: Fixed; history?: string; start?: Filters; startArea?: Area | ""; onBack?: () => void; onMenu?: () => void; frame?: Frame;
+function List({ scope, kind, fixed, history, start, startArea, startWords = "", onBack, onMenu, frame, onDays }: {
+  onDays?: () => void;
+  scope: Scope | null; kind: Kind; fixed?: Fixed; history?: string; start?: Filters; startArea?: Area | ""; startWords?: string; onBack?: () => void; onMenu?: () => void; frame?: Frame;
 }) {
   const { user } = useAuth();
   const [filters, setFilters] = useState<Filters>({ ...(start ?? NO_FILTERS), ...(fixed ? { [fixed.by]: fixed.id } : {}) });
   const [area, setArea] = useState<Area | "">(startArea ?? "");
   const [group, setGroup] = useState<Group>("day");
-  const [typed, setTyped] = useState(""), [q, setQ] = useState("");
+  const [typed, setTyped] = useState(startWords), [q, setQ] = useState(startWords);
   const [rows, setRows] = useState<Entry[]>([]), [groups, setGroups] = useState<GroupRow[]>([]);
   const [next, setNext] = useState<string | number | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const [error, setError] = useState(""), [more, setMore] = useState<"" | "loading" | "failed">(""), [refreshing, setRefreshing] = useState(false);
   const [open, setOpen] = useState<Entry | null>(null), [inner, setInner] = useState<Fixed | null>(null), [choosing, setChoosing] = useState(false);
   const [download, setDownload] = useState<"" | "busy" | "failed">("");
+  const [asking, setAsking] = useState(false);                       // what the file is for, before it is made
+  const [whole, setWhole] = useState<number | null | undefined>();   // no dates are chosen: everything is downloaded, once that is confirmed
   const [name, setName] = useState("");
   const asked = useRef(0);
   useBack(fixed ? onBack : undefined);
@@ -150,6 +160,7 @@ function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu, f
     }
   }, [history, group, filters, area, q]);
   useEffect(() => { void load(); }, [load]);
+  useReconnect(load);
 
   const loadMore = async () => {
     if (next === null || more === "loading" || state !== "ready") return;
@@ -168,11 +179,20 @@ function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu, f
       setMore("");
     } catch { if (mine === asked.current) setMore("failed"); }
   };
-  const save = async () => {
+  // Without dates the file holds every action there is, however many: say so first, and offer to pick dates.
+  const askDownload = async () => {
+    const query = params(filters, area, q);
+    if (query.from || query.to) { setAsking(true); return; }
     setDownload("busy");
+    const n = await countEntries(query).catch(() => null);
+    setDownload(""); setWhole(n);
+  };
+  const save = async (why: Why) => {
+    setAsking(false); setDownload("busy");
     try {
+      const { data } = await api.post("/downloads/why", why);
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-      await downloadFile("/audit/export", `audit-trail-${dateText(new Date()).replace(/ /g, "-")}.xlsx`, XLSX, { ...params(filters, area, q), tz });
+      await downloadFile("/audit/export", `audit-trail-${dateText(new Date()).replace(/ /g, "-")}.xlsx`, XLSX, { ...params(filters, area, q), tz, why: data.why });
       setDownload("");
     } catch { setDownload("failed"); }
   };
@@ -213,7 +233,7 @@ function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu, f
   return (
     <SafeAreaView edges={["top"]} style={[s.screen, fixed ? [StyleSheet.absoluteFill, { zIndex: 10, elevation: 10 }] : { flex: 1 }]}>
       <StatusBar barStyle="light-content" backgroundColor={colors.primaryDeep} />
-      <Header eyebrow={eyebrow} title={fixed?.label || (history ? name || "Patient" : "Audit Trail")} onBack={onBack} onMenu={onMenu} onDownload={everyone && !history ? save : undefined} downloading={download === "busy"} frame={frame} />
+      <Header eyebrow={eyebrow} title={fixed?.label || (history ? name || "Patient" : "Audit Trail")} onBack={onBack} onMenu={onMenu} onDownload={(everyone || user?.role === "pi" || user?.role === "crc") && !history ? () => void askDownload() : undefined} downloading={download === "busy"} frame={frame} />
       <View style={s.page}>
         {history ? null : <View style={[s.width, { padding: spacing.md, paddingBottom: 4, gap: 12 }]}>
           <View style={{ flexDirection: "row", gap: 10 }}>
@@ -223,19 +243,24 @@ function List({ scope, kind, fixed, history, start, startArea, onBack, onMenu, f
           </View>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>{AREAS.map((a) => <Pressable key={a.label} testID={`audit-area-${a.label}`} accessibilityRole="button" accessibilityState={{ selected: area === a.key }} onPress={() => setArea(a.key)} style={[s.chip, area === a.key && s.chipOn]}><Small weight="700" color={area === a.key ? colors.white : colors.mutedFg}>{a.label}</Small></Pressable>)}</ScrollView>
           {fixed || !scope ? null : <View style={s.between}><Small>Group by</Small><View style={s.segment}>{scope.groups.map((g) => <Pressable key={g} testID={`audit-group-${g}`} accessibilityRole="button" accessibilityState={{ selected: group === g }} onPress={() => { if (g === group) return; setState("loading"); setGroups([]); setNext(null); setGroup(g); }} style={[s.seg, group === g && s.segOn]}><Small weight="700" color={group === g ? colors.primary : colors.mutedFg}>{GROUP_LABEL[g]}</Small></Pressable>)}</View></View>}
-          {download === "failed" ? <Pressable testID="audit-download-failed" onPress={save}><Small color={colors.destructive}>Couldn’t download the file. <Small weight="700" color={colors.primary}>Try again</Small></Small></Pressable> : null}
+          {download === "failed" ? <Pressable testID="audit-download-failed" onPress={() => setAsking(true)}><Small color={colors.destructive}>Couldn’t download the file. <Small weight="700" color={colors.primary}>Try again</Small></Small></Pressable> : null}
         </View>}
         {state === "loading" ? <ActivityIndicator testID="audit-loading" color={colors.primary} style={{ marginTop: 40 }} />
           : state === "failed" ? <View testID="audit-error" style={s.middle}><Small style={{ textAlign: "center" }}>{error}</Small><Pressable testID="audit-retry" accessibilityRole="button" onPress={() => void load()} style={s.retry}><Body weight="700" color={colors.white}>Try again</Body></Pressable></View>
             : <FlatList testID="audit-list" data={lines} keyExtractor={(l) => l.key} renderItem={renderLine} style={{ flex: 1 }} contentContainerStyle={[s.width, { paddingHorizontal: spacing.md, paddingTop: group === "person" || history ? 14 : 0, paddingBottom: 40 }]} keyboardShouldPersistTaps="handled"
               onEndReached={() => { if (more !== "failed") void loadMore(); }} onEndReachedThreshold={0.4}
               refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await load(true); setRefreshing(false); }} tintColor={colors.primary} />}
-              ListHeaderComponent={alerts.length ? <View>{alerts.map((a) => <Pressable key={a.who_id} testID={`audit-alert-${a.who_id}`} accessibilityRole="button" onPress={() => setInner({ by: "person", id: a.who_id, label: a.who })} style={s.alert}><AlertTriangle size={18} color={colors.destructive} /><View style={{ flex: 1 }}><Body weight="700" color={colors.destructive}>{`${a.count} wrong passwords in 24 hours`}</Body><Small>{[`${a.who}, ${roleText(a.role)}`, kind === "admin" ? a.org : ""].filter(Boolean).join(" · ")}</Small></View><ChevronRight size={18} color={colors.destructive} /></Pressable>)}</View> : null}
+              ListHeaderComponent={onDays ? <Pressable testID="history-days" accessibilityRole="button" onPress={onDays} style={[s.box, s.top, s.bottom, s.row, { alignItems: "center" }]}>
+                <CalendarCheck size={18} color={colors.primary} /><Body weight="600" style={{ flex: 1 }}>How the schedule looked on an earlier day</Body><ChevronRight size={18} color={colors.mutedFg} /></Pressable> : alerts.length ? <View>{alerts.map((a) => <Pressable key={a.who_id} testID={`audit-alert-${a.who_id}`} accessibilityRole="button" onPress={() => setInner({ by: "person", id: a.who_id, label: a.who })} style={s.alert}><AlertTriangle size={18} color={colors.destructive} /><View style={{ flex: 1 }}><Body weight="700" color={colors.destructive}>{`${a.count} wrong passwords in 24 hours`}</Body><Small>{[`${a.who}, ${roleText(a.role)}`, kind === "admin" ? a.org : ""].filter(Boolean).join(" · ")}</Small></View><ChevronRight size={18} color={colors.destructive} /></Pressable>)}</View> : null}
               ListEmptyComponent={<View testID="audit-empty" style={s.middle}><Small style={{ textAlign: "center" }}>{narrowed ? "Nothing found. Try other words or filters." : "No actions yet."}</Small></View>}
               ListFooterComponent={more === "loading" ? <ActivityIndicator color={colors.primary} style={{ marginTop: 16 }} /> : more === "failed" ? <Pressable testID="audit-more-retry" onPress={() => void loadMore()} style={{ marginTop: 16, alignItems: "center" }}><Small color={colors.destructive}>Couldn’t load more. <Small weight="700" color={colors.primary}>Try again</Small></Small></Pressable> : null} />}
       </View>
-      {inner ? <List key={`${inner.by}-${inner.id}`} scope={scope} kind={kind} fixed={inner} start={filters} startArea={area} onBack={() => setInner(null)} /> : null}
+      {inner ? <List key={`${inner.by}-${inner.id}`} scope={scope} kind={kind} fixed={inner} start={filters} startArea={area} startWords={q} onBack={() => setInner(null)} /> : null}
       {open ? <Detail row={open} onBack={() => setOpen(null)} /> : null}
+      {whole !== undefined ? <BlurCard testID="audit-download-all" icon={Download} title="Download everything?"
+        message={`No dates are chosen, so the file holds ${whole === null ? "all actions" : whole === 1 ? "1 action" : `all ${thousands(whole)} actions`}${on || area || q ? " of this list" : ""}. ${whole === null || whole > 5000 ? "This can take a few minutes. " : ""}You can also pick dates first.`}
+        onBack={() => setWhole(undefined)} actions={[{ label: "Download all", go: () => { setWhole(undefined); setAsking(true); } }, { label: "Pick dates", go: () => { setWhole(undefined); setChoosing(true); } }]} /> : null}
+      {asking ? <WhyCard title="Download the audit trail" onClose={() => setAsking(false)} actions={[{ label: "Excel", go: (why) => void save(why) }]} /> : null}
       {choosing ? <FiltersCard value={filters} hide={hide} onClose={() => setChoosing(false)} onApply={(f) => { setFilters(f); setChoosing(false); }} /> : null}
     </SafeAreaView>
   );
@@ -255,7 +280,8 @@ export function AuditTrail({ onBack, onMenu, frame }: { onBack?: () => void; onM
 }
 
 /** Everyone's actions for one patient, for their PI and CRC. */
-export const PatientHistory = ({ id, onBack }: { id: string; onBack: () => void }) => <List scope={null} kind="history" history={id} onBack={onBack} />;
+/** `onDays`: the schedule of an earlier day, for a patient whose schedule comes from the protocol. */
+export const PatientHistory = ({ id, onBack, onDays }: { id: string; onBack: () => void; onDays?: () => void }) => <List scope={null} kind="history" history={id} onBack={onBack} onDays={onDays} />;
 
 const s = StyleSheet.create({
   screen: { backgroundColor: colors.primaryDeep }, page: { flex: 1, backgroundColor: colors.background }, width: { width: "100%", maxWidth: 820, alignSelf: "center" },

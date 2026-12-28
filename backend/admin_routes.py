@@ -29,6 +29,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Literal, Optional
+from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -36,12 +37,21 @@ from pydantic import BaseModel, EmailStr, Field
 from pymongo import ReturnDocument
 from starlette.concurrency import run_in_threadpool
 
+import audit_trail
+import brief_routes
+import downloads
+import handover
+import hospital_names
 import local_day
 import master_data
 import notify_service
 import otp_service
+import pdf_pages
 import push_service
 import storage as file_storage
+import suspended_orgs
+import system_alerts
+import new_terms
 import trial_access
 from server import (
     _set_study_status,
@@ -51,6 +61,7 @@ from server import (
     PUBLIC_USER,
     PasswordText,
     INVITE_TTL_DAYS,
+    ORG_TEAM_ROLES,
     ORG_TYPES,
     Role,
     _clear_login_tries,
@@ -63,6 +74,7 @@ from server import (
     find_organization_by_name,
     normalize_phone,
     organization_for_admin,
+    remove_new_organization,
     organization_name_key,
     new_invite_code,
     _parse_ymd,
@@ -130,13 +142,15 @@ def _pseudonymize_patient(u: dict) -> dict:
         u['email'] = _mask_email(u.get('email', ''))
         u['phone'] = _mask_phone(u.get('phone', ''))
         u['pseudonymized'] = True
+        u.pop('profile', None)          # date of birth, gender, address
+        u.pop('dob', None)
     return u
 
 
 def _masked_subject(p: dict) -> dict:
     """Trial subject rows carry NO PII: stable pseudo-label + initials only."""
     return {
-        'subject': f"SUBJ-{(p.get('id') or '')[-3:]}",
+        'subject': audit_trail.patient_number(p),
         'initials': p.get('avatar_initials', ''),
         'status': p.get('status', ''),
         'enrolled_date': p.get('enrolled_date', ''),
@@ -170,13 +184,43 @@ async def _locked_accounts() -> Dict[str, dict]:
     return out
 
 
-def _with_status(u: dict, locked: Dict[str, dict]) -> dict:
-    """A suspended or not yet verified account keeps that status: unlocking would not let the person in."""
-    u['status'] = u.get('status') or 'Active'
+ORG_WORD = {'site': 'Hospital', 'sponsor': 'Sponsor', 'cro': 'CRO', 'smo': 'SMO'}
+
+
+async def _standing() -> Dict[str, dict]:
+    """What the status words need beside the person: who is locked, and the kinds of the suspended organizations."""
+    kinds = {o['name']: o.get('type') async for o in db.organizations.find({'status': 'suspended'}, {'_id': 0, 'name': 1, 'type': 1})}
+    return {'locked': await _locked_accounts(), 'kinds': kinds}
+
+
+def _organization_suspended(u: dict, standing: Dict[str, dict]) -> str:
+    """"Hospital suspended": the person's own status is not changed (owner, 2026-12-28, no. 194); '' when it does not count."""
+    if not u.get('org_suspended') or (u.get('status') or 'Active') in NOT_WORKING:
+        return ''
+    return f"{ORG_WORD.get(standing['kinds'].get(u.get('organization')), 'Organization')} suspended"
+
+
+def _with_status(u: dict, standing: Dict[str, dict]) -> dict:
+    """The one status word of every list, number, export and report. A suspended or not yet verified account keeps its own:
+    unlocking would not let the person in. ``own_status`` is what "Suspend" and "Activate" change."""
+    locked = standing['locked']
+    u['own_status'] = u['status'] = u.get('status') or 'Active'
     u.pop('lock_info', None)
     if u['id'] in locked and u['status'].lower() in ('active', 'locked'):
         u.update(status='Locked', lock_info=locked[u['id']])
+    u['status'] = _organization_suspended(u, standing) or u['status']
+    u['link_lives'] = _link_lives(u)
     return u
+
+
+def _never_signed_in(u: dict) -> bool:
+    """A new account whose person has not chosen a password yet."""
+    return u.get('status') == 'Pending Verification'
+
+
+def _link_lives(u: dict) -> str:
+    """How long a password link sent to this person now would work, for the question before it is sent."""
+    return f'{INVITE_TTL_DAYS} days' if _never_signed_in(u) else f'{PASSWORD_RESET_TTL_MIN} minutes'
 
 
 async def _find_or_404(coll, doc_id: str, what: str) -> dict:
@@ -212,8 +256,8 @@ async def _deliver_password_reset_link(user: dict, admin: dict, purpose: str) ->
         {'$set': {'revoked_at': issued_at}})
     await db.password_reset_tokens.insert_one(doc)
     try:
-        await run_in_threadpool(
-            otp_service.send_password_reset_email,
+        await system_alerts.sending(
+            db, 'password', user, otp_service.send_password_reset_email,
             user['email'],
             _password_link(token),
             ttl,
@@ -270,21 +314,33 @@ async def admin_list_users(search: Optional[str] = None, role: Optional[str] = N
     if role:
         q['role'] = role
     if search:
-        rx = {'$regex': search, '$options': 'i'}
-        q['$or'] = [{'full_name': rx}, {'email': rx}, {'organization': rx}]
+        rx = {'$regex': re.escape(search.strip()), '$options': 'i'}
+        # Never a patient's own name or email: a match would tell the admin who takes part in a study.
+        q['$or'] = [{'organization': rx}, {'role': {'$ne': 'patient'}, '$or': [{'full_name': rx}, {'email': rx}]}]
     rows = await db.users.find(q, USER_PROJECTION).sort('created_at', -1).to_list(limit)
-    locked = await _locked_accounts()
+    standing = await _standing()
     # A locked person is always listed, also when many people joined after them.
-    missing = set(locked) - {u['id'] for u in rows}
+    missing = set(standing['locked']) - {u['id'] for u in rows}
     if missing:
         rows += await db.users.find({**q, 'id': {'$in': list(missing)}}, USER_PROJECTION).to_list(None)
     out = []
     for u in rows:
-        _with_status(u, locked)
+        _with_status(u, standing)
         if status and u['status'] != status:
             continue
         out.append(_pseudonymize_patient(u))
+    await _last_sign_ins(out)
     return out
+
+
+async def _last_sign_ins(people: List[dict]) -> None:
+    """``last_login_at`` is written at every sign-in since 2026-12-28; an older account's comes from the audit log."""
+    older = {u['id']: u for u in people if not u.get('last_login_at')}
+    if older:
+        async for row in db.audit_logs.aggregate([
+                {'$match': {'action': 'auth.login', 'user_id': {'$in': list(older)}}},
+                {'$group': {'_id': '$user_id', 'at': {'$max': '$created_at'}}}]):
+            older[row['_id']]['last_login_at'] = row['at']
 
 
 @router.get('/users/count')
@@ -292,12 +348,16 @@ async def admin_count_users():
     """The dashboard shows only numbers, so it does not load every person."""
     roles: Dict[str, int] = {}
     statuses: Dict[str, int] = {}
-    async for row in db.users.aggregate([{'$group': {'_id': {'role': '$role', 'status': '$status'}, 'n': {'$sum': 1}}}]):
-        role, status = row['_id'].get('role') or 'other', row['_id'].get('status') or 'Active'
+    standing = await _standing()
+    async for row in db.users.aggregate([{'$group': {
+            '_id': {'role': '$role', 'status': '$status', 'organization': {'$cond': ['$org_suspended', '$organization', '']},
+                    'org_suspended': '$org_suspended'}, 'n': {'$sum': 1}}}]):
+        role, status = row['_id'].get('role') or 'other', _organization_suspended(row['_id'], standing) or row['_id'].get('status') or 'Active'
         roles[role] = roles.get(role, 0) + row['n']
         statuses[status] = statuses.get(status, 0) + row['n']
     # Locked is worked out, not stored (see _with_status).
-    async for u in db.users.find({'id': {'$in': list(await _locked_accounts())}}, {'_id': 0, 'id': 1, 'status': 1}):
+    async for u in db.users.find({'id': {'$in': list(standing['locked'])}, 'org_suspended': {'$ne': True}},
+                                 {'_id': 0, 'id': 1, 'status': 1}):
         status = u.get('status') or 'Active'
         if status.lower() == 'active' and statuses.get(status):
             statuses[status] -= 1
@@ -305,18 +365,28 @@ async def admin_count_users():
     return {'total': sum(roles.values()), 'roles': roles, 'statuses': statuses}
 
 
+def _csv_cell(value) -> str:
+    """Text a spreadsheet shows and never runs: a cell that starts like a formula gets an apostrophe in front. A phone
+    number is grouped instead ("+91 90000 00001"), which a spreadsheet keeps as text too."""
+    text = '' if value is None else str(value)
+    if re.fullmatch(r'\+\d{8,15}', text):
+        return f'{text[:3]} {text[3:8]} {text[8:]}' if text.startswith('+91') else f'{text[:3]} {text[3:]}'
+    return "'" + text if text[:1] in ('=', '+', '-', '@', '\t', '\r') else text
+
+
 @router.get('/users/export')
 async def admin_export_users(admin=Depends(current_user)):
     """CSV export of the user directory (patients pseudonymized)."""
     rows = await db.users.find({}, USER_PROJECTION).sort('created_at', -1).to_list(None)
-    locked = await _locked_accounts()
+    standing = await _standing()
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(['id', 'name', 'email', 'phone', 'role', 'organization', 'status', 'created_at'])
     for u in rows:
-        u = _pseudonymize_patient(_with_status(u, locked))
-        w.writerow([u.get('id'), u.get('full_name'), u.get('email'), u.get('phone'),
-                    u.get('role'), u.get('organization'), u['status'], iso(u.get('created_at'))])
+        u = _pseudonymize_patient(_with_status(u, standing))
+        w.writerow([_csv_cell(x) for x in (
+            u.get('id'), u.get('full_name'), u.get('email'), u.get('phone'),
+            u.get('role'), u.get('organization'), u['status'], iso(u.get('created_at')))])
     await write_audit(admin, 'admin.users_export', f'Exported {len(rows)} users to CSV')
     return Response(content=buf.getvalue(), media_type='text/csv',
                     headers={'Content-Disposition': 'attachment; filename="users.csv"'})
@@ -326,6 +396,8 @@ async def admin_export_users(admin=Depends(current_user)):
 async def admin_create_user(body: AdminUserCreate, admin=Depends(current_user)):
     if body.role == 'admin':
         raise HTTPException(400, 'Use "Add MTB admin". It asks for your password first.')
+    if body.role == 'patient':          # without a study they would see an empty app (owner, 2026-12-28, no. 195)
+        raise HTTPException(400, 'Patients are added by their PI or CRC, in Add Patient.')
     return await _add_account(body, body.role, body.organization, admin)
 
 
@@ -364,7 +436,7 @@ async def _add_account(body, role: str, organization_name: Optional[str], admin:
         raise HTTPException(400, 'Email already registered')
     if phone and await db.users.find_one({'phone': phone}):
         raise HTTPException(400, 'Phone number already registered')
-    organization, first = await organization_for_admin(organization_name, role, admin)
+    organization, first, made = await organization_for_admin(organization_name, role, admin)
     inaccessible_password = secrets.token_urlsafe(48)
     doc = {
         'id': str(uuid.uuid4()), 'email': email, 'full_name': body.full_name.strip(),
@@ -382,6 +454,8 @@ async def _add_account(body, role: str, organization_name: Optional[str], admin:
         password_setup = await _deliver_password_reset_link(doc, admin, 'account_setup')
     except HTTPException:
         await db.users.delete_one({'id': doc['id']})
+        if made:
+            await remove_new_organization(organization, admin)
         raise
     await write_audit(admin, 'admin.admin_create' if role == 'admin' else 'admin.user_create',
                       f"Added {'an MTB admin, ' + email if role == 'admin' else f'user {email} ({role})'} and sent a password setup link",
@@ -394,28 +468,74 @@ async def admin_get_user(user_id: str):
     u = await db.users.find_one({'id': user_id}, USER_PROJECTION)
     if not u:
         raise HTTPException(404, 'User not found')
-    return _pseudonymize_patient(_with_status(u, await _locked_accounts()))
+    await _last_sign_ins([u])
+    return _pseudonymize_patient(_with_status(u, await _standing()))
+
+
+def _called(u: dict) -> str:
+    """How a person is named in a text an administrator reads; a patient never by name."""
+    return 'This patient' if u.get('role') == 'patient' else u.get('full_name') or u.get('email') or 'This person'
+
+
+async def _other_admins(u: dict) -> List[dict]:
+    """The administrators of this person's organization who are left when they are gone."""
+    if u.get('role') in ('patient', 'admin') or not u.get('organization'):
+        return []
+    ids = [a['id'] for a in await trial_access.org_admins(db, u['organization']) if a['id'] != u['id']]
+    return await db.users.find({'id': {'$in': ids}}, {'_id': 0, 'id': 1, 'full_name': 1, 'email': 1}).sort('created_at', 1).to_list(None)
+
+
+@router.get('/users/{user_id}/suspending')
+async def admin_before_suspending(user_id: str):
+    """What the question before "Suspend" says: numbers only, and who hands the patients over (owner, 2026-12-28, no. 189)."""
+    u = await _find_or_404(db.users, user_id, 'User')
+    org = await db.organizations.find_one({'name': u.get('organization') or '', 'status': {'$ne': 'merged'}}, {'_id': 0, 'id': 1, 'type': 1})
+    return {**await handover.counts(db, u), 'role': u.get('role'), 'organization': u.get('organization') or '',
+            'org_id': (org or {}).get('id'), 'org_type': (org or {}).get('type') or '', 'is_admin': bool(u.get('org_admin')),
+            'administrators': [_called(a) for a in await _other_admins(u)]}
+
+
+async def _tell_who_hands_over(u: dict) -> None:
+    """The administrators of a suspended PI's or CRC's organization open the hand-over sheet from their notice. The patients
+    keep their PI and CRC until then."""
+    has = await handover.counts(db, u)
+    org = await db.organizations.find_one({'name': u.get('organization') or '', 'status': {'$ne': 'merged'}}, {'_id': 0, 'id': 1, 'type': 1})
+    if not org or not (has['patients'] or has['waiting']):
+        return
+    word = 'PI' if u['role'] == 'pi' else 'CRC'
+    what = ' and '.join(f"{n} {one if n == 1 else one + 's'}" for n, one in ((has['patients'], 'patient'), (has['waiting'], 'invited patient')) if n)
+    for boss in await _other_admins(u):
+        await notify_service.deliver(
+            db, boss['id'], code='S22', kind='system', urgent=True, title=f'{_called(u)} was suspended by MyTrialBoard',
+            body=f"{_called(u)} has {what}. Give them to another {word}.", route=f"/(app)/org-admin/{org['type'] if org['type'] in ('site', 'smo') else 'sponsor'}",
+            params={'tab': 'team', 'handover': u['id'], 'at': str(int(now().timestamp()))})
 
 
 @router.patch('/users/{user_id}/status')
 async def admin_set_user_status(user_id: str, body: UserStatusIn, admin=Depends(current_user)):
     u = await _find_or_404(db.users, user_id, 'User')
-    if body.status == 'Suspended' and user_id == admin['id']:
+    suspend, was = body.status == 'Suspended', u.get('status') or 'Active'
+    if suspend and user_id == admin['id']:
         raise HTTPException(400, 'You cannot suspend your own account.')
-    updates: Dict = {'status': body.status, 'suspended_by_admin': body.status == 'Suspended'}
-    if body.status == 'Suspended':
-        updates['force_logout_at'] = now()   # kill active sessions immediately
-        await db.refresh_tokens.update_many(
-            {'user_id': user_id, 'status': 'active'},
-            {'$set': {'status': 'revoked', 'revoked_at': updates['force_logout_at'],
-                      'revoke_reason': 'account suspended'}},
-        )
-    await db.users.update_one({'id': user_id}, {'$set': updates})
+    # Somebody who never chose a password goes back to waiting for one: "Active" would let nobody in.
+    before = u.get('status_before_suspension') or ''
+    status = 'Suspended' if suspend else 'Pending Verification' if 'Pending Verification' in (before, was) else 'Active'
+    await db.users.update_one({'id': user_id}, {'$set': {'status': status, 'suspended_by_admin': suspend,
+                                                         'status_before_suspension': before or was if suspend else ''}})
+    if suspend and u.get('role') == 'admin' and not await db.users.find_one({'role': 'admin', 'status': {'$nin': NOT_WORKING}}):
+        # Two MTB admins suspended each other at the same moment: the second one is undone.
+        await db.users.update_one({'id': user_id}, {'$set': {'status': was, 'suspended_by_admin': bool(u.get('suspended_by_admin'))}})
+        raise HTTPException(409, 'At least one MTB admin must stay active.')
+    if suspend:
+        await _end_sessions(user_id, 'account suspended')     # signed out at once, and the phone gets no more notices
+        await db.password_reset_tokens.update_many({'user_id': user_id, 'used_at': None, 'revoked_at': None}, {'$set': {'revoked_at': now()}})
+        if was not in NOT_WORKING:
+            await _tell_who_hands_over(u)
     await write_audit(admin, 'admin.user_status',
-                      f"Set {u.get('email')} status to {body.status}"
+                      f"Set {u.get('email')} status to {status}"
                       + (f" — {body.reason}" if body.reason else ''),
                       target_id=user_id)
-    return {'ok': True, 'id': user_id, 'status': body.status}
+    return {'ok': True, 'id': user_id, 'status': status}
 
 
 @router.post('/users/{user_id}/unlock')
@@ -446,14 +566,13 @@ async def admin_unlock_user(user_id: str, body: UnlockIn, admin=Depends(current_
 @router.post('/users/{user_id}/reset-password')
 async def admin_reset_password(user_id: str, admin=Depends(current_user)):
     u = await _find_or_404(db.users, user_id, 'User')
-    delivery = await _deliver_password_reset_link(u, admin, 'password_reset')
-    await db.users.update_one({'id': user_id}, {'$set': {
-        'must_reset_password': True, 'force_logout_at': now(), 'is_online': False}})
-    await db.refresh_tokens.update_many(
-        {'user_id': user_id, 'status': 'active'},
-        {'$set': {'status': 'revoked', 'revoked_at': now(),
-                  'revoke_reason': 'password reset requested'}},
-    )
+    if u.get('status') in NOT_WORKING:
+        raise HTTPException(409, 'To reset the password, activate this person first.')
+    if u.get('org_suspended'):
+        raise HTTPException(409, f"To reset the password, activate {u.get('organization') or 'the organization'} first.")
+    delivery = await _deliver_password_reset_link(u, admin, 'account_setup' if _never_signed_in(u) else 'password_reset')
+    await db.users.update_one({'id': user_id}, {'$set': {'must_reset_password': True}})
+    await _end_sessions(user_id, 'password reset requested')
     await write_audit(admin, 'admin.user_reset_password',
                       f"Sent password reset link for {u.get('email')}",
                       target_id=user_id, delivery_channel='email')
@@ -463,14 +582,7 @@ async def admin_reset_password(user_id: str, admin=Depends(current_user)):
 @router.post('/users/{user_id}/force-logout')
 async def admin_force_logout(user_id: str, admin=Depends(current_user)):
     u = await _find_or_404(db.users, user_id, 'User')
-    revoked_at = now()
-    await db.users.update_one({'id': user_id}, {'$set': {
-        'force_logout_at': revoked_at, 'is_online': False}})
-    await db.refresh_tokens.update_many(
-        {'user_id': user_id, 'status': 'active'},
-        {'$set': {'status': 'revoked', 'revoked_at': revoked_at,
-                  'revoke_reason': 'administrative force logout'}},
-    )
+    await _end_sessions(user_id, 'administrative force logout')
     await write_audit(admin, 'admin.user_force_logout',
                       f"Forced logout for {u.get('email')}", target_id=user_id)
     return {'ok': True, 'id': user_id}
@@ -479,6 +591,17 @@ async def admin_force_logout(user_id: str, admin=Depends(current_user)):
 # ═════════════════════════════════════════════════════════════════════════════
 # ORGANIZATIONS
 # ═════════════════════════════════════════════════════════════════════════════
+def _contact_number(text: Optional[str]) -> str:
+    """A contact number as it is written, also a landline or a number abroad (owner, 2026-12-28, no. 199). It is only shown;
+    the mobile numbers that get codes keep their own rules (``normalize_phone``)."""
+    text = ' '.join((text or '').split())
+    if re.search(r'[^0-9 +()-]', text) or len(re.sub(r'\D', '', text)) > 15:
+        raise HTTPException(400, 'The contact number can have digits, spaces, "+", "-" and brackets, and up to 15 digits.')
+    if text and not re.search(r'\d', text):
+        raise HTTPException(400, 'Enter a contact number, or leave it empty.')
+    return text
+
+
 class OrgCreate(BaseModel):
     name: str = Field(min_length=1)
     type: Literal['sponsor', 'cro', 'smo', 'site']
@@ -501,6 +624,8 @@ class OrgPatch(BaseModel):
 class OrgMergeIn(BaseModel):
     target_org_id: str
     justification: str = Field(min_length=10)
+    # Who is the administrator afterwards, when both have one: the target's only, or both.
+    administrator: Literal['target', 'both'] = 'target'
 
 
 class NameRequestApproveIn(BaseModel):
@@ -511,11 +636,31 @@ class NameRequestRejectIn(BaseModel):
     reason: str = Field(min_length=1)
 
 
-async def _org_counts(org: dict) -> dict:
-    org = dict(org)
-    org['users'] = await db.users.count_documents({'organization': org['name']})
-    org['trials'] = await db.trials.count_documents(trial_access.sponsored_by(org['name']))
-    return org
+async def _orgs_counts(orgs: List[dict]) -> List[dict]:
+    """``users`` and ``trials`` of each. A trial counts for its sponsor or owner, for the organization of the person who
+    added it, for a hospital named in it and for whoever has patients there (2026-12-27; a hospital had 0 before)."""
+    works, users, admins, people = {}, {}, {}, {}
+    async for u in db.users.find({'organization': {'$nin': [None, '']}},
+                                 {'_id': 0, 'id': 1, 'organization': 1, 'role': 1, 'org_admin': 1, 'status': 1, 'full_name': 1, 'email': 1}):
+        if u.get('org_admin') and u.get('role') not in ('patient', 'admin') and u.get('status') not in NOT_WORKING:
+            admins.setdefault(u['organization'], []).append(_called(u))
+        users[u['organization']] = users.get(u['organization'], 0) + 1
+        if u.get('role') != 'patient':
+            works[u['id']] = u['organization']
+            if u.get('role') != 'admin' and u.get('status') not in NOT_WORKING:
+                people[u['organization']] = people.get(u['organization'], 0) + 1
+    trials: Dict[str, set] = {}
+    names = {o['id']: o['name'] for o in orgs}
+    async for t in db.trials.find({}, {'_id': 0, 'id': 1, 'sponsor_name': 1, 'sponsor_unconfirmed': 1, 'created_by': 1,
+                                       'owning_organization_id': 1}):
+        for name in {trial_access.sponsor_of(t), works.get(t.get('created_by')), names.get(t.get('owning_organization_id'))}:
+            trials.setdefault(name, set()).add(t['id'])
+    async for row in db.patients.aggregate([{'$group': {'_id': {'trial': '$trial_id', 'pi': '$pi_id', 'crc': '$crc_id'}}}]):
+        for key in ('pi', 'crc'):
+            trials.setdefault(works.get(row['_id'].get(key)), set()).add(row['_id'].get('trial'))
+    async for site in db.org_sites.find({}, {'_id': 0, 'name': 1, 'trial_ids': 1}):
+        trials.setdefault(site.get('name'), set()).update(site.get('trial_ids') or [])
+    return [{**o, 'admins': admins.get(o['name'], []), 'users': users.get(o['name'], 0), 'people': people.get(o['name'], 0), 'trials': len(trials.get(o['name'], set()) - {None})} for o in orgs]
 
 
 @router.get('/organizations')
@@ -527,9 +672,9 @@ async def admin_list_orgs(type: Optional[str] = None, search: Optional[str] = No
     if status:
         q['status'] = status
     if search:
-        q['name'] = {'$regex': search, '$options': 'i'}
+        q['name'] = {'$regex': re.escape(search.strip()), '$options': 'i'}
     rows = await db.organizations.find(q, {'_id': 0}).sort('name', 1).to_list(1000)
-    return [await _org_counts(o) for o in rows]
+    return await _orgs_counts(rows)
 
 
 @router.get('/organizations/duplicates')
@@ -540,7 +685,8 @@ async def admin_org_duplicates():
     for o in rows:
         key = ''.join(ch for ch in (o.get('name') or '').lower() if ch.isalnum())
         groups.setdefault(key, []).append(o)
-    return [{'key': k, 'organizations': v} for k, v in groups.items() if len(v) > 1]
+    same = {o['id']: o for o in await _orgs_counts([o for v in groups.values() if len(v) > 1 for o in v])}
+    return [{'key': k, 'organizations': [same[o['id']] for o in v]} for k, v in groups.items() if len(v) > 1]
 
 
 @router.get('/organizations/name-requests')
@@ -606,7 +752,7 @@ async def admin_create_org(body: OrgCreate, admin=Depends(current_user)):
         raise HTTPException(400, 'An organization with this name already exists')
     doc = {
         'id': str(uuid.uuid4()), 'name': name, 'name_key': organization_name_key(name), 'type': body.type,
-        'address': body.address or '', 'contact': body.contact or '',
+        'address': body.address or '', 'contact': _contact_number(body.contact),
         'email': email, 'website': body.website or '',
         'status': 'active', 'created_at': now(), 'created_by': admin['id'],
     }
@@ -616,21 +762,35 @@ async def admin_create_org(body: OrgCreate, admin=Depends(current_user)):
     return serialize({**doc})
 
 
+@router.get('/organizations/{org_id}/suspending')
+async def admin_before_suspending_org(org_id: str):
+    """What the question before "Suspend" says: numbers and the sponsors and CROs that will be told (owner, 2026-12-28, no. 202)."""
+    part = await suspended_orgs.takes_part(db, await _find_or_404(db.organizations, org_id, 'Organization'))
+    return {'people': part['people'], 'trials': len(part['trials']), 'patients': part['patients'],
+            'told': [c['org']['name'] for c in part['companies']]}
+
+
 @router.patch('/organizations/{org_id}')
 async def admin_patch_org(org_id: str, body: OrgPatch, admin=Depends(current_user)):
     org = await _find_or_404(db.organizations, org_id, 'Organization')
-    updates = {k: v for k, v in body.model_dump(exclude_none=True).items()}
+    # The page sends every field: only what is really different is changed and written down.
+    updates = {k: v for k, v in body.model_dump(exclude_none=True).items() if v != (org.get(k) or ('active' if k == 'status' else ''))}
     if not updates:
         return org
     # An email saved before this check does not stop the other details from being changed.
     if updates.get('email') and updates['email'] != org.get('email'):
         updates['email'] = _real_email(updates['email'])
+    if updates.get('contact'):
+        updates['contact'] = _contact_number(updates['contact'])
+    if updates.get('type'):
+        await _type_can_change(org, updates['type'])
     new_name = ' '.join(updates.pop('name', '').split())
     if new_name and new_name != org['name'] and organization_name_key(new_name):
         await _rename_organization(org, new_name)
         updates = {'name': new_name, **updates}
-    if updates:
-        await db.organizations.update_one({'id': org_id}, {'$set': updates})
+    if not updates:
+        return org
+    await db.organizations.update_one({'id': org_id}, {'$set': updates})
     if updates.get('status') and updates['status'] != org.get('status'):
         # Its staff are signed out and stay out until it is active again. Patients keep their app.
         suspended = updates['status'] == 'suspended'
@@ -639,10 +799,68 @@ async def admin_patch_org(org_id: str, body: OrgPatch, admin=Depends(current_use
         if suspended:
             for member in await db.users.distinct('id', staff):
                 await _end_sessions(member, 'organization suspended')
+        now_named = {**org, 'name': new_name or org['name']}
+        await suspended_orgs.tell(db, now_named, await suspended_orgs.takes_part(db, now_named), suspended)
     await write_audit(admin, 'admin.org_update',
                       f"Updated organization \"{org['name']}\" ({', '.join(updates)})",
-                      target_id=org_id, changes=updates)
+                      target_id=org_id, changes=updates, before={k: org.get(k) or '' for k in updates})
     return await db.organizations.find_one({'id': org_id}, {'_id': 0})
+
+
+async def _type_can_change(org: dict, kind: str) -> None:
+    """Refused while people, hospitals, trials or invitations hang on the old type (owner, 2026-12-28, no. 198): a sponsor or
+    CRO runs trials through hospitals, a hospital or SMO treats the patients itself."""
+    roles, old = ORG_TEAM_ROLES[kind] | {kind}, org.get('type') or ''
+    alike = {kind, old} <= {'sponsor', 'cro'}
+    people = await db.users.find({'organization': org['name'], 'role': {'$nin': ['patient', 'admin']}, 'status': {'$nin': NOT_WORKING}},
+                                 {'_id': 0, 'role': 1, 'sites': 1}).to_list(None)
+    waiting = [i for i in await db.invitations.find({'$or': [{'org_id': org['id']}, {'org': org['name']}], 'status': 'pending', 'role': {'$ne': 'patient'}},
+                                                    {'_id': 0, 'role': 1, 'sites': 1, 'status': 1, 'expires_at': 1}).to_list(None) if _invitation_status(i) == 'pending']
+
+    def unfit(rows: List[dict]) -> int:
+        return sum(1 for r in rows if r['role'] not in roles or (old == 'smo' and r.get('sites')))
+    here = await db.users.distinct('id', {'organization': org['name'], 'role': {'$nin': ['patient', 'admin']}})
+    trials = set() if alike else set(await db.trials.distinct('id', {'$or': [
+        {'owning_organization_id': org['id']}, trial_access.sponsored_by(org['name']), {'created_by': {'$in': here}}]}))
+    if kind not in ('site', 'smo'):               # it treats patients in trials that others gave it
+        trials |= {t for s in await db.org_sites.find({'site_org_id': org['id']}, {'_id': 0, 'trial_ids': 1}).to_list(None) for t in s.get('trial_ids') or []}
+        if not alike:
+            trials |= set(await db.patients.distinct('trial_id', {'$or': [{'pi_id': {'$in': here}}, {'crc_id': {'$in': here}}]}))
+    if {kind, old} == {'site', 'smo'}:            # both treat patients: their trials fit
+        trials = set()
+    counts = [(unfit(people), 'person', 'people'), (0 if alike else await db.org_sites.count_documents({'org_id': org['id']}), 'hospital', 'hospitals'),
+              (len(trials - {None}), 'trial', 'trials'), (unfit(waiting), 'waiting invitation', 'waiting invitations')]
+    said = [f'{n} {one if n == 1 else many}' for n, one, many in counts if n]
+    if said:
+        words = said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
+        a = {'site': 'a hospital', 'sponsor': 'a sponsor', 'cro': 'a CRO', 'smo': 'an SMO'}.get(old, 'the type it has now')
+        one = len(said) == 1 and said[0].startswith('1 ')
+        raise HTTPException(409, f"The type cannot be changed: {org['name']} has {words} that {'belongs' if one else 'belong'} to {a}.")
+
+
+async def _settle_admins(source: dict, target: dict, choice: str) -> Dict[str, list]:
+    """Before the people move: who is an administrator of the joined organization, who no longer is, and everybody to tell."""
+    ours, theirs = [await db.users.find({'organization': o['name'], 'org_admin': True, 'role': {'$nin': ['patient', 'admin']}},
+                                        {'_id': 0, 'id': 1, 'full_name': 1, 'email': 1, 'status': 1}).sort('created_at', 1).to_list(None)
+                    for o in (target, source)]
+    working = [[a for a in side if a.get('status') not in NOT_WORKING] for side in (ours, theirs)]
+    lose = theirs if all(working) and choice == 'target' else []
+    if lose:
+        await db.users.update_many({'id': {'$in': [a['id'] for a in lose]}}, {'$set': {'org_admin': False}})
+    lost = {a['id'] for a in lose}
+    everyone = working[0] + working[1]
+    return {'stay': [a for a in everyone if a['id'] not in lost], 'lose': [a for a in everyone if a['id'] in lost], 'lost': sorted(lost)}
+
+
+async def _tell_admins_of_merge(source: dict, target: dict, admins: Dict[str, list]) -> None:
+    names = {a['id']: _called(a) for a in admins['stay']}
+    for who, stays in [(a, True) for a in admins['stay']] + [(a, False) for a in admins['lose']]:
+        others = [n for i, n in names.items() if i != who['id']]
+        body = (f"You are {'an' if others else 'the'} administrator of {target['name']}{', with ' + ' and '.join(others) if others else ''}." if stays else
+                f"{' and '.join(others)} {'are the administrators' if others[1:] else 'is the administrator'} now. You stay a member of {target['name']}.")
+        await notify_service.deliver(db, who['id'], code='S24', extra={'org_id': target['id']},
+                                     title=f"{source['name']} is now part of {target['name']}", body=f'MyTrialBoard joined the two. {body}',
+                                     route='/(app)/clinical/team' if stays else None)
 
 
 @router.post('/organizations/{org_id}/merge')
@@ -659,16 +877,27 @@ async def admin_merge_orgs(org_id: str, body: OrgMergeIn, admin=Depends(current_
         raise HTTPException(400, 'The target organization has itself been merged into another one')
     if source.get('type') != target.get('type'):
         raise HTTPException(400, 'Only two organizations of the same type can be merged')
+    from org_routes import cancel_transfers_on_merge      # org_routes is loaded after this module
+    admins = await _settle_admins(source, target, body.administrator)
+    await cancel_transfers_on_merge(source, target, admin, admins['lost'])
+    await hospital_names.before_merge(db, source, target)
     moved_users, moved_trials = await carry_organization_name(source, target['name'], target['id'])
-    await db.users.update_many({'organization': target['name'], 'role': {'$nin': ['patient', 'admin']}},
-                               {'$set': {'org_suspended': target.get('status') == 'suspended'}})
+    await trial_access.merge_organizations(db, source, target)
+    if target.get('type') == 'smo':
+        await hospital_names.settle(db, target)
+    staff = {'organization': target['name'], 'role': {'$nin': ['patient', 'admin']}}
+    await db.users.update_many(staff, {'$set': {'org_suspended': target.get('status') == 'suspended'}})
+    if target.get('status') == 'suspended':       # the page said so before: the people who came cannot sign in either
+        for member in await db.users.distinct('id', staff):
+            await _end_sessions(member, 'organization suspended')
     await db.organizations.update_one({'id': source['id']}, {'$set': {
         'status': 'merged', 'merged_into': target['id'], 'merged_at': now(),
         'merge_justification': body.justification}})
+    await _tell_admins_of_merge(source, target, admins)
     await write_audit(admin, 'admin.org_merge',
                       f"Merged \"{source['name']}\" into \"{target['name']}\" — {body.justification}",
                       target_id=source['id'], merged_into=target['id'],
-                      moved_users=moved_users, moved_trials=moved_trials)
+                      moved_users=moved_users, moved_trials=moved_trials, administrators=[a['id'] for a in admins['stay']])
     return {'ok': True, 'merged': source['id'], 'into': target['id'],
             'moved_users': moved_users, 'moved_trials': moved_trials}
 
@@ -731,7 +960,7 @@ async def admin_approve_master_data(submission_id: str, body: MasterDataApproveI
     same = [row for row in waiting if master_data.value_key(row.get('value')) in keys]
     for row in (sub, *same):
         done = await db.master_data_submissions.update_one({'id': row['id'], 'status': 'pending'}, {'$set': {
-            'status': 'approved', 'value': final_value,
+            'status': 'approved', 'value': final_value, 'typed': row['value'],
             'actionBy': admin['full_name'], 'actioned_at': now()}})
         if done.modified_count:
             await _tell_decision(row, f'"{final_value}" is now in the list.' if row['value'] == final_value
@@ -744,7 +973,7 @@ async def admin_approve_master_data(submission_id: str, body: MasterDataApproveI
             })
     await write_audit(admin, 'admin.master_data_approve',
                       f"Approved {sub['fieldType']} value \"{final_value}\""
-                      + (' (edited)' if body.value else '')
+                      + (f' (they typed "{sub["value"]}")' if sub['value'] != final_value else '')
                       + (' (already in the list)' if listed else '')
                       + (f' for {len(same) + 1} people' if same else ''),
                       target_id=submission_id)
@@ -845,7 +1074,7 @@ async def admin_create_invitation(body: AdminInvitationIn, admin=Depends(current
     if body.trial_id:
         await _find_or_404(db.trials, body.trial_id, 'Trial')
     await _contact_can_be_invited(email, phone, None)
-    organization, first = await organization_for_admin(body.organization, body.role, admin)
+    organization, first, made = await organization_for_admin(body.organization, body.role, admin)
     waiting = await _waiting_invitation(email, organization['id'])
     token = waiting['token'] if waiting else new_invite_code()
     doc = {
@@ -870,8 +1099,8 @@ async def admin_create_invitation(body: AdminInvitationIn, admin=Depends(current
     else:
         await db.invitations.insert_one(doc)
     try:
-        await run_in_threadpool(
-            otp_service.send_invitation_email,
+        await system_alerts.sending(
+            db, 'invitation', doc, otp_service.send_invitation_email,
             doc['email'],
             _invite_link(doc['token']),
             doc['full_name'],
@@ -883,6 +1112,8 @@ async def admin_create_invitation(body: AdminInvitationIn, admin=Depends(current
             await db.invitations.replace_one({'id': doc['id'], 'status': 'pending'}, waiting)
         else:
             await db.invitations.delete_one({'id': doc['id']})
+            if made:
+                await remove_new_organization(organization, admin)
         raise HTTPException(502, 'The invitation email could not be delivered.')
     await write_audit(admin, 'admin.invitation_resend' if waiting else 'admin.invitation_create',
                       f"{'Sent the invitation again to' if waiting else 'Invited'} {doc['email']} as {doc['role']}",
@@ -895,18 +1126,14 @@ async def admin_resend_invitation(invitation_id: str, admin=Depends(current_user
     inv = await _find_or_404(db.invitations, invitation_id, 'Invitation')
     if _invitation_status(inv) not in ('pending', 'expired'):
         raise HTTPException(400, 'Only pending or expired invitations can be resent')
-    new_exp = now() + timedelta(days=INVITE_TTL_DAYS)
-    await db.invitations.update_one({'id': invitation_id}, {
-        '$set': {'status': 'pending', 'expires_at': new_exp, 'last_sent_at': now()},
-        '$inc': {'resend_count': 1}})
     if inv.get('email'):
         original_inviter = await db.users.find_one(
             {'id': inv.get('invited_by')},
             {'_id': 0, 'full_name': 1, 'organization': 1},
         ) or {}
         try:
-            await run_in_threadpool(
-                otp_service.send_invitation_email,
+            await system_alerts.sending(
+                db, 'invitation', inv, otp_service.send_invitation_email,
                 inv['email'],
                 _invite_link(inv['token']),
                 inv.get('full_name', ''),
@@ -918,6 +1145,13 @@ async def admin_resend_invitation(invitation_id: str, admin=Depends(current_user
             )
         except (otp_service.OTPConfigError, otp_service.OTPDeliveryError):
             raise HTTPException(502, 'The invitation email could not be delivered.')
+    # Only now: an email that could not be sent leaves the invitation as it was.
+    new_exp = now() + timedelta(days=INVITE_TTL_DAYS)
+    renewed = await db.invitations.update_one({'id': invitation_id, 'status': {'$in': ['pending', 'expired']}}, {
+        '$set': {'status': 'pending', 'expires_at': new_exp, 'last_sent_at': now()},
+        '$inc': {'resend_count': 1}})
+    if not renewed.matched_count:
+        raise HTTPException(409, 'This invitation was used or cancelled in the meantime')
     await write_audit(admin, 'admin.invitation_resend',
                       f"Resent invitation for {inv.get('email') or inv.get('phone')}",
                       target_id=invitation_id)
@@ -943,6 +1177,7 @@ async def admin_cancel_invitation(invitation_id: str, admin=Depends(current_user
 # ═════════════════════════════════════════════════════════════════════════════
 class TicketNoteIn(BaseModel):
     text: str = Field(min_length=1, max_length=5000)
+    client_id: Optional[str] = Field(None, max_length=80)       # the same when it is sent again after a lost answer
 
 
 async def _notify_ticket_owner(ticket: dict, *, title: str, body: str, push_body: str, push: bool = True) -> None:
@@ -980,9 +1215,22 @@ async def _enrich_ticket(t: dict) -> dict:
     if u:
         u = _pseudonymize_patient(u)
         t['user'] = {'id': u['id'], 'name': u.get('full_name', ''),
-                     'email': u.get('email', ''), 'role': u.get('role', '')}
+                     'email': u.get('email', ''), 'role': u.get('role', ''), 'organization': u.get('organization', '')}
         t['userType'] = u.get('role', '')
+    # The address typed on the sign-in page: a patient's own stays hidden, as everywhere here.
+    if t.get('registered_email') and (not u or u.get('role') == 'patient'):
+        t['registered_email'] = _mask_email(t['registered_email'])
+    t['new_answer_at'] = _new_answer(t)
+    t['updated_at'] = t.get('updated_at') or t.get('created_at')
     return t
+
+
+def _new_answer(t: dict) -> Optional[datetime]:
+    """When the sender last wrote, while MTB neither answered nor opened the ticket after it (owner, 2026-12-28, no. 181)."""
+    notes = t.get('notes') or []
+    theirs = max((n['at'] for n in notes if n.get('from_user') and n.get('at')), default=None)
+    ours = max([n['at'] for n in notes if not n.get('from_user') and n.get('at')] + ([t['seen_at']] if t.get('seen_at') else []), default=None)
+    return theirs if theirs and (not ours or theirs > ours) else None
 
 
 @router.get('/tickets')
@@ -994,10 +1242,13 @@ async def admin_list_tickets(status: Optional[str] = None, category: Optional[st
     if category:
         q['category'] = category
     if search:
-        rx = {'$regex': search, '$options': 'i'}
-        q['$or'] = [{'subject': rx}, {'description': rx}, {'ticket_id': rx}]
-    rows = await db.support_tickets.find(q, {'_id': 0}).sort('created_at', -1).to_list(500)
-    return [await _enrich_ticket(t) for t in rows]
+        rx = {'$regex': re.escape(search.strip()), '$options': 'i'}
+        # By the sender too, never a patient: a match would tell the admin who takes part in a study.
+        senders = await db.users.distinct('id', {'role': {'$ne': 'patient'}, 'full_name': rx})
+        q['$or'] = [{'subject': rx}, {'description': rx}, {'ticket_id': rx}, {'user_id': {'$in': senders}}]
+    rows = await db.support_tickets.find(q, {'_id': 0}).to_list(None)
+    rows.sort(key=lambda t: t.get('updated_at') or t['created_at'], reverse=True)       # the newest answer first
+    return [await _enrich_ticket(t) for t in rows[:500]]
 
 
 @router.get('/tickets/{ticket_id}')
@@ -1009,13 +1260,23 @@ async def admin_get_ticket(ticket_id: str):
     return await _enrich_ticket(t)
 
 
+@router.post('/tickets/{ticket_id}/seen')
+async def admin_ticket_seen(ticket_id: str):
+    """MTB opened the ticket: its "New answer" mark goes, for every MTB admin."""
+    await db.support_tickets.update_one({'id': ticket_id}, {'$set': {'seen_at': now()}})
+    return {'ok': True}
+
+
 @router.post('/tickets/{ticket_id}/notes')
 async def admin_add_ticket_note(ticket_id: str, body: TicketNoteIn, admin=Depends(current_user)):
     t = await _find_or_404(db.support_tickets, ticket_id, 'Ticket')
     text = body.text.strip()
     if not text:
         raise HTTPException(400, 'Write a reply first.')
-    note = {'by': admin['full_name'], 'by_id': admin['id'], 'at': now(), 'text': text}
+    sent = next((n for n in t.get('notes') or [] if body.client_id and n.get('client_id') == body.client_id), None)
+    if sent:
+        return {'ok': True, 'id': ticket_id, 'note': {**sent, 'at': iso(sent['at'])}}
+    note = {'by': admin['full_name'], 'by_id': admin['id'], 'at': now(), 'text': text, **({'client_id': body.client_id} if body.client_id else {})}
     await db.support_tickets.update_one({'id': ticket_id}, {'$push': {'notes': note}, '$set': {'updated_at': note['at']}})
     await _notify_ticket_owner(t, title='MTB support replied', body=text, push_body='Open the app to read the reply.')
     await write_audit(admin, 'admin.ticket_note',
@@ -1032,12 +1293,13 @@ async def admin_patch_ticket(ticket_id: str, body: TicketPatch, admin=Depends(cu
     updates['updated_at'] = now()
     await db.support_tickets.update_one({'id': ticket_id}, {'$set': updates})
     if updates.get('status') and updates['status'] != t.get('status'):
-        solved = updates['status'] in ('Resolved', 'Closed')
+        # Closed also ends a request that was refused, so it is never called solved.
+        ended = {'Resolved': 'solved', 'Closed': 'closed'}.get(updates['status'])
         number = t.get('ticket_id', ticket_id)
-        body_text = f"Request {number} is {'solved' if solved else 'open again' if updates['status'] == 'Open' else 'in progress'}."
-        # The phone is only disturbed when it is solved.
-        await _notify_ticket_owner(t, title='Support request solved' if solved else 'Support request updated',
-                                   body=body_text, push_body='Open the app to see it.', push=solved)
+        body_text = f"Request {number} is {ended or 'open again' if ended or updates['status'] == 'Open' else 'in progress'}."
+        # The phone is only disturbed when it is over.
+        await _notify_ticket_owner(t, title=f"Support request {ended or 'updated'}",
+                                   body=body_text, push_body='Open the app to see it.', push=bool(ended))
     await write_audit(admin, 'admin.ticket_update',
                       f"Updated {t.get('ticket_id', ticket_id)} "
                       f"({', '.join(f'{k}={v}' for k, v in updates.items() if k != 'updated_at')})",
@@ -1060,48 +1322,90 @@ async def admin_list_alerts(status: Optional[str] = None, severity: Optional[str
         q['status'] = status
     if severity:
         q['severity'] = severity
-    return await db.system_alerts.find(q, {'_id': 0}).sort('timestamp', -1).to_list(500)
+    rows = await db.system_alerts.find(q, {'_id': 0}).to_list(None)
+    rows.sort(key=lambda a: a.get('resolved_at') or a.get('last_at') or a['timestamp'], reverse=True)
+    return await _present_alerts(rows[:500])
 
 
-@router.post('/alerts/{alert_id}/retry')
-async def admin_retry_alert(alert_id: str, admin=Depends(current_user)):
-    alert = await _find_or_404(db.system_alerts, alert_id, 'Alert')
-    await db.system_alerts.update_one({'id': alert_id}, {
-        '$set': {'last_retry_at': now()}, '$inc': {'retries': 1}})
-    await write_audit(admin, 'admin.alert_retry',
-                      f"Retried failed operation for alert: {alert.get('type')}",
-                      target_id=alert_id)
-    return {'ok': True, 'id': alert_id}
+async def _present_alerts(rows: List[dict]) -> List[dict]:
+    """An alert as MTB sees it: whom and which trial it concerns in words, a patient by number only, and a place only while there
+    is something to put right there."""
+    people = {u['id']: u async for u in db.users.find(
+        {'id': {'$in': [a.get('person_id') for a in rows]}}, {'_id': 0, 'id': 1, 'full_name': 1, 'email': 1, 'role': 1, 'organization': 1, 'status': 1})}
+    trials = {t['id']: trial_access.label(t) async for t in db.trials.find(
+        {'id': {'$in': [a.get('trial_id') for a in rows]}}, {'_id': 0, 'id': 1, 'protocol_id': 1, 'title': 1})}
+    orgs = {o['name']: o async for o in db.organizations.find(
+        {'name': {'$in': [p.get('organization') for p in people.values()]}}, {'_id': 0, 'name': 1, 'contact': 1})}
+    waiting = {i['id'] for i in await db.invitations.find(
+        {'id': {'$in': [((a.get('place') or {}).get('params') or {}).get('focus') for a in rows]}}, {'_id': 0, 'id': 1, 'status': 1, 'expires_at': 1}).to_list(None)
+        if _invitation_status(i) in ('pending', 'expired')}
+    notices = {n['id']: n async for n in db.notifications.find(
+        {'id': {'$in': [a.get('notice_id') for a in rows if a.get('notice_id')]}, 'withdrawn': {'$ne': True}, 'push_check_at': None},
+        {'_id': 0, 'id': 1, 'day': 1})}
+    out = []
+    for a in rows:
+        who = people.get(a.pop('person_id', None)) or {}
+        notice, job = notices.get(a.pop('notice_id', None)), a.pop('job_id', None)
+        a['again'] = None if a.get('status') == 'resolved' else 'reading' if job else \
+            'reminder' if notice and local_day.today().isoformat() <= (notice.get('day') or '') else None
+        place, is_open = a.pop('place', None) or {}, a.get('status') != 'resolved'
+        for inner in ('key', 'affected'):          # an old alert's address could be a patient's
+            a.pop(inner, None)
+        if place.get('route') == '/(app)/admin/invitations' and (place.get('params') or {}).get('focus') not in waiting:
+            place = {}
+        hospital = who.get('organization') or '' if a.get('patient_id') else ''
+        a.pop('patient_id', None)
+        out.append({**a, 'last_at': a.get('last_at') or a.get('timestamp'), 'count': a.get('count') or 1,
+                    'person': _called(who) if who else '', 'organization': who.get('organization') or '',
+                    'trial': trials.get(a.get('trial_id')) or '', 'hospital': hospital, 'hospital_phone': (orgs.get(hospital) or {}).get('contact') or '',
+                    'place': place if is_open and place else None,
+                    'can_tell': bool(is_open and who and who.get('status') not in NOT_WORKING and a.get('notice') and not a.get('user_notified_at'))})
+    return out
+
+
+@router.get('/alerts/count')
+async def admin_count_alerts():
+    """The one number of the bell, Home and the menu."""
+    return {'open': await db.system_alerts.count_documents({'status': {'$ne': 'resolved'}})}
 
 
 @router.post('/alerts/{alert_id}/notify-user')
 async def admin_alert_notify_user(alert_id: str, admin=Depends(current_user)):
+    """The notice written for the person concerned, once for each alert."""
     alert = await _find_or_404(db.system_alerts, alert_id, 'Alert')
-    affected = (alert.get('affected') or '').strip().lower()
-    target = await db.users.find_one({'email': affected}, {'_id': 0, 'id': 1})
-    if not target:
-        raise HTTPException(404, 'Affected user not found')
-    await db.notifications.insert_one({
-        'id': str(uuid.uuid4()), 'user_id': target['id'],
-        'title': 'Action needed on your account',
-        'body': alert.get('description', 'Our team flagged an issue affecting your account.'),
-        'kind': 'system', 'read': False, 'created_at': now()})
-    await db.system_alerts.update_one({'id': alert_id}, {'$set': {'user_notified_at': now()}})
-    await write_audit(admin, 'admin.alert_notify_user',
-                      f"Notified {affected} about alert: {alert.get('type')}",
-                      target_id=alert_id)
-    return {'ok': True, 'id': alert_id, 'notified': affected}
+    [shown] = await _present_alerts([dict(alert)])
+    if alert.get('user_notified_at'):
+        raise HTTPException(409, 'This person was told already')
+    if not shown['can_tell']:
+        raise HTTPException(409, 'There is nobody to tell about this alert')
+    at = now()
+    first = await db.system_alerts.update_one({'id': alert_id, 'user_notified_at': None}, {'$set': {'user_notified_at': at}})
+    if first.modified_count:
+        await notify_service.deliver(db, alert['person_id'], code='S22', kind='system', title='A message from MyTrialBoard', body=alert['notice'],
+                                     key=f'S22:alert:{alert_id}')
+        await write_audit(admin, 'admin.alert_notify_user', f"Notified {shown['person']} about alert: {alert.get('type')}", target_id=alert_id)
+    return {'ok': True, 'id': alert_id, 'notified': shown['person'], 'at': iso(at)}
 
 
-@router.post('/alerts/{alert_id}/escalate')
-async def admin_escalate_alert(alert_id: str, admin=Depends(current_user)):
+@router.post('/alerts/{alert_id}/again')
+async def admin_alert_again(alert_id: str, admin=Depends(current_user)):
+    """Tries it once more: a reminder that did not reach the phone, or a protocol reading that stopped (paid: the app says so
+    and asks first). The alert closes by itself when it works."""
     alert = await _find_or_404(db.system_alerts, alert_id, 'Alert')
-    await db.system_alerts.update_one({'id': alert_id}, {'$set': {
-        'severity': 'critical', 'escalated': True, 'escalated_at': now(),
-        'escalated_by': admin['full_name']}})
-    await write_audit(admin, 'admin.alert_escalate',
-                      f"Escalated alert: {alert.get('type')}", target_id=alert_id)
-    return {'ok': True, 'id': alert_id, 'severity': 'critical'}
+    if alert.get('status') == 'resolved':
+        raise HTTPException(409, 'This alert is closed already')
+    if alert.get('notice_id'):
+        refused = await notify_service.push_now(db, alert['notice_id'])
+        if refused:
+            raise HTTPException(409, refused)
+        said, done = f"Sent the visit reminder of patient {alert.get('subject') or ''} again", 'Sent. In about 15 minutes we know whether it reached the phone.'
+    elif alert.get('job_id'):
+        name = await brief_routes.FOR_ADMIN['read_again'](alert['job_id'], alert.get('person_id'))
+        said, done = f'Went on with the analysis of {name}', 'The protocol is being read again.'
+    else:
+        raise HTTPException(409, 'This cannot be tried again from here')
+    await write_audit(admin, 'admin.alert_again', said, target_id=alert_id)
+    return {'ok': True, 'message': done}
 
 
 @router.post('/alerts/{alert_id}/resolve')
@@ -1134,7 +1438,7 @@ async def admin_notification_stats():
     for st in ('Delivered', 'Failed', 'Pending'):
         by_status[st.lower()] = await db.notification_deliveries.count_documents({'status': st})
     by_channel: Dict[str, int] = {}
-    for ch in ('Push', 'SMS', 'Email'):
+    for ch in ('Push', 'In-app', 'SMS', 'Email'):
         by_channel[ch.lower()] = await db.notification_deliveries.count_documents({'channel': ch})
     failures_24h = await db.notification_deliveries.count_documents({
         'status': 'Failed', 'sentAt': {'$gte': now() - timedelta(hours=24)}})
@@ -1151,8 +1455,12 @@ async def admin_notification_log(status: Optional[str] = None, channel: Optional
     if channel:
         q['channel'] = channel
     rows = await db.notification_deliveries.find(q, {'_id': 0}).sort('sentAt', -1).to_list(limit)
+    people = {u['id']: _pseudonymize_patient(u) async for u in db.users.find(
+        {'id': {'$in': list({r.get('recipient') for r in rows})}}, {'_id': 0, 'id': 1, 'full_name': 1, 'role': 1, 'organization': 1})}
     for r in rows:
-        r['recipient'] = _mask_recipient(r.get('recipient', ''))
+        who = people.get(r.get('recipient')) or {}
+        r['recipient'] = who.get('full_name') or _mask_recipient(r.get('recipient', ''))
+        r['recipient_role'] = who.get('role') or ''
     return rows
 
 
@@ -1208,9 +1516,10 @@ async def admin_audit_logs(category: Optional[str] = None,
                            from_: Optional[str] = Query(None, alias='from'),
                            to: Optional[str] = None, user_id: Optional[str] = None,
                            org: Optional[str] = None, status: Optional[str] = None,
-                           limit: int = Query(300, le=2000)):
+                           limit: int = Query(300, le=2000), admin=Depends(current_user)):
     q = _audit_query(category, from_, to, user_id, org, status)
-    return await db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1).to_list(limit)
+    rows = await db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1).to_list(limit)
+    return await audit_trail.old_rows(db, admin, rows)
 
 
 @router.get('/audit-logs/summary')
@@ -1227,13 +1536,14 @@ async def admin_audit_summary():
 
 
 @router.get('/audit-logs/security-alerts')
-async def admin_audit_security_alerts(threshold: int = Query(3, ge=2, le=20)):
+async def admin_audit_security_alerts(threshold: int = Query(3, ge=2, le=20), admin=Depends(current_user)):
     """Failed-login patterns from the audit trail: any (user, ip) with >=
     `threshold` failures in the last 24h is a security signal."""
     since = now() - timedelta(hours=24)
     rows = await db.audit_logs.find(
         {'category': 'login', 'status': 'failure', 'created_at': {'$gte': since}},
         {'_id': 0}).to_list(5000)
+    rows = await audit_trail.old_rows(db, admin, rows)
     buckets: Dict[tuple, dict] = {}
     for r in rows:
         key = (r.get('user_id') or r.get('user_name') or 'unknown', r.get('ip', ''))
@@ -1259,14 +1569,16 @@ async def admin_audit_export(category: Optional[str] = None,
                              admin=Depends(current_user)):
     q = _audit_query(category, from_, to, user_id, org, status)
     rows = await db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1).to_list(5000)
+    rows = await audit_trail.old_rows(db, admin, rows)
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(['time', 'user', 'role', 'org', 'category', 'action', 'detail',
                 'status', 'ip', 'device'])
     for r in rows:
-        w.writerow([iso(r.get('created_at')), r.get('user_name'), r.get('role'),
-                    r.get('org'), r.get('category'), r.get('action'), r.get('detail'),
-                    r.get('status'), r.get('ip'), r.get('device')])
+        w.writerow([_csv_cell(x) for x in (
+            iso(r.get('created_at')), r.get('user_name'), r.get('role'),
+            r.get('org'), r.get('category'), r.get('action'), r.get('detail'),
+            r.get('status'), r.get('ip'), r.get('device'))])
     await write_audit(admin, 'admin.audit_export', f'Exported {len(rows)} audit rows to CSV')
     return Response(content=buf.getvalue(), media_type='text/csv',
                     headers={'Content-Disposition': 'attachment; filename="audit-logs.csv"'})
@@ -1289,6 +1601,10 @@ async def _active_btg_session(user_id: str) -> Optional[dict]:
             {'id': s['id']}, {'$set': {'status': 'expired', 'ended_at': s['expires_at']}})
         return None
     return s
+
+
+TRIAL_CHANGES = ['trial.create', 'trial.update', 'org.trial_edit', 'org.trial_archive', 'org.trial_unarchive', 'trial.brief_save', 'trial.schedule_approve',
+                 'trial.site_add', 'trial.site_remove', 'trial.site_pi_change']
 
 
 async def _trials_aggregates(trials: List[dict]) -> List[dict]:
@@ -1316,11 +1632,19 @@ async def _trials_aggregates(trials: List[dict]) -> List[dict]:
         {'id': {'$in': [i for t in trials for i in (t.get('created_by'), t.get('updated_by')) if i]}},
         {'_id': 0, 'id': 1, 'full_name': 1, 'role': 1, 'organization': 1})}
     changes = {r['_id']: r['row'] async for r in db.audit_logs.aggregate([
-        {'$match': {'trial_id': {'$in': ids}, 'action': {'$in': ['trial.create', 'trial.update']}}},
+        {'$match': {'trial_id': {'$in': ids}, 'action': {'$in': TRIAL_CHANGES}}},
         {'$sort': {'created_at': -1}},
         {'$group': {'_id': '$trial_id', 'row': {'$first': {
             'action': '$action', 'detail': '$detail', 'changes': '$changes'}}}}], allowDiskUse=True)}
-    return [_trial_row(t, enrolled.get(t['id'], 0), visits[t['id']], people, changes.get(t['id']) or {}) for t in trials]
+    versions = {b['trial_id']: b.get('version') async for b in db.trial_briefs.find(
+        {'trial_id': {'$in': ids}}, {'_id': 0, 'trial_id': 1, 'version': 1})}
+    with_visits = set(await db.visits.distinct('trial_id', {'trial_id': {'$in': ids}}))
+    archived_by = await trial_access.archiving_orgs(db, ids)
+    return [{**_trial_row(t, enrolled.get(t['id'], 0), visits[t['id']], people, changes.get(t['id']) or {}),
+             'archivedBy': archived_by.get(t['id']) or [],          # nothing is blocked for MTB; for whom it is archived
+             # None: this trial has no schedule yet.
+             'scheduleVersion': versions.get(t['id']) or t.get('schedule_version') or (1 if t['id'] in with_visits else None)}
+            for t in trials]
 
 
 async def _trial_aggregates(trial: dict) -> dict:
@@ -1334,11 +1658,11 @@ def _trial_row(trial: dict, enrolled: int, visits: Dict[str, int], people: Dict[
     changed_fields = sorted((latest_change.get('changes') or {}).keys())
     if changed_fields:
         change_summary = 'Updated ' + ', '.join(
-            field.replace('_', ' ') for field in changed_fields)
+            field.removesuffix('_shown').replace('_', ' ') for field in changed_fields)
     elif latest_change.get('action') == 'trial.create':
         change_summary = 'Trial created'
     else:
-        change_summary = latest_change.get('detail', '')
+        change_summary = audit_trail.title_of(latest_change['action']) if latest_change.get('action') else ''
     creator_role = (creator or {}).get('role', '')
     owner_type = 'CRO' if creator_role == 'cro' else 'Sponsor'
     owner_name = (
@@ -1353,7 +1677,6 @@ def _trial_row(trial: dict, enrolled: int, visits: Dict[str, int], people: Dict[
         'ownerType': owner_type, 'cro': owner_name if owner_type == 'CRO' else '',
         'status': trial.get('status', 'active'),
         'patients': enrolled, 'targetEnrollment': trial.get('target_enrollment'),
-        'scheduleVersion': trial.get('schedule_version', 1),
         'schedule_status': trial.get('schedule_status', ''),
         'visits': visits,
         'lastModified': iso(trial.get('updated_at') or trial.get('created_at')),
@@ -1372,7 +1695,7 @@ def _trial_row(trial: dict, enrolled: int, visits: Dict[str, int], people: Dict[
 async def admin_list_trials():
     """Read-only trial monitoring: metadata + enrollment aggregates ONLY —
     no subject rows, no patient PII."""
-    trials = await db.trials.find({}, {'_id': 0}).sort('created_at', -1).to_list(500)
+    trials = await db.trials.find({}, {'_id': 0}).sort('created_at', -1).to_list(None)
     return await _trials_aggregates(trials)
 
 
@@ -1395,7 +1718,7 @@ async def admin_get_trial(trial_id: str, admin=Depends(current_user)):
     session = await _active_btg_session(admin['id'])
     if session:
         out['subjects'] = [{
-            'subject': p.get('subject_id') or f"SUBJ-{(p.get('id') or '')[-3:]}",
+            'subject': audit_trail.patient_number(p),
             'full_name': p.get('full_name', ''), 'email': p.get('email', ''),
             'status': p.get('status', ''), 'enrolled_date': p.get('enrolled_date', ''),
         } for p in patients]
@@ -1431,7 +1754,6 @@ class TermsVersionIn(BaseModel):
     content: str = Field(min_length=1)
     effectiveDate: Optional[str] = None
     changeSummary: Optional[str] = ''
-    forceReacceptance: bool = False
 
 
 class TermsVersionPatch(BaseModel):
@@ -1452,6 +1774,8 @@ async def admin_terms_versions(type: Optional[Literal['ToS', 'Privacy']] = None)
         except HTTPException:
             return (0,)
     rows.sort(key=lambda r: (r.get('type', ''), _safe_tuple(r)), reverse=True)
+    for row in rows:
+        row['acceptedBy'] = await new_terms.accepted_by(db, row)
     return rows
 
 
@@ -1459,8 +1783,9 @@ async def admin_terms_versions(type: Optional[Literal['ToS', 'Privacy']] = None)
 async def admin_publish_terms(body: TermsVersionIn, admin=Depends(current_user)):
     """Publish a new ToS/Privacy version. The version must be strictly greater
     than every existing version of that type; the previous active version is
-    superseded; forceReacceptance clears every user's acceptance so the app
-    re-prompts on next login. The user-facing /api/legal document is synced."""
+    superseded and what people accepted before is kept. Everyone is asked once to
+    accept the new one the next time they open the app (new_terms.py). The
+    user-facing /api/legal document is synced."""
     new_v = _version_tuple(body.version)
     existing = await db.terms_versions.find({'type': body.type}, {'_id': 0}).to_list(500)
     for e in existing:
@@ -1479,7 +1804,7 @@ async def admin_publish_terms(body: TermsVersionIn, admin=Depends(current_user))
         'id': str(uuid.uuid4()), 'type': body.type, 'version': body.version.strip(),
         'status': 'active', 'content': body.content,
         'effectiveDate': body.effectiveDate or n.date().isoformat(),
-        'changeSummary': body.changeSummary or '', 'forceReacceptance': body.forceReacceptance,
+        'changeSummary': body.changeSummary or '', 'asksEveryone': True,
         'createdAt': n, 'activatedAt': n, 'acceptedBy': 0, 'created_by': admin['id'],
     }
     await db.terms_versions.insert_one(doc)
@@ -1489,18 +1814,11 @@ async def admin_publish_terms(body: TermsVersionIn, admin=Depends(current_user))
         'version': doc['version'], 'effective_date': doc['effectiveDate'],
         'blocks': [{'heading': f"{body.type} v{doc['version']}", 'body': body.content}],
     }}, upsert=True)
-    reacceptance_required = 0
-    if body.forceReacceptance:
-        res = await db.users.update_many(
-            {'terms_accepted_at': {'$exists': True}},
-            {'$unset': {'terms_accepted_at': ''}})
-        reacceptance_required = res.modified_count
+    asked = await db.users.count_documents({'status': {'$nin': NOT_WORKING}})
     await write_audit(admin, 'admin.terms_publish',
-                      f"Published {body.type} v{doc['version']}"
-                      + (' (forced re-acceptance)' if body.forceReacceptance else ''),
-                      target_id=doc['id'], forceReacceptance=body.forceReacceptance,
-                      reacceptance_required=reacceptance_required)
-    return {**serialize(doc), 'reacceptance_required': reacceptance_required}
+                      f"Published {body.type} v{doc['version']}; everyone is asked to accept it",
+                      target_id=doc['id'], asked=asked)
+    return {**serialize(doc), 'asked': asked}
 
 
 @router.patch('/terms/versions/{version_id}')
@@ -1527,14 +1845,16 @@ async def admin_patch_terms(version_id: str, body: TermsVersionPatch,
 
 @router.get('/terms/acceptances')
 async def admin_terms_acceptances():
-    rows = await db.users.find({'terms_accepted_at': {'$exists': True}},
-                               USER_PROJECTION).sort('terms_accepted_at', -1).to_list(None)
+    rows = await new_terms.history(db)
+    people = {u['id']: _pseudonymize_patient(u) async for u in db.users.find(
+        {'id': {'$in': list({row['user_id'] for row in rows})}}, USER_PROJECTION)}
     out = []
-    for u in rows:
-        u = _pseudonymize_patient(u)
-        out.append({'user_id': u['id'], 'name': u.get('full_name', ''),
+    for row in rows:
+        u = people.get(row['user_id']) or {'full_name': 'Removed account'}
+        out.append({'user_id': row['user_id'], 'name': u.get('full_name', ''),
                     'email': u.get('email', ''), 'role': u.get('role', ''),
-                    'accepted_at': iso(u.get('terms_accepted_at'))})
+                    'type': row['type'], 'version': row.get('version') or '',
+                    'accepted_at': iso(row['accepted_at'])})
     return out
 
 
@@ -1546,21 +1866,26 @@ class ReportGenerateIn(BaseModel):
     format: Literal['pdf', 'xlsx'] = 'pdf'
     from_: Optional[str] = Field(None, alias='from')
     to: Optional[str] = None
+    why: Optional[downloads.Why] = None
 
     model_config = {'populate_by_name': True}
+
+
+#: These hold patients (as numbers), so they ask what the file is for.
+REPORTS_OF_PATIENTS = {'users': 'Users', 'login-activity': 'Login activity'}
 
 
 async def _report_rows(rtype: str, from_: Optional[str], to: Optional[str]):
     """Build (headers, rows) for a report type. Patient PII is pseudonymized."""
     if rtype == 'users':
         users = await db.users.find({}, USER_PROJECTION).sort('created_at', -1).to_list(None)
-        locked = await _locked_accounts()
+        standing = await _standing()
         rows = []
         for u in users:
-            u = _pseudonymize_patient(_with_status(u, locked))
-            rows.append([u.get('id'), u.get('full_name'), u.get('email'), u.get('role'),
-                         u.get('organization'), u['status'], iso(u.get('created_at'))])
-        return ['id', 'name', 'email', 'role', 'organization', 'status', 'created_at'], rows
+            u = _pseudonymize_patient(_with_status(u, standing))
+            rows.append([u.get('full_name'), u.get('email'), audit_trail.ROLE_WORDS.get(u.get('role'), u.get('role')),
+                         u.get('organization'), u['status'], _day_words(u.get('created_at'))])
+        return ['name', 'email', 'role', 'organization', 'status', 'created_at'], rows
     if rtype == 'org-users':
         users = await db.users.find({}, {'_id': 0, 'organization': 1, 'role': 1}).to_list(None)
         roles = ['sponsor', 'cro', 'smo', 'site', 'pi', 'crc', 'patient', 'admin']
@@ -1574,21 +1899,29 @@ async def _report_rows(rtype: str, from_: Optional[str], to: Optional[str]):
                 for org, counts in sorted(per_org.items())]
         return ['organization', 'total'] + roles, rows
     if rtype == 'user-status':
-        users = await db.users.find({}, {'_id': 0, 'id': 1, 'status': 1}).to_list(None)
-        locked = await _locked_accounts()
+        users = await db.users.find({}, {'_id': 0, 'id': 1, 'status': 1, 'organization': 1, 'org_suspended': 1}).to_list(None)
+        standing = await _standing()
         counts: Dict[str, int] = {}
         for u in users:
-            _with_status(u, locked)
+            _with_status(u, standing)
             counts[u['status']] = counts.get(u['status'], 0) + 1
         return ['status', 'count'], [[k, v] for k, v in sorted(counts.items())]
     if rtype == 'login-activity':
-        q = _audit_query('login', from_, to, None, None, None)
-        logs = await db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1).to_list(5000)
-        rows = [[iso(r.get('created_at')), r.get('user_name'), r.get('role'),
+        # By action: only the refused ones carry the category "login". The days are the reader's own.
+        zone = local_day.now().tzinfo
+        first, last = (datetime.combine(d, datetime.min.time(), zone) if d else None
+                       for d in (_parse_ymd(from_, 'from'), _parse_ymd(to, 'to')))
+        if first and last and last < first:
+            raise HTTPException(400, 'to must be on or after from')
+        at = {**({'$gte': first} if first else {}), **({'$lt': last + timedelta(days=1)} if last else {})}
+        q = {'action': {'$in': ['auth.login', 'auth.login_failed']}, **({'created_at': at} if at else {})}
+        logs = await db.audit_logs.find(q, {'_id': 0}).sort('created_at', -1).to_list(None)
+        logs = await audit_trail.old_rows(db, {'id': '', 'role': 'admin'}, logs)      # patients as numbers
+        rows = [[_day_words(r.get('created_at'), time=True), r.get('user_name'), r.get('role'),
                  r.get('action'), r.get('status'), r.get('ip')] for r in logs]
         return ['time', 'user', 'role', 'action', 'status', 'ip'], rows
     # trial-summary
-    trials = await db.trials.find({}, {'_id': 0}).to_list(500)
+    trials = await db.trials.find({}, {'_id': 0}).to_list(None)
     rows = []
     for agg in await _trials_aggregates(trials):
         rows.append([agg['protocol_id'], agg['title'], agg['phase'], agg['status'],
@@ -1597,8 +1930,16 @@ async def _report_rows(rtype: str, from_: Optional[str], to: Optional[str]):
             'visits_completed', 'visits_missed'], rows
 
 
+def _day_words(at, time: bool = False) -> str:
+    """'25 Dec 2026' (or '25 Dec 2026, 18:01') by the reader's own clock."""
+    if not isinstance(at, datetime):
+        return str(at or '')[:10]
+    at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(local_day.now().tzinfo)
+    return f"{at.day} {at:%b %Y}" + (f', {at:%H:%M}' if time else '')
+
+
 def _report_bytes(
-        title: str, headers: List[str], rows: List[List], fmt: str) -> tuple[bytes, str, str]:
+        title: str, headers: List[str], rows: List[List], fmt: str, foot: str) -> tuple[bytes, str, str]:
     if fmt == 'xlsx':
         from openpyxl import Workbook
         from openpyxl.styles import Alignment, Font, PatternFill
@@ -1619,6 +1960,10 @@ def _report_bytes(
             values = [str(cell.value or '') for cell in column]
             width = min(max(max((len(value) for value in values), default=8) + 2, 10), 42)
             sheet.column_dimensions[column[0].column_letter].width = width
+        about = workbook.create_sheet('About')
+        about.append([title])
+        about.append([foot])
+        about.column_dimensions['A'].width = 90
         workbook.save(output)
         return (
             output.getvalue(),
@@ -1628,7 +1973,7 @@ def _report_bytes(
 
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
@@ -1636,23 +1981,26 @@ def _report_bytes(
     document = SimpleDocTemplate(
         output, pagesize=landscape(A4),
         rightMargin=10 * mm, leftMargin=10 * mm,
-        topMargin=10 * mm, bottomMargin=10 * mm,
+        topMargin=10 * mm, bottomMargin=pdf_pages.ROOM,
         title=title,
     )
     styles = getSampleStyleSheet()
-    table_data = [headers] + [[str(value if value is not None else '') for value in row]
-                              for row in rows]
-    column_width = (landscape(A4)[0] - 20 * mm) / max(len(headers), 1)
+    # Every cell wraps inside its own column, and a column is as wide as its texts need.
+    cell = ParagraphStyle('cell', fontName='Helvetica', fontSize=7, leading=8.5)
+    head = ParagraphStyle('head', parent=cell, fontName='Helvetica-Bold', textColor=colors.white)
+    texts = [['' if value is None else str(value) for value in row] for row in rows]
+    heads = [header.replace('_', ' ').capitalize() for header in headers]
+    table_data = [[Paragraph(escape(text), head) for text in heads]] + [
+        [Paragraph(escape(text), cell) for text in row] for row in texts]
+    needs = [min(max(8, len(name), *(len(row[n]) for row in texts)), 40) for n, name in enumerate(heads)]
+    column_width = (landscape(A4)[0] - 20 * mm) / max(sum(needs), 1)
     table = Table(
         table_data,
         repeatRows=1,
-        colWidths=[column_width] * len(headers),
+        colWidths=[column_width * need for need in needs],
     )
     table.setStyle(TableStyle([
         ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#A6213F')),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
-        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
-        ('FONTSIZE', (0, 0), (-1, -1), 7),
         ('GRID', (0, 0), (-1, -1), 0.25, colors.HexColor('#E6D6C5')),
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
         ('ROWBACKGROUNDS', (0, 1), (-1, -1), [
@@ -1665,17 +2013,23 @@ def _report_bytes(
         Spacer(1, 5 * mm),
         table,
     ])
-    return output.getvalue(), 'application/pdf', 'pdf'
+    return pdf_pages.stamp(output.getvalue(), foot), 'application/pdf', 'pdf'
+
+
+def _patients_in(rows: List[List]) -> List[str]:
+    """The patient numbers in a report, where a patient stands as "Patient <number>"."""
+    return sorted({cell[8:] for row in rows for cell in row if isinstance(cell, str) and cell.startswith('Patient ') and len(cell) > 8})
 
 
 @router.post('/reports/generate')
 async def admin_generate_report(body: ReportGenerateIn, admin=Depends(current_user)):
+    why = downloads.check(body.why) if body.type in REPORTS_OF_PATIENTS else None
     headers, rows = await _report_rows(body.type, body.from_, body.to)
     n = now()
     title = f"{body.type.replace('-', ' ').title()} report"
     # A long list takes a while to draw, so other people's requests must not wait for it.
     data, content_type, extension = await run_in_threadpool(
-        _report_bytes, title, headers, rows, body.format)
+        _report_bytes, title, headers, rows, body.format, pdf_pages.foot(admin, [title], (), downloads.purpose(why) if why else ''))
     key = f'reports/{uuid.uuid4()}.{extension}'
     await file_storage.get_storage().save(key, data, content_type)
     doc = {
@@ -1683,7 +2037,7 @@ async def admin_generate_report(body: ReportGenerateIn, admin=Depends(current_us
         'name': f"{body.type}-{n.strftime('%Y%m%d-%H%M%S')}.{extension}",
         'format': extension, 'content_type': content_type,
         'key': key, 'size': len(data), 'rows': len(rows),
-        'params': {'from': body.from_, 'to': body.to},
+        'params': {'from': body.from_, 'to': body.to}, **({'why': why, 'patients': _patients_in(rows)} if why else {}),
         'created_by': admin['id'], 'created_by_name': admin['full_name'],
         'created_at': n,
     }
@@ -1696,7 +2050,7 @@ async def admin_generate_report(body: ReportGenerateIn, admin=Depends(current_us
 
 @router.get('/reports/recent')
 async def admin_recent_reports():
-    rows = await db.admin_reports.find({}, {'_id': 0}).sort('created_at', -1).to_list(20)
+    rows = await db.admin_reports.find({'$nor': [{'type': {'$in': list(REPORTS_OF_PATIENTS)}, 'why': None}]}, {'_id': 0, 'patients': 0}).sort('created_at', -1).to_list(20)
     for r in rows:
         r['download_url'] = f"/api/admin/reports/{r['id']}/download"
     return rows
@@ -1709,6 +2063,11 @@ async def admin_download_report(report_id: str, admin=Depends(current_user)):
         data, _ct = await file_storage.get_storage().open(rep['key'])
     except FileNotFoundError:
         raise HTTPException(404, 'Report file is missing')
+    if rep.get('type') in REPORTS_OF_PATIENTS:
+        if not rep.get('why'):
+            raise HTTPException(410, 'This report is from an older version. Please make it again.')
+        await downloads.keep(db, admin, rep['why'], file=REPORTS_OF_PATIENTS[rep['type']], form='Excel' if rep['format'] == 'xlsx' else 'PDF',
+                             patients=rep.get('patients') or [], trials=[])
     await write_audit(admin, 'admin.report_download',
                       f"Downloaded report {rep.get('name')}", target_id=report_id)
     return Response(content=data, media_type=rep.get('content_type') or (
@@ -1716,101 +2075,6 @@ async def admin_download_report(report_id: str, admin=Depends(current_user)):
                         else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
                     headers={'Content-Disposition':
                              f"attachment; filename=\"{rep.get('name', 'report')}\""})
-
-
-# ═════════════════════════════════════════════════════════════════════════════
-# ORGANIZATION TRIAL-CREATION DELEGATION REQUESTS
-# ═════════════════════════════════════════════════════════════════════════════
-class OrgDelegationDecisionIn(BaseModel):
-    reason: Optional[str] = Field('', max_length=1000)
-
-
-@router.get('/org-delegation-requests')
-async def admin_list_org_delegation_requests(status: Optional[str] = None):
-    q: Dict = {}
-    if status:
-        if status not in ('pending', 'approved', 'rejected'):
-            raise HTTPException(400, 'Invalid delegation-request status')
-        q['status'] = status
-    return await db.org_delegation_requests.find(
-        q, {'_id': 0}).sort('created_at', -1).to_list(500)
-
-
-async def _decide_org_delegation_request(request_id: str, decision: str,
-                                         body: OrgDelegationDecisionIn,
-                                         admin: dict) -> dict:
-    req = await _find_or_404(
-        db.org_delegation_requests, request_id, 'Delegation request')
-    if req.get('status') != 'pending':
-        raise HTTPException(400, f"This request is already {req.get('status')}")
-    org = await db.organizations.find_one({'id': req.get('org_id')}, {'_id': 0})
-    if not org:
-        raise HTTPException(404, 'Organization not found')
-    if org.get('type') not in ('site', 'smo'):
-        raise HTTPException(
-            400, 'Trial-creation delegation is only available to Site and SMO organizations')
-
-    n = now()
-    updates = {
-        'status': decision,
-        'decided_by': admin['id'],
-        'decider_name': admin.get('full_name', ''),
-        'decision_reason': (body.reason or '').strip(),
-        'decided_at': n,
-    }
-    result = await db.org_delegation_requests.update_one(
-        {'id': request_id, 'status': 'pending'}, {'$set': updates})
-    if not result.modified_count:
-        raise HTTPException(409, 'This request was already actioned')
-
-    delegated = decision == 'approved'
-    await db.organizations.update_one(
-        {'id': org['id']},
-        {'$set': {
-            'trial_creation_delegated': delegated,
-            'trial_creation_delegation_request_id': request_id,
-            'trial_creation_delegation_updated_at': n,
-            'trial_creation_delegation_updated_by': admin['id'],
-        }})
-    if req.get('requested_by'):
-        await db.notifications.insert_one({
-            'id': str(uuid.uuid4()), 'user_id': req['requested_by'],
-            'title': f"Trial creation request {decision}",
-            'body': (
-                f"Trial-creation delegation for {org.get('name', 'your organization')} "
-                f"was {decision}."
-                + (f" {(body.reason or '').strip()}" if (body.reason or '').strip() else '')
-            ),
-            'kind': 'system', 'read': False, 'created_at': n,
-        })
-    await write_audit(
-        admin,
-        f'admin.org_delegation_{decision}',
-        f"{decision.title()} trial-creation delegation for {org.get('name')}"
-        + (f" — {(body.reason or '').strip()}" if (body.reason or '').strip() else ''),
-        target_id=request_id,
-        org_id=org['id'],
-        changes={'trial_creation_delegated': delegated},
-    )
-    fresh = await db.org_delegation_requests.find_one(
-        {'id': request_id}, {'_id': 0})
-    return serialize(fresh)
-
-
-@router.post('/org-delegation-requests/{request_id}/approve')
-async def admin_approve_org_delegation_request(
-        request_id: str, body: OrgDelegationDecisionIn,
-        admin=Depends(current_user)):
-    return await _decide_org_delegation_request(
-        request_id, 'approved', body, admin)
-
-
-@router.post('/org-delegation-requests/{request_id}/reject')
-async def admin_reject_org_delegation_request(
-        request_id: str, body: OrgDelegationDecisionIn,
-        admin=Depends(current_user)):
-    return await _decide_org_delegation_request(
-        request_id, 'rejected', body, admin)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1929,6 +2193,10 @@ class EmergencyDenyIn(BaseModel):
 
 @router.post('/emergency/requests')
 async def btg_create_request(body: EmergencyRequestIn, admin=Depends(current_user)):
+    if await _active_btg_session(admin['id']):
+        raise HTTPException(409, 'You already have emergency access. End it before you ask again.')
+    if await db.emergency_requests.find_one({'requested_by': admin['id'], 'status': 'pending'}, {'_id': 1}):
+        raise HTTPException(409, 'Your last request is still waiting for approval. Cancel it before you ask again.')
     doc = {
         'id': str(uuid.uuid4()), 'requested_by': admin['id'],
         'requester_name': admin['full_name'], 'reason_category': body.reason_category,
@@ -2009,6 +2277,8 @@ async def btg_approve_request(request_id: str, admin=Depends(current_user)):
         raise HTTPException(400, f"This request is already {req.get('status')}")
     if req.get('requested_by') == admin['id']:
         raise HTTPException(403, 'You cannot approve your own emergency-access request')
+    if await _active_btg_session(req['requested_by']):
+        raise HTTPException(409, 'This person already has emergency access. Their request can be approved when it has ended.')
     n = now()
     session = {
         'id': str(uuid.uuid4()), 'request_id': request_id,
@@ -2016,10 +2286,12 @@ async def btg_approve_request(request_id: str, admin=Depends(current_user)):
         'approver_name': admin['full_name'], 'status': 'active',
         'started_at': n, 'expires_at': n + timedelta(hours=BTG_SESSION_HOURS),
     }
-    await db.emergency_sessions.insert_one(session)
-    await db.emergency_requests.update_one({'id': request_id}, {'$set': {
+    approved = await db.emergency_requests.update_one({'id': request_id, 'status': 'pending'}, {'$set': {
         'status': 'approved', 'approved_by': admin['id'], 'approved_at': n,
         'session_id': session['id']}})
+    if not approved.modified_count:      # two admins pressed Approve together
+        raise HTTPException(400, 'This request was already answered')
+    await db.emergency_sessions.insert_one(session)
     await write_audit(admin, 'emergency.approve',
                       f"Approved break-the-glass request by {req.get('requester_name')} "
                       f"— session expires {iso(session['expires_at'])}",
@@ -2050,7 +2322,8 @@ async def btg_end_session(session_id: str, admin=Depends(current_user)):
     s = await _find_or_404(db.emergency_sessions, session_id, 'Emergency session')
     if s.get('status') != 'active':
         raise HTTPException(400, f"This session is already {s.get('status')}")
-    await db.emergency_sessions.update_one({'id': session_id}, {'$set': {
+    # All of this person's: two could be open before 2026-12-27, and "End" must leave none.
+    await db.emergency_sessions.update_many({'user_id': s['user_id'], 'status': 'active'}, {'$set': {
         'status': 'ended', 'ended_at': now(), 'ended_by': admin['id']}})
     await write_audit(admin, 'emergency.end',
                       'Ended break-the-glass session', category='emergency',
@@ -2083,6 +2356,13 @@ class ReplyRespondIn(BaseModel):
 
 
 async def _resolve_recipient_ids(target: str) -> List[str]:
+    """Who gets a message to ``target``: only people who can still sign in."""
+    ids = await _matching_ids(target)
+    away = set(await db.users.distinct('id', {'$or': [{'status': {'$in': NOT_WORKING}}, {'org_suspended': True}]}))
+    return [i for i in ids if i not in away]
+
+
+async def _matching_ids(target: str) -> List[str]:
     """Resolve a broadcast target expression to user ids WITHOUT sending.
     Forms: all | role:<role> | org:<name> | site:<name> | entity:<orgType> |
     trial:<trial_id> | user:<user_id>."""
@@ -2105,7 +2385,7 @@ async def _resolve_recipient_ids(target: str) -> List[str]:
     if kind == 'entity':
         if value not in ORG_TYPES:
             raise HTTPException(400, f'Unknown entity type "{value}"')
-        orgs = await db.organizations.find({'type': value}, {'_id': 0, 'name': 1}).to_list(2000)
+        orgs = await db.organizations.find({'type': value, 'status': {'$ne': 'merged'}}, {'_id': 0, 'name': 1}).to_list(2000)
         names = [o['name'] for o in orgs]
         rows = await db.users.find({'organization': {'$in': names}},
                                    {'_id': 0, 'id': 1}).to_list(None)
@@ -2121,7 +2401,15 @@ async def _resolve_recipient_ids(target: str) -> List[str]:
             for k in ('user_id', 'pi_id', 'crc_id'):
                 if p.get(k):
                     ids.add(p[k])
-        return sorted(ids)
+        # The PIs and study staff who have no patients there yet.
+        pis = [trial_access.site_pi(site, value) for site in await db.org_sites.find({'trial_ids': value}, {'_id': 0}).to_list(None)]
+        ids |= {pi['user_id'] for pi in pis if pi.get('user_id')}
+        ids |= set(await db.users.distinct('id', {'role': 'pi', 'email': {'$in': [
+            pi['pi_email'] for pi in pis if pi.get('pi_email') and not pi.get('user_id')]}}))
+        ids |= set(await db.invitations.distinct('accepted_user_id', {'trial_id': value, 'status': 'accepted'}))
+        ids |= set(await db.trial_shares.distinct('user_id', {'trial_id': value}))
+        ids |= set(await db.trial_team.distinct('user_id', {'trial_id': value}))
+        return sorted(await db.users.distinct('id', {'id': {'$in': [i for i in ids if i]}}))
     if kind == 'user':
         u = await db.users.find_one({'id': value}, {'_id': 0, 'id': 1})
         if not u:
@@ -2202,7 +2490,7 @@ async def create_broadcast(body: BroadcastIn, admin=Depends(current_user)):
 async def list_broadcasts(box: str = 'sent'):
     q: Dict = {}
     if box == 'sent':
-        q['status'] = {'$in': ['sent', 'scheduled', 'cancelled']}
+        q['status'] = {'$in': ['sent', 'scheduled', 'cancelled', 'failed']}
     rows = await db.broadcast_messages.find(q, {'_id': 0}).sort('created_at', -1).to_list(200)
     for b in rows:
         total = b.get('recipients_count', 0)
@@ -2281,7 +2569,8 @@ async def _store_broadcast(doc: dict, recipient_ids: List[str], at: datetime) ->
     """The message in everyone's Notifications, and one delivery row each: ``Push``/``Pending`` for people whose phone will
     ring (``ring_broadcasts`` settles it), ``In-app``/``Delivered`` for those without a registered phone or with alerts off."""
     rows = [{'id': str(uuid.uuid4()), 'user_id': uid, 'title': doc['subject'], 'body': doc['body'], 'kind': 'broadcast',
-             'code': 'B1', 'broadcast_id': doc['id'], 'read': False, 'created_at': at} for uid in recipient_ids]
+             'code': 'B1', 'broadcast_id': doc['id'], 'read': False, 'created_at': at,
+             'urgent': doc.get('type') == 'urgent'} for uid in recipient_ids]
     await db.notifications.insert_many(rows)
     rings = set()
     if push_service.enabled():
@@ -2308,6 +2597,7 @@ def _ring_soon(broadcast_id: str) -> None:
             await ring_broadcasts(broadcast_id)
         except Exception:
             _worker_log.exception('Phone alerts of broadcast %s failed; the worker tries again', broadcast_id)
+            await _broadcast_failed({'id': broadcast_id}, 'The phone alerts of an MTB message could not be sent. They are tried again.')
     task = asyncio.create_task(run())
     _ringing.add(task)                           # a task nobody holds may be dropped half-way
     task.add_done_callback(_ringing.discard)
@@ -2338,6 +2628,7 @@ async def ring_broadcasts(only_id: Optional[str] = None) -> int:
             reached += await _ring(doc, rows)
             await db.broadcast_messages.update_one({'id': doc['id'], 'push_claim': claim}, {'$set': {'push_claimed_at': now()}})
         await db.broadcast_messages.update_one({'id': doc['id'], 'push_claim': claim}, {'$set': {'push_state': 'done'}})
+        await system_alerts.works_if_open(db, f"broadcast:{doc['id']}")
 
 
 async def _ring(doc: dict, rows: List[dict]) -> int:
@@ -2365,9 +2656,29 @@ async def _ring(doc: dict, rows: List[dict]) -> int:
     return len(ok & set(notice))
 
 
+async def _broadcast_failed(doc: dict, what: str) -> None:
+    await system_alerts.failed(db, f"broadcast:{doc['id']}", 'MTB message', what, place={'route': '/(app)/admin/messages', 'params': {}})
+
+
+async def _nobody_left(doc: dict) -> int:
+    """A scheduled message whose people are gone by its time: it is not called sent, and the admin who wrote it hears it."""
+    await db.broadcast_messages.update_one({'id': doc['id']}, {'$set': {
+        'status': 'failed', 'recipients_count': 0, 'error': 'Nobody matches the chosen recipients any more'}})
+    await notify_service.deliver(
+        db, doc.get('created_by'), code='S22', kind='system', title='Message not sent',
+        body=f"Your scheduled message \"{doc['subject']}\" was not sent: nobody matches the chosen recipients any more.",
+        key=f"S22:broadcast-failed:{doc['id']}", route='/(app)/admin/messages')
+    return 0
+
+
 async def _fan_out_broadcast(doc: dict) -> int:
     """Deliver one claimed broadcast. Safe to re-run for the same broadcast."""
-    recipient_ids = await _resolve_recipient_ids(doc.get('target') or 'all')
+    try:
+        recipient_ids = await _resolve_recipient_ids(doc.get('target') or 'all')
+    except HTTPException:                        # the trial or person it was for is gone
+        recipient_ids = []
+    if not recipient_ids:
+        return await _nobody_left(doc)
     sent_at = now()
     # Idempotency: clear any partial rows from an earlier crashed attempt.
     await db.notifications.delete_many({'broadcast_id': doc['id']})
@@ -2412,6 +2723,7 @@ async def deliver_due_broadcasts(only_id: Optional[str] = None) -> int:
         try:
             count = await _fan_out_broadcast(doc)
             delivered += 1
+            await system_alerts.works(db, f"broadcast:{doc['id']}")
             _ring_soon(doc['id'])
             _worker_log.info('Delivered scheduled broadcast %s to %d recipients',
                              doc['id'], count)
@@ -2421,15 +2733,13 @@ async def deliver_due_broadcasts(only_id: Optional[str] = None) -> int:
             _worker_log.exception('Scheduled broadcast %s delivery failed; '
                                   'will retry after %ss', doc['id'],
                                   BROADCAST_CLAIM_STALE_SEC)
+            await _broadcast_failed(doc, f"The MTB message \"{doc.get('subject') or ''}\" could not be sent. It is tried again by itself.")
             return delivered
 
 
 async def broadcast_worker_loop():
     """Long-running startup task: poll for due scheduled broadcasts."""
     while True:
-        try:
-            await deliver_due_broadcasts()
-            await ring_broadcasts()              # those a restart interrupted
-        except Exception:
-            _worker_log.exception('Broadcast worker pass failed')
+        await system_alerts.step(db, 'broadcasts', 'Sending MTB messages', deliver_due_broadcasts())
+        await system_alerts.step(db, 'broadcast-phones', 'Phone alerts of MTB messages', ring_broadcasts())    # those a restart interrupted
         await asyncio.sleep(BROADCAST_WORKER_INTERVAL_SEC)

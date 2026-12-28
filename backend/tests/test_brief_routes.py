@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 
 import brief_routes as routes
 import brief_service as bs
+import schedule_approval
+import storage
 from fake_db import DB, Coll, current_user, roles
 
 BRIEF = {
@@ -100,6 +102,10 @@ def scripted_engine():
 
     def engine(cmd, run, stdin=None):
         calls.append(cmd)
+        if cmd == "identity":                                  # what the first pages say
+            return {"id": "BR-01", "title": "Tiny study", "sponsor": "S", "version": "1", "version_date": "2020-06-11", "phase": None}
+        if cmd == "answered":
+            return {"questions": []}
         if cmd == "extract":
             answered = (run / "50_answers.json").exists()
             (run / "progress.json").write_text(json.dumps({"stages": {
@@ -145,7 +151,7 @@ def make(monkeypatch, tmp_path, engine):
     audits = []
 
     async def trial_for(user, trial_id, work=True):
-        return {"id": trial_id}
+        return {"created_by": "u1", **(await db.trials.find_one({"id": trial_id}) or {"id": trial_id})}
 
     async def require_patient(user, patient_id):
         p = await db.patients.find_one({"id": patient_id})
@@ -186,19 +192,28 @@ def test_add_trial_questions_template_save_enrol_dates(monkeypatch, tmp_path):
     assert job["status"] == "questions" and job["questions"][0]["id"] == "C1"
     assert [s["status"] for s in job["stages"]][:3] == ["done", "done", "done"]
     assert client.post("/api/trials/T1/brief", json={"fileSha256": started["fileSha256"]}).status_code == 405
-    assert client.put("/api/trials/T1/brief", json={"fileSha256": started["fileSha256"]}).status_code == 409   # no brief yet
+    assert client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": started["fileSha256"]}).status_code == 409   # no brief yet
 
     job = client.post(f"/api/brief/jobs/{started['job_id']}/answers", json={"answers": {"C1": {"option": 0}}}).json()
-    assert job["status"] == "done" and engine.calls[-2:] == ["template", "view"]
+    assert job["status"] == "done" and [c for c in engine.calls if c != "answered"][-2:] == ["template", "view"]
     result = job["result"]
-    assert result["template"] == {"notes": "Template writer notes"}
-    assert [v["id"] for v in result["visits"]] == ["V1", "V2", "V3"] and result["openErrors"] == 0
+    assert result["template"] == {"written": True}
+    assert not {"report", "openErrors", "cost", "warnings"} & set(result)          # stored for MTB, never sent (2026-12-28)
+    assert [v["id"] for v in result["visits"]] == ["V1", "V2", "V3"]
     assert [i["id"] for i in result["inputs"]] == ["screening_date", "eligible", "actual_visit_dates"]
 
-    saved = client.put("/api/trials/T1/brief", json={"fileSha256": started["fileSha256"]}).json()
-    assert saved["status"] == "ready" and saved["version"] == 1 and saved["template"] == result["template"]
+    saved = client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": started["fileSha256"]}).json()
+    assert saved["status"] == "ready" and saved["version"] == 1 and saved["view"]["template"] == result["template"]
+    shown = client.get("/api/trials/T1/brief").json()
+    assert not {"briefMd", "template"} & set(shown) and not {"report", "openErrors", "cost"} & set(shown["view"])
+    assert db.trial_briefs.docs[0]["brief_md"] and db.trial_briefs.docs[0]["view"]["report"]
     assert client.get("/api/trials/T1/brief").json()["view"]["protocol"]["id"] == "BR-01"
-    assert client.put("/api/trials/T1/brief", json={"fileSha256": started["fileSha256"]}).status_code == 409  # stale version
+    assert client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": started["fileSha256"]}).status_code == 409  # stale version
+    # the uploaded protocol is now a document of the trial, once, also when the schedule is saved again
+    assert client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": started["fileSha256"], "expectedVersion": 1}).status_code == 200
+    (file,) = db.files.docs
+    assert (file["kind"], file["scope"], file["content_type"]) == ("protocol", {"type": "trial", "id": "T1"}, "application/pdf")
+    assert (storage.UPLOADS_DIR / file["key"]).read_bytes() == b"%PDF-1.4 tiny"
 
     en = client.get("/api/trials/T1/brief/enrolment", headers={"x-role": "crc"}).json()
     assert en["problem"] is None and en["entryVisits"] == [{"id": "V1", "name": "Screening"}]
@@ -209,17 +224,22 @@ def test_add_trial_questions_template_save_enrol_dates(monkeypatch, tmp_path):
     pv = client.post("/api/trials/T1/brief/preview", json={"record": rec, "asOf": "2027-01-05"}, headers={"x-role": "crc"}).json()
     rows = {v["visit"]: v for v in pv["schedule"]["visits"]}
     assert rows["V3"]["date"] == "2027-01-18" and rows["V3"]["earliest"] == "2027-01-15" and rows["V3"]["latest"] == "2027-01-21"
-    assert rows["V3"]["activities"] == ["vital signs"]
+    assert rows["V3"]["activities"] == ["Vital signs"]
     bad = client.post("/api/trials/T1/brief/preview", json={"record": {"inputs": {"nope": [{"value": 1, "date": "2027-01-01"}]}}},
                       headers={"x-role": "crc"})
     assert bad.status_code == 422
 
     # invitation fields (what server.py stores), then a patient on the brief
     import asyncio
-    fields = asyncio.run(routes.enrolment_fields(db, "T1", {"record": rec}, 1, {"role": "crc"}))
-    assert fields["brief_version"] == 1 and fields["brief"]["record"]["visits"]["V2"][0]["date"] == "2027-01-04"
+    import datetime
+    with pytest.raises(Exception, match="still to come"):       # the first visit cannot be on a day still to come
+        monkeypatch.setattr(routes.local_day, "today", lambda: datetime.date(2027, 1, 3))
+        asyncio.run(routes.enrolment_fields(db, "T1", {"record": rec}, 2, {"role": "crc"}))
+    monkeypatch.setattr(routes.local_day, "today", lambda: datetime.date(2027, 1, 9))
+    fields = asyncio.run(routes.enrolment_fields(db, "T1", {"record": rec}, 2, {"role": "crc"}))
+    assert fields["brief_version"] == 2 and fields["brief"]["record"]["visits"]["V2"][0]["date"] == "2027-01-04"
     with pytest.raises(Exception):
-        asyncio.run(routes.enrolment_fields(db, "T1", None, 1, {"role": "crc"}))       # must enrol on the brief
+        asyncio.run(routes.enrolment_fields(db, "T1", None, 2, {"role": "crc"}))       # must enrol on the brief
     db.patients.docs.append({"id": "P1", "trial_id": "T1", "user_id": "pu", "full_name": "Ann", "subject_id": "S-1", **fields})
 
     view = client.get("/api/patients/P1/brief", params={"asOf": "2027-01-05"}, headers={"x-role": "crc"}).json()
@@ -239,6 +259,12 @@ def test_add_trial_questions_template_save_enrol_dates(monkeypatch, tmp_path):
     assert mine["protocol"]["id"] == "BR-01" and mine["schedule"]["visits"]
     sponsor = client.get("/api/patients/P1/brief", headers={"x-role": "sponsor"}).json()
     assert "full_name" not in sponsor["patient"]
+    # Nothing the site typed: no record, no reason for leaving, no notes or rules that could repeat an answer.
+    assert sponsor["record"] == {"inputs": {}, "visits": {}} and sponsor["schedule"]["notes"] == []
+    assert sponsor["schedule"]["ended"] == {"date": "2027-01-08"} and sponsor["schedule"]["visits"]
+    assert all(set(v) <= {"visit", "n", "name", "status", "date", "earliest", "latest", "activities", "mode"} for v in sponsor["schedule"]["visits"])
+    treats = client.get("/api/patients/P1/brief", headers={"x-role": "pi"}).json()
+    assert treats["patient"]["full_name"] == "Ann" and treats["record"]["inputs"]["E1"]
 
     p2 = {**rec, "visits": {**rec["visits"], "V1": [{"n": 1, "date": "2027-01-01", "status": "done"}]}}
     db.patients.docs.append({"id": "P2", "trial_id": "T1", **{**fields, "brief": {"record": p2}}})
@@ -249,7 +275,7 @@ def test_add_trial_questions_template_save_enrol_dates(monkeypatch, tmp_path):
     patients = [dict(p) for p in db.patients.docs]
     asyncio.run(routes.summarize_patients(db, patients, "2027-01-05"))
     assert all(p["brief_schedule"] for p in patients)
-    assert {"trial.brief_analyze", "trial.brief_answers", "trial.brief_save", "patient.brief_record"} <= set(audits)
+    assert {"trial.brief_analyze", "trial.brief_answers", "trial.schedule_approve", "patient.brief_record"} <= set(audits)
     # notifications (2026-12-21): analysis finished (questions, then done) and a record saved with its schedules
     finished = [d["job"]["status"] for e, d in client.events if e == "job_finished"]
     assert finished[:2] == ["questions", "done"]
@@ -274,16 +300,16 @@ def test_legacy_template_verdict_does_not_gate_use(monkeypatch, tmp_path):
     job = client.get(f"/api/brief/jobs/{resumed['job_id']}").json()
     assert "template" not in engine.calls
     assert job["stages"][-1]["status"] == "done"
-    assert job["result"]["template"] == {"notes": "Legacy notes"}
+    assert job["result"]["template"] == {"written": True}
 
-    saved = client.put("/api/trials/T1/brief", json={"fileSha256": started["fileSha256"]}).json()
-    assert saved["status"] == "ready" and saved["template"] == {"notes": "Legacy notes"}
+    saved = client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": started["fileSha256"]}).json()
+    assert saved["status"] == "ready" and "Legacy" not in json.dumps(saved)
     stored = db.trial_briefs.docs[0]
     stored["status"] = "template_failed"
     stored["template"].update(legacy)
     stored["view"]["template"] = legacy
     fetched = client.get("/api/trials/T1/brief").json()
-    assert fetched["status"] == "ready" and fetched["view"]["template"] == {"notes": "Legacy notes"}
+    assert fetched["status"] == "ready" and fetched["view"]["template"] == {"written": True} and "Legacy" not in json.dumps(fetched)
     en = client.get("/api/trials/T1/brief/enrolment", headers={"x-role": "crc"}).json()
     assert en["status"] == "ready" and en["problem"] is None
     assert asyncio.run(routes.enrolment_fields(db, "T1", {"record": {}}, 1, {"role": "crc"}))["brief_version"] == 1
@@ -292,13 +318,59 @@ def test_legacy_template_verdict_does_not_gate_use(monkeypatch, tmp_path):
 
     fixed = scripted_engine()
     client2, _, _ = make(monkeypatch, tmp_path, fixed)        # same work folder: the analysis is reused
-    job2 = client2.post(f"/api/brief/analyses/{started['fileSha256']}/template").json()
-    assert job2["status"] == "done" and job2["result"]["template"] == {"notes": "Template writer notes"}
+    again = f"/api/brief/analyses/{started['fileSha256']}/template"
+    assert client2.post(again).status_code == 409 and "template" not in fixed.calls       # never written a second time
+    (run / "template" / "schedule.py").unlink()
+    job2 = client2.post(again).json()
+    assert job2["status"] == "done" and job2["result"]["template"] == {"written": True}
     assert fixed.calls[0] == "template"
 
     stored["template"]["code"] = None
     missing = client.get("/api/trials/T1/brief/enrolment", headers={"x-role": "crc"}).json()
-    assert missing["status"] == "template_missing" and missing["problem"]
+    assert missing["status"] == "template_missing" and missing["problem"] == routes.NOT_READY
+
+
+def test_a_schedule_that_was_not_finished_can_be_finished(monkeypatch, tmp_path):      # 131
+    scripted, broken = scripted_engine(), [True]
+
+    def engine(cmd, run, stdin=None):
+        if cmd == "template" and broken[0]:
+            scripted.calls.append(cmd)
+            raise RuntimeError("the writer stopped")
+        return scripted(cmd, run, stdin)
+    client, db, _ = make(monkeypatch, tmp_path, engine)
+    started = upload(client).json()
+    job = client.post(f"/api/brief/jobs/{started['job_id']}/answers", json={"answers": {"C1": {"option": 0}}}).json()
+    # The reading is there, only the schedule is missing: no dead end, and it stays among the unsaved trials.
+    assert job["status"] == "done" and job["result"]["template"] is None and job["result"]["visits"]
+    assert [d["status"] for d in client.get("/api/brief/drafts").json()["drafts"]] == ["done"]
+    refused = client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": started["fileSha256"]})
+    assert refused.status_code == 409 and refused.json()["detail"] == "The schedule is not finished yet." and not db.trial_briefs.docs
+    assert client.get(f"/api/brief/jobs/{started['job_id']}").json()["status"] == "done" and scripted.calls.count("template") == 1
+    finish = f"/api/brief/jobs/{started['job_id']}/template"
+    assert client.post(finish).json()["result"]["template"] is None                      # failed again: still there
+    broken[0] = False
+    scripted.calls.clear()
+    assert client.post(finish).json()["result"]["template"] == {"written": True} and "extract" not in scripted.calls
+    assert client.post(finish).status_code == 409
+    assert client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": started["fileSha256"]}).json()["status"] == "ready"
+
+
+def test_who_left_counts_also_when_the_schedule_fails():      # 123
+    old = {"inputs": {"E1": [{"value": True, "date": "2027-01-08"}]}, "visits": {}}
+    failed = {"asOf": "2027-01-09", "error": bs.NOT_WORKED_OUT, "visits": [], "ended": None}
+    gone = {"id": "P", "brief": {"record": {"left": {"how": "withdrawn", "date": "2027-01-08"}}}}
+    assert bs.study_status(failed | bs.known_state(gone)) == "withdrawn"
+    ended = {"asOf": "2027-01-09", "visits": [], "ended": {"date": "2027-01-08"}}
+    kept = bs.state_to_keep(old, old, ended, ended, 3)
+    assert kept == {"status": "ended", "revision": 3}
+    known = lambda state, revision=3: bs.known_state({"brief": {"record": old}, "brief_revision": revision, "brief_state": state})  # noqa: E731
+    assert bs.study_status(failed | known(kept)) == "ended" and bs.study_status(failed | known(kept, 4)) == "active"
+    # Something was added and the schedule fails at once: still ended. What was entered before was taken away: not known.
+    more = {"inputs": {**old["inputs"], "weight": [{"value": 70, "date": "2027-01-08"}]}, "visits": {}}
+    assert bs.state_to_keep(old, more, ended, failed, 4)["status"] == "ended"
+    assert bs.state_to_keep(old, {"inputs": {}, "visits": {}}, ended, failed, 4)["status"] == "active"
+    assert bs.visit_counts(failed | known(kept)) == {"total": 0, "completed": 0, "upcoming": 0, "overdue": 0, "missed": 0}
 
 
 def test_template_sandbox_refuses_unsafe_code(tmp_path):
@@ -363,6 +435,28 @@ def test_the_patient_view_follows_the_template_before_the_brief_fields():
              "inputs_at": {"resp": "B_W8"}, "inputs_not_needed": ["arm_a_only"]}
     out = bs.normalize(brief, value, "2027-01-05")
     assert out["askedAt"] == {"resp": "B_W8"} and out["notAsked"] == ["arm_a_only"]
-    assert [v["activities"] for v in out["visits"]] == [[], ["ecg"]]          # the template's own list for B_W8
+    assert [v["activities"] for v in out["visits"]] == [[], ["Ecg"]]          # the template's own list for B_W8
     value["visits"][1].pop("activities")
-    assert bs.normalize(brief, value, "2027-01-05")["visits"][1]["activities"] == ["biopsy", "ecg"]   # the fallback
+    assert bs.normalize(brief, value, "2027-01-05")["visits"][1]["activities"] == ["Biopsy", "Ecg"]   # the fallback
+
+
+def test_who_saves_the_schedule_approves_it(monkeypatch, tmp_path):      # 232
+    client, db, _ = make(monkeypatch, tmp_path, scripted_engine())
+    started = upload(client).json()
+    client.post(f"/api/brief/jobs/{started['job_id']}/answers", json={"answers": {"C1": {"option": 0}}})
+    sha = started["fileSha256"]
+    old_app = client.put("/api/trials/T1/brief", json={"fileSha256": sha})
+    assert (old_app.status_code, old_app.json()["detail"]) == (426, "Please update the app to save this trial.")
+    assert not db.trial_briefs.docs and client.get("/api/brief/drafts").json()["drafts"]
+    saved = client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": sha}).json()
+    first = db.trial_briefs.docs[0]["approval"]
+    assert set(first) == {"by", "name", "role", "organization", "at", "version", "sha256"} and first["version"] == 1
+    assert first["sha256"] == schedule_approval.schedule_hash(db.trial_briefs.docs[0]) and saved["approved"] == {"name": first["name"], "at": first["at"]}
+    # The next version has its own approval; the first keeps the one it had.
+    client.put("/api/trials/T1/brief", json={"approved": True, "fileSha256": sha, "expectedVersion": 1})
+    assert db.trial_briefs.docs[0]["approval"]["version"] == 2 and db.trial_brief_history.docs[0]["approval"] == first
+    # Nobody approved a schedule saved before this, and nobody is made up.
+    db.trial_briefs.docs[0].pop("approval")
+    db.users.docs.append({"id": db.trial_briefs.docs[0]["saved_by"], "full_name": "Dr. Meera Iyer"})
+    shown = client.get("/api/trials/T1/brief").json()
+    assert "approved" not in shown and shown["saved"]["name"] == "Dr. Meera Iyer"

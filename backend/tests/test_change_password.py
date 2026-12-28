@@ -46,7 +46,7 @@ def test_change_password_rules_and_other_devices():
                 mine, other = (await login(OLD)).json(), (await login(OLD)).json()
                 await asyncio.sleep(1.1)   # a token's issue time is in whole seconds
 
-                for current, new, words in (("Wrong1!aa", NEW, "current password"), (OLD, OLD, "different"),
+                for current, new, words in (("Wrong1!aa", NEW, "current password"), (OLD, OLD, "used this password before"),
                                             (OLD, "alllowercase", "uppercase"), (OLD, "NoSymbol12", "special"),
                                             (OLD, "Ab1!", "8 characters")):
                     refused = await change(mine, current, new, sign_out_others=True)
@@ -63,10 +63,13 @@ def test_change_password_rules_and_other_devices():
                 assert await db.push_tokens.count_documents({"user_id": uid}) == 0
                 assert (await login(OLD)).status_code == 401 and (await login(NEW)).status_code == 200
 
-                # An app version that does not ask for it keeps its session, as before.
-                old_app = await change(again.json(), NEW, OLD)
-                assert old_app.json() == {"ok": True}
-                assert await me(again.json()["access_token"]) == 200
+                # An older app that does not ask for it: the others are signed out all the same, this phone stays in.
+                second = (await login(NEW)).json()
+                await asyncio.sleep(1.1)
+                assert "used this password before" in (await change(again.json(), NEW, OLD)).json()["detail"]
+                old_app = await change(again.json(), NEW, "Third3@pw")
+                assert old_app.status_code == 200 and await me(second["access_token"]) == 401
+                assert (await renew(again.json())).status_code == 200
         finally:
             await db.users.delete_many({"id": uid})
             for coll in (db.refresh_tokens, db.push_tokens, db.audit_logs):

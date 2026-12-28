@@ -124,7 +124,7 @@ def test_sponsor_report_is_scoped_deidentified_and_audited(world):
     async def flow():
         async with client() as cli:
             r = await cli.post("/api/reports/generate", headers=world["sponsor_h"],
-                               json={"type": "patient-status", "format": "xlsx"})
+                               json={"type": "patient-status", "format": "xlsx", "why": {"reason": "monitor"}})
             assert r.status_code == 200, r.text
             rep = r.json()
             REPORT_IDS.append(rep["id"])
@@ -199,7 +199,7 @@ def test_names_only_for_patients_the_reader_may_open(world):
         async def cells(headers, **body):
             async with client() as cli:
                 r = await cli.post("/api/reports/generate", headers=headers,
-                                   json={"type": "patient-status", "format": "xlsx", **body})
+                                   json={"type": "patient-status", "format": "xlsx", "why": {"reason": "monitor"}, **body})
                 assert r.status_code == 200, r.text
                 REPORT_IDS.append(r.json()["id"])
                 book = load_workbook(io.BytesIO((await cli.get(r.json()["download_url"], headers=headers)).content))
@@ -214,7 +214,7 @@ def test_names_only_for_patients_the_reader_may_open(world):
         assert f"Trials: RR-{RUN_ID}" in about and "From 2 Dec 2026" in about
         async with client() as cli:
             for kind in ("patient-status", "enrolment-summary", "visit-compliance"):
-                r = await cli.post("/api/reports/generate", headers=pi_h, json={"type": kind, "format": "pdf"})
+                r = await cli.post("/api/reports/generate", headers=pi_h, json={"type": kind, "format": "pdf", "why": {"reason": "monitor"}})
                 REPORT_IDS.append(r.json()["id"])
                 assert (await cli.get(r.json()["download_url"], headers=pi_h)).content.startswith(b"%PDF")
             # a list made before names were checked is neither shown nor opened
