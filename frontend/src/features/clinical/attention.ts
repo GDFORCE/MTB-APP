@@ -10,6 +10,8 @@ export type AttentionRow = {
   subject: string; what: string; when: string;
   /** The brief visit ("V3#2") or question the row is about; for several overdue visits, the oldest. */
   visitKey?: string; input?: string;
+  /** For a hospital's or SMO's office: the trial and the PI who looks after the patient ("" = nobody yet). */
+  trial?: string; pi?: string;
   /** Somebody asks to invite a colleague: not about a patient. */
   requestId?: string;
   /** A new version of this trial's schedule to look at. */
@@ -22,6 +24,9 @@ const byUrgency = (a: ClinicalDashboardTask, b: ClinicalDashboardTask) =>
   rank(a) - rank(b) || (b.days_overdue ?? 0) - (a.days_overdue ?? 0) || (a.due || "~").localeCompare(b.due || "~");
 const plain = (title: string) => title.replace(/^(Overdue|Window closes today|Today|Answer):\s*/, "");
 const days = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
+
+/** "ABC-101 · Hemorrhoid study". */
+export const trialLine = (t: { trial_code?: string; trial_name?: string }) => [...new Set([t.trial_code, t.trial_name])].filter(Boolean).join(" · ");
 
 export function attentionRows(tasks: ClinicalDashboardTask[]) {
   const items = tasks.filter((t) => t.patient_id && rank(t) >= 0);
@@ -38,7 +43,9 @@ export function attentionRows(tasks: ClinicalDashboardTask[]) {
       const late = days(Math.max(1, t.days_overdue ?? 1));
       return {
         key: t.id, kind, patientId: t.patient_id!, brief: t.source === "brief", visitKey: t.visit_key, input: t.input,
-        subject: t.subtitle || "Participant",
+        // Only the hospital's own list names the trial: a PI's rows are all their own patients.
+        ...(t.trial_name === undefined ? { subject: t.subtitle || "Participant" }
+          : { subject: t.subtitle ? `Patient ${t.subtitle}` : "Participant", trial: t.trial_code || t.trial_name, pi: t.pi_name || "" }),
         what: kind === "overdue_visit" && overdue > 1 ? `${overdue} overdue visits` : plain(t.title),
         when: kind === "overdue_visit" ? (overdue > 1 ? `Oldest ${late}` : `${late} late`)
           : kind === "window_closes_today" ? "Last day today"

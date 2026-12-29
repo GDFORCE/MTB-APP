@@ -26,6 +26,7 @@ import trial_access
 
 ROLES = ("pi", "crc")
 WORD = {"pi": "Principal Investigator", "crc": "Study Coordinator"}
+OFFICE = {"site": "Office staff", "smo": "Office staff"}        # reads the trials and patients of everybody, treats nobody
 SHOWN = {"_id": 0, "id": 1, "full_name": 1, "email": 1, "phone": 1, "role": 1, "organization": 1, "site": 1, "sites": 1,
          "profile.designation": 1, "status": 1}
 _log = logging.getLogger(__name__)
@@ -111,6 +112,11 @@ async def pis_of(db: Any, crc: dict, trials: List[dict]) -> dict:
             for who in how.keys() - {crc["id"]}:
                 out.setdefault(who, set()).add(trial["id"])
     return out
+
+
+async def pis_at(db: Any, organization: str) -> List[dict]:
+    """The PIs who work at a hospital now: the number on its Home and the page behind it (owner, 2026-12-29)."""
+    return [p for p in await staff(db, organization) if p["role"] == "pi"]
 
 
 async def held(db: Any, trial_id: str, person: dict) -> tuple:

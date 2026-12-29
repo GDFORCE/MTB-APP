@@ -37,7 +37,7 @@ interface ResolvedInvite {
 }
 
 const ROLE_LABELS: Record<string, string> = {
-  sponsor: "Sponsor", cro: "CRO", smo: "SMO Manager", site: "Site / Hospital",
+  sponsor: "Sponsor", cro: "CRO", smo: "SMO office", site: "Hospital office",
   pi: "Principal Investigator", crc: "Research Coordinator (CRC)", patient: "Patient",
 };
 const roleLabel = (r?: string) => (r ? ROLE_LABELS[r] || r : "Organization member");

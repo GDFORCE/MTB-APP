@@ -1,5 +1,6 @@
 // "PIs" on the coordinator's Home: the PIs this coordinator works with, how to reach them, and the patients and trials
-// they share (owner, 2026-12-28; before, the number opened Organization Members).
+// they share (owner, 2026-12-28; before, the number opened Organization Members). A hospital's office opens the same page
+// from its Home (site/pis): all its PIs, their trials, and their patients by number, which it cannot open.
 import React, { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
@@ -7,6 +8,7 @@ import { ChevronDown, ChevronRight, ChevronUp, Mail, MessageCircle, Phone } from
 import { bypassApiCache } from "@/src/api/cache";
 import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
+import { useAuth } from "@/src/auth/AuthContext";
 import { SearchBox } from "@/src/components/list-parts";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { ScreenContainer } from "@/src/components/ScreenHeader";
@@ -25,6 +27,7 @@ type Part = "patients" | "trials";
 
 export default function CrcPis() {
   const router = useRouter();
+  const office = useAuth().user?.role === "site";
   const [pis, setPis] = useState<MyPi[] | null>(null);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
@@ -32,9 +35,9 @@ export default function CrcPis() {
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
-    try { const { data } = await api.get<MyPi[]>("/crc/pis"); setPis(Array.isArray(data) ? data : []); setError(""); }
+    try { const { data } = await api.get<MyPi[]>(office ? "/site/pis" : "/crc/pis"); setPis(Array.isArray(data) ? data : []); setError(""); }
     catch (e) { setError(errorText(e, "Couldn't load your PIs.")); }
-  }, []);
+  }, [office]);
   useLive(load, 0);
   useReconnect(load);
   const refresh = async () => { setRefreshing(true); bypassApiCache(); await load(); setRefreshing(false); };
@@ -54,7 +57,7 @@ export default function CrcPis() {
             <Pressable accessibilityRole="button" onPress={() => { setError(""); void load(); }} style={s.retry}><Text style={s.retryText}>Try again</Text></Pressable></View>
           : <View style={s.state}><ActivityIndicator color={colors.primary} /></View>
           : !pis.length ? <View testID="pis-empty" style={s.state}><Text style={s.stateTitle}>No PI yet</Text>
-            <Text style={s.stateText}>A PI is listed here once you share a trial or a patient.</Text></View> : <>
+            <Text style={s.stateText}>{office ? "The PIs of your hospital are listed here once they join." : "A PI is listed here once you share a trial or a patient."}</Text></View> : <>
             <SearchBox testID="pis-search" value={query} onChange={setQuery} placeholder="Search PI, trial or patient" />
             <Text style={s.result}>{totals(shown)}</Text>
             {shown.map((pi) => {
@@ -85,15 +88,15 @@ export default function CrcPis() {
                       <Mail size={17} color={colors.primary} /><Text style={s.actionText}>Email</Text></Pressable> : null}
                   </View>}
 
-                  <Fold id={`pi-patients-${pi.id}`} label="Patients you share" count={pi.patients.length} {...patients}>
+                  <Fold id={`pi-patients-${pi.id}`} label={office ? "Patients" : "Patients you share"} count={pi.patients.length} {...patients}>
                     {pi.patients.map((patient) => {
                       const words = visitWords(patient, deviceToday());
-                      return <Line key={patient.id} id={`pi-patient-${patient.id}`} onPress={() => openPatient(patient)}
+                      return <Line key={patient.id} id={`pi-patient-${patient.id}`} onPress={office ? undefined : () => openPatient(patient)}
                         title={[patient.subject_id || "No number yet", patient.full_name].filter(Boolean).join(" · ")}
                         side={patient.protocol_id} text={words.text} tone={words.late ? colors.destructive : colors.mutedFg} />;
                     })}
                   </Fold>
-                  <Fold id={`pi-trials-${pi.id}`} label="Trials you share" count={pi.trials.length} {...trials}>
+                  <Fold id={`pi-trials-${pi.id}`} label={office ? "Trials" : "Trials you share"} count={pi.trials.length} {...trials}>
                     {pi.trials.map((trial) => <Line key={trial.id} id={`pi-trial-${trial.id}`}
                       onPress={() => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id: trial.id } })}
                       title={trial.protocol_id || "No protocol ID"} side={trialStatus(trial)} sideTone={trialTone(trial)} text={trial.title || "Untitled trial"} tone={colors.mutedFg} />)}
@@ -104,7 +107,7 @@ export default function CrcPis() {
             {!shown.length && <View style={s.state}><Text style={s.stateText}>Nothing found for “{query.trim()}”.</Text></View>}
           </>}
       </ScrollView>
-      <PiBottomNav active="trials" calendarRole="crc" role="crc" />
+      <PiBottomNav active="trials" calendarRole={office ? "site" : "crc"} role={office ? "site" : "crc"} />
     </ScreenContainer>
   );
 }
@@ -121,13 +124,13 @@ function Fold({ id, label, count, on, go, children }: { id: string; label: strin
   </>;
 }
 
-function Line({ id, title, side, sideTone = colors.mutedFg, text, tone, onPress }: { id: string; title: string; side: string; sideTone?: string; text: string; tone: string; onPress: () => void }) {
-  return <Pressable testID={id} accessibilityRole="button" onPress={onPress} style={({ pressed }) => [s.line, pressed && { opacity: 0.6 }]}>
+function Line({ id, title, side, sideTone = colors.mutedFg, text, tone, onPress }: { id: string; title: string; side: string; sideTone?: string; text: string; tone: string; onPress?: () => void }) {
+  return <Pressable testID={id} accessibilityRole={onPress ? "button" : undefined} disabled={!onPress} onPress={onPress} style={({ pressed }) => [s.line, pressed && { opacity: 0.6 }]}>
     <View style={{ flex: 1, minWidth: 0 }}>
       <View style={s.lineTop}><Text numberOfLines={1} style={s.lineTitle}>{title}</Text><Text numberOfLines={1} style={[s.lineSide, { color: sideTone }]}>{side}</Text></View>
       <Text numberOfLines={2} style={[s.small, { color: tone }]}>{text}</Text>
     </View>
-    <ChevronRight size={17} color={colors.mutedFg} />
+    {onPress ? <ChevronRight size={17} color={colors.mutedFg} /> : null}
   </Pressable>;
 }
 

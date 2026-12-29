@@ -3,6 +3,7 @@ and a PI or CRC asking the administrator to invite somebody new. Only the admini
 the invitation itself is always sent through ``org_routes.send_member_invitation``."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import List, Literal, Optional
 
@@ -87,14 +88,36 @@ async def my_pis(user=Depends(require_roles('crc'))):
     """The PIs this coordinator works with (``trial_team.pis_of``): how to reach them, the trials they share, and the
     coordinator's own patients of each, with the next and the late visit."""
     trials = {t['id']: t for t in (await _working_trials(user))[0]}
-    works = await trial_team.pis_of(db, user, list(trials.values()))
+    return await _pi_cards(user, trials, await trial_team.pis_of(db, user, list(trials.values())))
+
+
+@router.get('/site/pis')
+async def hospital_pis(user=Depends(require_roles('site'))):
+    """The PIs of a hospital for its office (``trial_team.pis_at``): the same page, with all their patients there by number
+    and the trials they work on."""
+    trials = {t['id']: t for t in (await _working_trials(user))[0]}
+    pis = await trial_team.pis_at(db, trial_access.org_name(user))
+    works: dict = {p['id']: set() for p in pis}
+    gate = asyncio.Semaphore(8)
+
+    async def on(trial: dict) -> dict:
+        async with gate:
+            return await trial_team.at_work(db, trial, pis)
+    for trial_id, how in zip(trials, await asyncio.gather(*map(on, trials.values()))):
+        for who in how:
+            works[who].add(trial_id)
+    return await _pi_cards(user, trials, works)
+
+
+async def _pi_cards(user: dict, trials: dict, works: dict) -> list:
     people = await db.users.find({'id': {'$in': list(works)}}, trial_team.SHOWN).sort('full_name', 1).to_list(None)
     smo = bool(await trial_access.smo_names(db, [user]))
     patients: dict = {}
     for p in await list_patients(user) if works else []:
         trial = trials.get(p.get('trial_id')) or {}
         patients.setdefault(p.get('pi_id'), []).append({
-            **{key: p.get(key) for key in ('id', 'subject_id', 'full_name', 'trial_id', 'next_visit', 'overdue_visit')},
+            **{key: p.get(key) for key in ('id', 'subject_id', 'trial_id', 'next_visit', 'overdue_visit')},
+            'full_name': p.get('full_name') if user['role'] == 'crc' else None,          # the office reads numbers only
             'overdue_count': p.get('overdue_count') or 0, 'status': p.get('left') or p.get('status') or '',
             'protocol_id': trial.get('protocol_id') or '', 'archived': bool(trial.get('archived')), 'brief': bool(p.get('brief_schedule') or p.get('brief') is not None)})
     out = []
@@ -266,7 +289,7 @@ async def who_has_this_email(email: str, trial_id: Optional[str] = None, user=De
     shown = {p['id']: p for p in (await _candidates(user, organization, trial))['people']}
     if who:
         return {'works_here': {'name': trial_team.name_of(who), 'id': who['id'] if who['id'] in shown else None}, 'invited': None}
-    inv = next((i for i in await trial_team.invited(db, organization['name']) if i['email'] == email and _invitation_status(i) == 'pending'), None)
+    inv = next((i for i in await trial_team.invited(db, organization['name'], roles=(*trial_team.ROLES, *trial_team.OFFICE)) if i['email'] == email and _invitation_status(i) == 'pending'), None)
     return {'works_here': None, 'invited': {'name': trial_team.name_of(inv), 'id': inv['id'] if inv['id'] in shown else None} if inv else None}
 
 

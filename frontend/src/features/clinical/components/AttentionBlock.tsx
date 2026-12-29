@@ -28,6 +28,18 @@ export function AttentionBlock({ rows, summary, onOpen }: {
     <View style={s.card}>
       {rows.slice(0, 3).map((row) => {
         const { color, icon: Icon } = LOOK[row.kind];
+        // A hospital's or SMO's office looks over everybody's patients: two short lines each, red only for what is late.
+        if (row.trial !== undefined) return (
+          <Pressable key={row.key} testID={`attention-${row.key}`} accessibilityRole="button" onPress={() => onOpen(row)}
+            accessibilityLabel={[row.subject, row.what, row.when, row.trial, row.pi || "No PI yet"].filter(Boolean).join(", ")}
+            style={({ pressed }) => [s.small, pressed && { opacity: 0.7 }]}>
+            <View style={s.smallTop}>
+              <Text style={s.smallTitle} numberOfLines={1}>{row.subject}<Text style={s.smallWhat}>{`  ${row.what}`}</Text></Text>
+              <Text style={[s.smallWhen, color === RED && { color: RED }]}>{row.when}</Text>
+            </View>
+            <Text style={s.smallUnder} numberOfLines={1}>{[row.trial, row.pi || "No PI yet"].filter(Boolean).join(" · ")}</Text>
+          </Pressable>
+        );
         return (
           <Pressable
             key={row.key}
@@ -64,5 +76,11 @@ const s = StyleSheet.create({
   subject: { flexShrink: 1, color: "#0F1B2D", fontSize: 14, fontWeight: "700" },
   when: { fontSize: 12, lineHeight: 19, fontWeight: "700" },
   what: { marginTop: 2, color: "#556275", fontSize: 13 },
+  small: { minHeight: 48, justifyContent: "center", paddingHorizontal: 14, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: "#C9D2DD" },
+  smallTop: { flexDirection: "row", alignItems: "baseline", gap: 10 },
+  smallTitle: { flex: 1, minWidth: 0, color: "#0F1B2D", fontSize: 13, fontWeight: "600" },
+  smallWhat: { color: "#556275", fontWeight: "400" },
+  smallWhen: { flexShrink: 0, color: "#556275", fontSize: 11.5, fontWeight: "600" },
+  smallUnder: { marginTop: 2, color: "#556275", fontSize: 11.5 },
   summary: { paddingHorizontal: 14, paddingVertical: 10, backgroundColor: "#EDF1F6", color: "#556275", fontSize: 12, fontWeight: "600" },
 });

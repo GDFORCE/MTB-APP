@@ -61,6 +61,7 @@ import downloads                                 # noqa: E402  what a file with 
 import hospital_numbers                          # noqa: E402  the hospital before the patient's number in files
 import pdf_pages                                 # noqa: E402  the foot of every page
 import hospital_names                            # noqa: E402  two hospitals of an SMO with one name
+import office_work                               # noqa: E402  what waits for the administrator of a hospital or SMO
 import handover                                  # noqa: E402  who takes over from a PI or CRC (after .env: it sends notices)
 
 # ── Config ───────────────────────────────────────────────────────────────────
@@ -675,6 +676,12 @@ class PatientInvitationIn(PatientIn):
     consent: Optional[patient_details.ConsentIn] = None
     checked_with_patient: bool = False       # "I checked the phone number, the language and the dates with the patient"
 
+def staff_initials(full_name: str) -> str:
+    """The two letters in a person's circle. A title is no name: Dr. Kiran Das is KD, not DK."""
+    words = [w for w in (full_name or '').split() if w.rstrip('.').casefold() not in ('dr', 'prof', 'mr', 'mrs', 'ms')]
+    return ''.join(w[0].upper() for w in words[:2]) or 'U'
+
+
 def patient_initials(value: Optional[str], full_name: str) -> str:
     """Normalize staff-entered initials, falling back to the first two name parts."""
     supplied = ''.join(
@@ -1192,7 +1199,7 @@ async def register(body: RegisterIn):
         'hashed_password': pwd_ctx.hash(body.password),
         'security_question': body.security_question or '',
         'security_answer_hash': pwd_ctx.hash(body.security_answer.lower()) if body.security_answer else '',
-        'avatar_initials': ''.join([w[0].upper() for w in body.full_name.split()[:2]]) or 'U',
+        'avatar_initials': staff_initials(body.full_name),
         'created_at': now(),
         'is_online': False,
     }
@@ -1398,7 +1405,7 @@ async def update_me(body: ProfileUpdateIn, user=Depends(current_user)):
     if body.full_name is not None and body.full_name.strip():
         name = body.full_name.strip()
         updates['full_name'] = name
-        updates['avatar_initials'] = ''.join([w[0].upper() for w in name.split()[:2]]) or 'U'
+        updates['avatar_initials'] = staff_initials(name)
     # profile sub-fields
     normalized_dob = None
     if body.dob is not None:
@@ -2183,7 +2190,7 @@ async def _finalize_registration(pending: dict, invitation: Optional[dict] = Non
         'security_answer_hash': pending.get('security_answer_hash') or '',
         'security_questions': pending.get('security_questions') or [],
         'profile': pending.get('profile') or {},
-        'avatar_initials': ''.join([w[0].upper() for w in name.split()[:2]]) or 'U',
+        'avatar_initials': staff_initials(name),
         'email_verified': bool(pending.get('email_verified')),
         'phone_verified': bool(pending.get('phone_verified')),
         'created_at': now(),
@@ -4800,6 +4807,10 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
     sites = []
     team_by_id: Dict[str, dict] = {}
     named_pi: Dict[str, dict] = {}
+    # A PI without a patient yet: as their account says now, not as typed when the hospital was added (Home does the same).
+    pi_accounts = {row['id']: row for row in await db.users.find(
+        {'id': {'$in': list({group.get('user_id') for group in site_groups.values()} - {None, ''})}},
+        {'_id': 0, 'id': 1, 'full_name': 1, 'email': 1, 'phone': 1}).to_list(None)}
     suspended = await suspended_orgs.names(db)
     for site_name, group in site_groups.items():
         site_patients = group['patients']
@@ -4826,11 +4837,12 @@ async def _sponsor_trial_detail_payload(trial: dict, user: dict) -> dict:
                   None if group.get('user_id') else next(iter(pis_here), None))
         crc = next((person for person in site_staff if person.get('role') == 'crc'), None)
         if not pi and group.get('pi_name'):
+            account = pi_accounts.get(group.get('user_id')) or {}
             pi = {
                 'id': group.get('user_id') or f"{group.get('id')}-pi",
-                'full_name': group.get('pi_name') or '',
-                'email': group.get('pi_email') or '',
-                'phone': group.get('pi_phone') or '',
+                'full_name': account.get('full_name') or group.get('pi_name') or '',
+                'email': account.get('email') or group.get('pi_email') or '',
+                'phone': account.get('phone') or group.get('pi_phone') or '',
                 'role': 'pi',
                 'organization': site_name,
             }
@@ -5943,6 +5955,8 @@ async def smo_dashboard(user=Depends(current_user)):
             'sites': len(site_names),
             'subjects': len(masked_patients),
             'sponsors': len(sponsors),
+            # A hospital is one site, so its Home counts its PIs instead (owner, 2026-12-29).
+            'pis': len(await trial_team.pis_at(db, org_name)) if user['role'] == 'site' else None,
         },
         'trials': trial_cards,
         'looking_trials': looking,
@@ -5955,8 +5969,16 @@ async def smo_dashboard(user=Depends(current_user)):
         'next_visits': [{key: visit.get(key) for key in (
             'id', 'trial_id', 'trial_title', 'protocol_id', 'name', 'scheduled_date', 'status', 'subject_label',
             'patient_initials', 'pi_name')} for visit in next_visits[:NEXT_VISITS_SHOWN]],
+        # "This week" by trial (owner, 2026-12-29): the 6 days on both sides, so the app can take its own week (Sunday or
+        # Monday first, as its Calendar is set).
+        'near_visits': [{'day': visit['scheduled_date'][:10], 'trial_id': visit['trial_id'], 'protocol_id': visit['protocol_id'],
+                         'title': visit['trial_title'], 'patient': visit['patient_id']} for visit in earlier + [
+                             v for v in calendar if (v.get('scheduled_date') or '')[:10] >= today.isoformat()]
+                        if visit.get('status') not in NOT_TAKING_PLACE and visit.get('scheduled_date')
+                        and abs((date.fromisoformat(visit['scheduled_date'][:10]) - today).days) <= 6],
         'attention': attention,
         'access_tasks': await trial_team.attention(db, user),
+        'to_do': await office_work.rows(db, user, trials),
         'sites': network_sites,
     })
 
@@ -7897,13 +7919,13 @@ async def _belongs_to_trial(user: dict, trial: dict) -> bool:
             return False
         if trial.get('created_by') == user.get('id'):
             return True
-        if user.get('org_admin') and trial_access.is_sponsor(org, trial):
+        if trial_access.is_sponsor(org, trial):
             return True          # as for a PI or CRC who administers the hospital, and as the organization page lists it
         member_ids = await db.users.distinct('id', {'organization': org})
         if trial.get('created_by') in member_ids:
             return True
-        if user.get('org_admin') and await trial_access.named_trials(db, member_ids, trial.get('id')):
-            return True          # a sponsor just gave the hospital this trial: the administrator puts people on it
+        if await trial_access.named_trials(db, member_ids, trial.get('id')):
+            return True          # a sponsor just gave the hospital this trial: the whole office sees it, as its administrator does
         linked = await db.patients.find_one({
             'trial_id': trial.get('id'),
             '$or': [
@@ -9137,6 +9159,11 @@ async def list_patients(user=Depends(require_roles('sponsor', 'cro', 'pi', 'crc'
                     if field == 'brief' or (field.startswith('brief_') and field != 'brief_schedule'):
                         p.pop(field)
             patients = [_without_identity(p) for p in patients]
+        if user['role'] in ('smo', 'site'):        # their office reads everybody's patients: whom to ask about each
+            names = {u['id']: u.get('full_name') or '' for u in await db.users.find(
+                {'id': {'$in': list({p['pi_id'] for p in patients if p.get('pi_id')})}}, {'_id': 0, 'id': 1, 'full_name': 1}).to_list(None)}
+            for p in patients:
+                p['pi_name'] = names.get(p.get('pi_id'), '')
     return patients
 
 
@@ -11195,6 +11222,7 @@ def _team_member_view(member: dict) -> dict:
     return {
         **{field: member[field] for field in TEAM_MEMBER_FIELDS if field in member},
         'designation': member.get('designation') or (member.get('profile') or {}).get('designation') or '',
+        'org_admin': bool(member.get('org_admin')),
     }
 
 def _can_manage_team_member(user: dict, member: dict) -> bool:
@@ -11423,7 +11451,7 @@ async def patch_team_member(
         return serialize({**_team_member_view(member), 'capabilities': {'can_edit': True, 'can_remove': True}})
     values = {key: values[key] for key in values if key in updates or f'profile.{key}' in updates}
     if 'full_name' in updates:
-        updates['avatar_initials'] = ''.join([w[0].upper() for w in updates['full_name'].split()[:2]]) or 'U'
+        updates['avatar_initials'] = staff_initials(updates['full_name'])
     updates.update({
         'updated_at': now(),
         'updated_by': user['id'],
@@ -12533,10 +12561,11 @@ async def _hospital_attention(patients: list, pi_names: Dict[str, str], memo: Op
     rows = [row for row in await _older_visit_tasks(patients) + await _brief_tasks(patients, memo)
             if row['type'] in ('overdue_visit', 'window_closes_today', 'visit_today')]
     pis = {p['id']: pi_names.get(p.get('pi_id')) or '' for p in patients}
-    trials = {t['id']: t.get('title') or t.get('protocol_id') or '' for t in await db.trials.find(
+    trials = {t['id']: t for t in await db.trials.find(
         {'id': {'$in': list({p.get('trial_id') for p in patients})}},
         {'_id': 0, 'id': 1, 'title': 1, 'protocol_id': 1}).to_list(None)}
-    return [{**row, 'pi_name': pis.get(row['patient_id'], ''), 'trial_name': trials.get(row.get('trial_id'), '')} for row in rows]
+    named = {i: {'trial_name': t.get('title') or t.get('protocol_id') or '', 'trial_code': t.get('protocol_id') or ''} for i, t in trials.items()}
+    return [{**row, 'pi_name': pis.get(row['patient_id'], ''), 'trial_name': '', 'trial_code': '', **named.get(row.get('trial_id'), {})} for row in rows]
 
 
 @api.get('/site/attention', dependencies=[Depends(require_roles('smo', 'site'))])
@@ -12547,6 +12576,12 @@ async def hospital_attention(user=Depends(current_user)):
     names = {u['id']: u.get('full_name') or '' for u in await db.users.find(
         {'id': {'$in': [p['pi_id'] for p in patients if p.get('pi_id')]}}, {'_id': 0, 'id': 1, 'full_name': 1}).to_list(None)}
     return await _hospital_attention(patients, names)
+
+
+@api.get('/site/to-do', dependencies=[Depends(require_roles('smo', 'site'))])
+async def hospital_to_do(user=Depends(current_user)):
+    """The page behind "Needs your action" on Home; the same rows as the dashboard's ``to_do``. Empty for who is not the administrator."""
+    return await office_work.rows(db, user, (await _working_trials(user))[0])
 
 
 async def _brief_tasks(patients: list, memo: Optional[dict] = None) -> list:
@@ -13273,7 +13308,7 @@ async def _invitation_work(inv: dict) -> dict:
     rows = {t['id']: t for t in await db.trials.find({'id': {'$in': ids}}, {'_id': 0, 'id': 1, 'protocol_id': 1, 'title': 1}).to_list(None)}
     organization = await _invitation_organization(inv) or {}
     return {'trials': [{'protocol_id': rows[i].get('protocol_id') or '', 'title': rows[i].get('title') or ''} for i in ids if i in rows],
-            'role': trial_team.WORD.get(inv.get('role') or '', ''),
+            'role': {**trial_team.WORD, **trial_team.OFFICE}.get(inv.get('role') or '', ''),
             'hospitals': trial_access.workplaces(inv) if organization.get('type') == 'smo' else []}
 
 
@@ -13291,8 +13326,8 @@ def _open_link(page: str, screen: str, code: str) -> str:
 ORG_TEAM_ROLES = {
     'sponsor': {'sponsor', 'pi', 'crc'},      # a CRO's people are no sponsor's, and the other way round (owner, 2026-12-28)
     'cro': {'cro', 'pi', 'crc'},
-    'smo': {'pi', 'crc'},
-    'site': {'pi', 'crc'},
+    'smo': {'smo', 'pi', 'crc'},              # a second person in the office too (owner, 2026-12-29)
+    'site': {'site', 'pi', 'crc'},
 }
 INVITING_ROLES = ('pi', 'crc', 'sponsor', 'cro', 'smo', 'site')
 

@@ -206,6 +206,31 @@ NOTES = {
     "visit_instance.comment_add": "A comment was added to a visit.",
     "visit_instance.task_complete": "A task of a visit was completed.", "visit_instance.task_reopen": "A task of a visit was opened again.",
 }
+#: Notes stored in the words of the program, said for a reader (2026-12-29). What is stored never changes.
+PLAIN = [(re.compile(pattern), words) for pattern, words in (
+    (r"^(Signed in successfully|Revoked refresh-token family: .*)$", ""),       # the title says it all
+    (r"^Refresh-token reuse detected; .*$", "An old sign-in was used again, so it was ended"),
+    (r"^Granted org-admin to (\S+) in .+$", r"\1 is an administrator now"),
+    (r"^Removed org-admin from (\S+) in .+$", r"\1 is no longer an administrator"),
+    (r"^Archived trial (.+) for .+$", r"\1 was archived"),
+    (r"^Unarchived trial (.+) for .+$", r"\1 is active again"),
+    (r"^Answered (\d+) protocol-brief question\(s\)$", r"Questions answered: \1"),
+    (r"^Started protocol-brief analysis of (.+)$", r"Reading of \1 started"),
+    (r"^Uploaded (.+) \(\d+ bytes, scope \w+\)$", r"Uploaded \1"),
+    (r"^(Invited .+ as )pi\b", r"\1PI"), (r"^(Invited .+ as )crc\b", r"\1coordinator"),
+    (r"^(Invited .+ as )(site|smo)$", r"\1office staff"),
+)]
+
+
+def plain(detail: str) -> str:
+    for pattern, words in PLAIN:
+        detail = pattern.sub(words, detail)
+    if detail.startswith("Generated ") and " report (" in detail:
+        kind, _, rest = detail[len("Generated "):].partition(" ")
+        detail = f"{kind.replace('-', ' ').capitalize()}, {rest.replace(' report (', ', ').rstrip(')')}"
+    return detail
+
+
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 
@@ -383,6 +408,7 @@ async def present_rows(db: Any, can_access_patient: Callable[..., Any], user: di
         if detail and action in NOTES:
             detail = "The patient accepted the invitation and joined the study." if action == "patient.enroll" and r.get("role") == "patient" \
                 else NOTES[action]
+        detail = plain(detail)
         # The phone and address are the person's own; other organizations never see them.
         near = own or kind in ("admin", "hospital") or (kind == "network" and (r.get("org") or "") == (user.get("organization") or "").strip())
         return {

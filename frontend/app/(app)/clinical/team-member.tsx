@@ -60,7 +60,7 @@ type TeamPayload = Member[] | {
 };
 
 const ROLE: Record<string, string> = {
-  pi: "Principal Investigator", crc: "Study Coordinator", sponsor: "Sponsor", cro: "CRO", smo: "SMO", site: "Site team",
+  pi: "Principal Investigator", crc: "Study Coordinator", sponsor: "Sponsor", cro: "CRO", smo: "Office staff", site: "Office staff",
 };
 
 /** Digits, with a leading + kept: cutting a saved +91 number to 10 digits would change it. */

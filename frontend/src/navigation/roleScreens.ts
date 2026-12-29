@@ -30,6 +30,8 @@ export function mayOpen({ role, org_admin }: Person, group?: string, screen?: st
   if (group === "clinical" && screen === "invited-patients") return role === "pi" || role === "crc";
   // A PI or coordinator asks the administrator to invite somebody; an administrator sends the invitation.
   if (group === "clinical" && screen === "invite-member") return Boolean(org_admin) || role === "pi" || role === "crc";
+  // "Needs your action" of a hospital's or SMO's office.
+  if (group === "clinical" && screen === "to-do") return Boolean(org_admin) && (role === "site" || role === "smo");
   // Organization Members is for administrators, opened from Me (owner, 2026-12-28).
   if (group === "clinical" && (screen === "team" || screen === "team-member")) return Boolean(org_admin);
   // At a hospital and an SMO only an administrator adds patients.

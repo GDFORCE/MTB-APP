@@ -8,8 +8,9 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Path, Circle } from "react-native-svg";
 import {
-  Bell, Sun, Users, FileText, Stethoscope, ArrowUpRight, ChevronRight, FilePlus2, UserPlus,
+  ArrowLeftRight, Bell, Sun, Users, FileText, Stethoscope, ArrowUpRight, ChevronRight, FilePlus2, UserPlus,
   ListTodo, AlertTriangle, ClipboardCheck, Home, Calendar as CalIcon, X, CheckCircle2,
+  UserRound,
 } from "lucide-react-native";
 import { useAuth } from "@/src/auth/AuthContext";
 import { api } from "@/src/api/client";
@@ -30,6 +31,13 @@ import {
 import { shortDay, weekStrip, weekSummary } from "@/src/features/clinical/weekStrip";
 import { endsStudy } from "@/src/features/clinical/crcHome";
 import { greetName } from "@/src/features/clinical/greeting";
+import { AdminTag, isAlsoAdmin } from "@/src/components/AdminTag";
+import { WeekByTrial } from "@/src/features/clinical/components/WeekByTrial";
+import { OfficeWorkBlock } from "@/src/features/clinical/components/OfficeWorkBlock";
+import { countOf, type OfficeWork } from "@/src/features/clinical/officeWork";
+import type { NearVisit } from "@/src/features/clinical/weekByTrial";
+import { useCalendarSettings } from "@/src/hooks/use-calendar-settings";
+import { consoleRouteForType } from "@/src/components/org-admin-kit";
 import { trialStatus } from "@/src/features/clinical/trialFilters";
 import { attentionRows, AttentionRow } from "@/src/features/clinical/attention";
 import { NotSaid, useReason } from "@/src/features/brief/ReasonPopup";
@@ -88,9 +96,15 @@ export default function PiDashboard() {
   const [upcomingVisits, setUpcomingVisits] = useState<TeamVisit[]>([]);
   // A hospital's or SMO's next visits, by subject number.
   const [nextVisits, setNextVisits] = useState<NextVisit[]>([]);
+  // Its visits of the days around today, for "This week" by trial.
+  const [nearVisits, setNearVisits] = useState<NearVisit[]>([]);
+  // What waits for the administrator of a hospital or SMO, apart from the visits.
+  const [toDo, setToDo] = useState<OfficeWork[]>([]);
+  const { weekStartsOn } = useCalendarSettings();
   // How many visits each day of the week strip has.
   const [dayCounts, setDayCounts] = useState<Record<string, number>>({});
   const [siteCount, setSiteCount] = useState(0);
+  const [piCount, setPiCount] = useState(0);
   // A hospital's or SMO's visits of today, for the ring.
   const [hospitalToday, setHospitalToday] = useState<{ total: number; completed: number; pending: number; overdue: number } | null>(null);
   // Until one answer has come there is nothing to say: a failed first load is not "0 trials, 0 overdue".
@@ -115,7 +129,9 @@ export default function PiDashboard() {
       setHospitalTasks(Array.isArray(data.attention) ? data.attention : null);
       setTasks(Array.isArray(data.tasks) ? data.tasks : []);
       setNextVisits(Array.isArray(data.next_visits) ? data.next_visits : []);
+      setNearVisits(Array.isArray(data.near_visits) ? data.near_visits : []);
       setHospitalToday(data.today || null);
+      setToDo(Array.isArray(data.to_do) ? data.to_do : []);
     } else {
       setDashboard(data);
       setTrials(Array.isArray(data.trials) ? data.trials : []);
@@ -127,6 +143,7 @@ export default function PiDashboard() {
     setAccessTasks(Array.isArray(data.access_tasks) ? data.access_tasks : []);
     setSiteCount(Number(data.totals?.sites || 0));
     setSmoSponsorCount(Number(data.totals?.sponsors || 0));
+    setPiCount(Number(data.totals?.pis || 0));
     setLoaded(true);
   }, [isSmo]);
 
@@ -163,7 +180,7 @@ export default function PiDashboard() {
   }, [trials]);
   // PI review queue = trials awaiting schedule sign-off (server type schedule_review).
   const reviews = useMemo(() => tasks.filter(t => t.type === "schedule_review"), [tasks]);
-  const attention = useMemo(() => attentionRows([...(isSmo ? hospitalTasks || [] : tasks), ...accessTasks]), [accessTasks, hospitalTasks, isSmo, tasks]);
+  const attention = useMemo(() => attentionRows([...(isSmo ? hospitalTasks || [] : tasks), ...accessTasks.filter((t) => !isSmo || t.type !== "team_request")]), [accessTasks, hospitalTasks, isSmo, tasks]);
   const sponsorCount = useMemo(
     () => isSmo ? smoSponsorCount : (dashboard?.totals.sponsors
       ?? new Set(trials.map((t: any) => t.sponsor_name).filter(Boolean)).size),
@@ -274,7 +291,10 @@ export default function PiDashboard() {
           <SafeAreaView edges={["top"]}>
             <View style={pi.heroTop}>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text maxFontSizeMultiplier={1.15} style={pi.eyebrowLight}>{user?.role === "site" ? "SITE · OPERATIONS" : isSmo ? "SMO · SITE MANAGEMENT" : "PRINCIPAL INVESTIGATOR"}</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                  <Text maxFontSizeMultiplier={1.15} numberOfLines={1} style={[pi.eyebrowLight, isAlsoAdmin(user) && { flexShrink: 1, letterSpacing: 0.5 }]}>{user?.role === "site" ? "SITE · OPERATIONS" : isSmo ? "SMO · SITE MANAGEMENT" : "PRINCIPAL INVESTIGATOR"}</Text>
+                  {isAlsoAdmin(user) && <AdminTag onDark />}
+                </View>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 }}>
                   <Text maxFontSizeMultiplier={1.15} style={pi.heroTitle}>{firstName ? `Hi, ${firstName}` : "Hello"}</Text>
                   <Sun size={20} color="rgba(255,255,255,0.80)" />
@@ -293,20 +313,21 @@ export default function PiDashboard() {
             </View>
             <MessageAnchor />
             <View style={pi.dayDeck}>
-              <Ring value={dayProgress} size={84} stroke={7}>
+              {/* Today's visits of their own: an office has none, so it has no circle (owner, 2026-12-29). */}
+              {!isSmo && <Ring value={dayProgress} size={84} stroke={7}>
                 <Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 22, lineHeight: 24, fontVariant: ["tabular-nums"] }}>
                   {blank ? "–" : `${completedToday}/${totalToday}`}
                 </Text>
                 <Text style={{ color: "rgba(255,255,255,0.70)", fontSize: 8, fontWeight: "700", letterSpacing: 1.4, marginTop: 2 }}>
                   VISITS
                 </Text>
-              </Ring>
-              <View style={{ flex: 1, minWidth: 0, marginLeft: 16 }}>
+              </Ring>}
+              <View style={{ flex: 1, minWidth: 0, marginLeft: isSmo ? 0 : 16 }}>
                 <Text maxFontSizeMultiplier={1.15} style={pi.eyebrowLight}>{todayLabel.toUpperCase()}</Text>
-                <Text maxFontSizeMultiplier={1.15} style={pi.heroSubtitle}>{isSmo ? "Your network today" : "Your review queue"}</Text>
+                <Text maxFontSizeMultiplier={1.15} style={pi.heroSubtitle}>{user?.role === "site" ? "Your hospital today" : isSmo ? "Your network today" : "Your review queue"}</Text>
                 <View style={{ flexDirection: "row", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-                  <View style={pi.heroChip}><ListTodo size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : (hospitalToday?.pending ?? dashboard?.today.pending ?? 0)} pending</Text></View>
-                  <View style={[pi.heroChip, !blank && overdueCount > 0 && { backgroundColor: "rgba(194,48,48,0.30)" }]}>
+                  <View style={pi.heroChip}><ListTodo size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : (hospitalToday?.pending ?? dashboard?.today.pending ?? 0)} {isSmo ? "left today" : "pending"}</Text></View>
+                  <View style={[pi.heroChip, !blank && !isSmo && overdueCount > 0 && { backgroundColor: "rgba(194,48,48,0.30)" }]}>
                     <AlertTriangle size={13} color={C.primaryFg} /><Text maxFontSizeMultiplier={1.15} style={pi.heroChipText}>{blank ? "–" : overdueCount} overdue</Text>
                   </View>
                 </View>
@@ -322,8 +343,20 @@ export default function PiDashboard() {
             <Stat compact icon={FileText} iconColor={C.info} iconBg="rgba(45,108,181,0.12)" glow="rgba(45,108,181,0.20)" value={blank ? null : trials.length} label="Total Trials" onPress={() => router.push("/(app)/clinical/my-trials")} />
             <Stat compact icon={Stethoscope} iconColor={C.accent} iconBg="rgba(11,128,116,0.15)" glow="rgba(11,128,116,0.20)" value={blank ? null : sponsorCount} label="Sponsors" onPress={() => router.push("/(app)/clinical/sponsors")} />
             <Stat compact icon={Users} iconColor={C.violet} iconBg="rgba(94,77,178,0.12)" glow="rgba(94,77,178,0.20)" value={blank ? null : patients.length} label="Patients" onPress={() => router.push("/(app)/clinical/patients")} />
-            <Stat compact icon={Home} iconColor={C.success} iconBg="rgba(30,122,70,0.14)" glow="rgba(30,122,70,0.18)" value={blank ? null : siteTotal} label="Sites" onPress={() => router.push("/(app)/clinical/sites")} />
+            {/* A hospital is one site: its last number is its PIs. An SMO and a PI see their hospitals (owner, 2026-12-29). */}
+            {user?.role === "site" ? <Stat compact icon={UserRound} iconColor={C.success} iconBg="rgba(30,122,70,0.14)" glow="rgba(30,122,70,0.18)" value={blank ? null : piCount} label="PIs" onPress={() => router.push("/(app)/site/pis" as never)} />
+              : <Stat compact icon={Home} iconColor={C.success} iconBg="rgba(30,122,70,0.14)" glow="rgba(30,122,70,0.18)" value={blank ? null : siteTotal} label="Sites" onPress={() => router.push("/(app)/clinical/sites")} />}
           </DashboardReveal>
+
+          {/* What only the administrator can do; gone when nothing waits. */}
+          {!loading && isSmo && toDo.length > 0 && <>
+            <Section label="NEEDS YOUR ACTION" action={
+              <Pressable testID="to-do-see-all" accessibilityRole="button" hitSlop={12} onPress={() => router.push("/(app)/clinical/to-do" as never)}>
+                <Text style={{ color: C.info, fontSize: 13, fontWeight: "700" }}>See all {countOf(toDo)}</Text>
+              </Pressable>
+            } />
+            <OfficeWorkBlock rows={toDo} onOpen={() => router.push("/(app)/clinical/to-do" as never)} />
+          </>}
 
           {/* Needs attention: the 3 most urgent patients; "See all" has the rest */}
           {(loading || (isSmo ? hospitalTasks : dashboard)) && (
@@ -339,16 +372,20 @@ export default function PiDashboard() {
 
           {/* Quick actions */}
           {(!isSmo || user?.org_admin) && <><Section label="QUICK ACTIONS" />
-          <View style={{ flexDirection: "row", gap: 10 }}>
+          <View style={{ flexDirection: "row", gap: isSmo ? 8 : 10 }}>
+            {isSmo && <QA icon={UserPlus} bg={C.info} iconColor="#FFFFFF" label="Invite staff" onPress={() => router.push("/(app)/clinical/invite-member")} testID="qa-invite-staff" />}
             {(isSmo ? user?.org_admin : loading || dashboard?.capabilities.can_create_trial) && <QA
               icon={FilePlus2}
               bg={C.info}
+              gradient={isSmo}
               iconColor="#FFFFFF"
               label="New Trial"
               onPress={() => router.push("/(app)/sponsor/add-trial")}
               testID="qa-new-trial"
             />}
-            {(isSmo || loading || dashboard?.capabilities.can_add_patient) && <QA icon={UserPlus} gradient label="Add Patient" onPress={() => router.push("/(app)/clinical/add-patient")} testID="qa-add-patient" />}
+            {(isSmo || loading || dashboard?.capabilities.can_add_patient) && <QA icon={isSmo ? Users : UserPlus} gradient={!isSmo} bg={C.accent} iconColor="#FFFFFF" label="Add Patient" onPress={() => router.push("/(app)/clinical/add-patient")} testID="qa-add-patient" />}
+            {/* Members: "Move patients" stands at each person there. */}
+            {isSmo && <QA icon={ArrowLeftRight} bg={C.violet} iconColor="#FFFFFF" label="Move patients" onPress={() => router.push({ pathname: consoleRouteForType(navRole), params: { tab: "team" } } as any)} testID="qa-move-patients" />}
           </View></>}
 
           {(loading || loaded) && <>
@@ -357,7 +394,10 @@ export default function PiDashboard() {
               <Text style={{ color: C.info, fontSize: 13, fontWeight: "700" }}>View week</Text>
             </Pressable>
           } />
-          <WeekLoadChart counts={dayCounts} />
+          {isSmo ? <WeekByTrial visits={nearVisits} today={todayIso} startsOn={weekStartsOn} loading={blank}
+            onTrial={(id) => router.push({ pathname: "/(app)/clinical/trial-summary", params: { id } })}
+            onAll={() => router.push({ pathname: "/(app)/clinical/team-calendar", params: { role: navRole, initialView: "week" } } as any)} />
+            : <WeekLoadChart counts={dayCounts} />}
 
           {/* Upcoming visits */}
           <Section label="UPCOMING VISITS" action={

@@ -89,6 +89,10 @@ def test_the_hospitals_of_an_smo_are_apart(w):
         assert await names(w.south_pi, w.abc) == {"south.pdf": "own"}
         for who in (w.smo_admin, w.smo_office):
             assert await names(who, w.abc) == {"north.pdf": "own", "south.pdf": "own"}
+        # What the office uploads is for all its hospitals.
+        await up(w.smo_admin, w.abc, "office.pdf")
+        assert await names(w.north_crc, w.abc) == {"north.pdf": "own", "office.pdf": "own"}
+        assert await names(w.south_pi, w.abc) == {"south.pdf": "own", "office.pdf": "own"}
         assert await names(w.apollo_pi, w.abc) == {}
         # In a trial a hospital added itself, too.
         await up(w.apollo_pi, w.own, "apollo.pdf")

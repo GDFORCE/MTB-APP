@@ -143,7 +143,8 @@ export default function AddPatient() {
         const open = (r.data as Trial[]).filter((trial) => trial.access !== "view" && takesNewPatients(trial))
           .sort((a, b) => Number(b.id === requestedTrialId) - Number(a.id === requestedTrialId));   // the one it was opened from first
         setTrials(open);
-        if (open.length) setTrialId(open[0].id);
+        // Never the first of several by itself: a patient would land in the wrong trial unnoticed (2026-12-29).
+        if (open.length === 1 || open[0]?.id === requestedTrialId) setTrialId(open[0]?.id ?? null);
       } catch (e) { if (alive) { setError(errorText(e, "Couldn't load trials. Go back and try again.")); setTrialsFailed(true); } }
       finally { if (alive) setTrialsLoading(false); }
     })();

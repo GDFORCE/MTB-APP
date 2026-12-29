@@ -143,8 +143,8 @@ function EditProfile() {
           cro: "CRO",
           pi: "PI",
           crc: "Research Team",
-          smo: "SMO",
-          site: "Site Admin",
+          smo: me.org_admin ? "SMO" : "Office staff",
+          site: me.org_admin ? "Site Admin" : "Office staff",
         } as Record<string, string>)[me.role] || me.role || "Member";
         setEntity(e => ({ ...e, orgName: me.organization || "—", role }));
         if (me.organization) {
@@ -318,7 +318,7 @@ function EditProfile() {
             <View style={[p.editCard, { marginTop: 14 }]}>
               <View style={p.editSectionHead}>
                 <View style={[p.editSectionIcon, { backgroundColor: colors.accent + "18" }]}><Building2 size={16} color={colors.accent} /></View>
-                <View><Eyebrow color={colors.accent}>ORGANIZATION</Eyebrow><Small style={{ marginTop: 1 }}>Checked by MyTrialBoard. Send a request to change it.</Small></View>
+                <View style={{ flex: 1, minWidth: 0 }}><Eyebrow color={colors.accent}>ORGANIZATION</Eyebrow><Small style={{ marginTop: 1 }}>Checked by MyTrialBoard. Send a request to change it.</Small></View>
               </View>
               {[
                 { label: "Entity Type", val: entity.type },

@@ -2,7 +2,7 @@
 
 * the protocol and the files of the trial's sponsor or CRO: everyone who may open the trial;
 * a hospital's or SMO's file: that organization and the trial's sponsor and CRO. Inside an SMO, PIs and CRCs see the files
-  of the hospitals they work at; its administrator and office see all of them. The same in a trial a hospital added itself;
+  of the hospitals they work at and of the SMO's office; its administrator and office see all of them. The same in a trial a hospital added itself;
 * an organization or person who may only look at the trial: the protocol and the sponsor's files;
 * an MTB administrator: every file.
 
@@ -75,7 +75,8 @@ async def visible(db: Any, user: dict, trial: dict, rows: List[dict], *, works: 
         elif by is None:
             said = {"audience": OWN} if row.get("owner_id") == user["id"] else None
         else:
-            here = every_site or not (by["sites"] or me["sites"]) or bool(set(by["sites"]) & set(me["sites"]))
+            # A file of the SMO's own office is for all its hospitals, as the page says when it is uploaded (2026-12-29).
+            here = every_site or not by["sites"] or bool(set(by["sites"]) & set(me["sites"]))
             said = {"audience": OWN} if same and of_org and (here or row.get("owner_id") == user["id"]) else None
         if said:
             out.append({**{k: v for k, v in row.items() if k not in INTERNAL}, **said})

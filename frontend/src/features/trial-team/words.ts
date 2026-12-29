@@ -24,7 +24,7 @@ export type Candidates = {
   invite: "send" | "ask" | "none"; administrator: string;
 };
 
-export const roleWord = (role: string) => ({ pi: "Principal Investigator", crc: "Study Coordinator", cro: "CRO", smo: "SMO", site: "Site team" }[role] || "Sponsor");
+export const roleWord = (role: string) => ({ pi: "Principal Investigator", crc: "Study Coordinator", cro: "CRO", smo: "Office staff", site: "Office staff" }[role] || "Sponsor");
 export const roleShort = (role: string) => ({ pi: "PI", crc: "CRC", cro: "CRO", smo: "SMO", site: "Site" }[role] || "Sponsor");
 
 /** Under a name in the sheet: "Study Coordinator · North Clinic · invited, not joined yet". */

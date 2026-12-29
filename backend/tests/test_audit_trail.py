@@ -327,3 +327,23 @@ def test_a_patient_in_two_studies_has_the_number_of_the_study_it_is_about(world)
         finally:
             await server.db.patients.delete_one({"id": other["id"]})
     run(flow())
+
+
+def test_notes_are_said_in_plain_words():
+    """What is stored stays; the reader gets no words of the program (2026-12-29)."""
+    import audit_trail
+    for stored, said in (
+            ("Granted org-admin to a.b@x.in in Care Hospital", "a.b@x.in is an administrator now"),
+            ("Removed org-admin from a.b@x.in in Care Hospital", "a.b@x.in is no longer an administrator"),
+            ("Archived trial HOS-310 for Care Hospital", "HOS-310 was archived"), ("Unarchived trial HOS-310 for Care", "HOS-310 is active again"),
+            ("Uploaded Study manual.pdf (44 bytes, scope trial)", "Uploaded Study manual.pdf"),
+            ("Generated visit-list PDF report (87 rows)", "Visit list, PDF, 87 rows"),
+            ("Invited a@x.in to Care as crc, for ABC-101", "Invited a@x.in to Care as coordinator, for ABC-101"),
+            ("Created trial ABC-101", "Created trial ABC-101")):
+        assert audit_trail.plain(stored) == said
+    assert audit_trail.plain("Revoked refresh-token family: user logout") == audit_trail.plain("Signed in successfully") == ""
+
+
+def test_the_circle_of_a_person_leaves_out_the_title():
+    for name, letters in (("Dr. Kiran Das", "KD"), ("Dr Lila Bose", "LB"), ("Priya Shah", "PS"), ("Prof. Rao", "R"), ("", "U")):
+        assert server.staff_initials(name) == letters

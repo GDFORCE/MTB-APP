@@ -17,6 +17,7 @@ import { OfflineSign } from "@/src/components/OfflineSign";
 import { MessageAnchor } from "@/src/components/MessageLayer";
 import { useAvatarUpload } from "@/src/hooks/use-avatar-upload";
 import { AvatarPickerSheet } from "@/src/components/AvatarPickerSheet";
+import { AdminTag, isAlsoAdmin } from "@/src/components/AdminTag";
 import { fetchFileUri } from "@/src/lib/upload";
 import { consoleRouteForType } from "@/src/components/org-admin-kit";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
@@ -69,7 +70,7 @@ export default function ClinicalProfile() {
   const isSmo = user.role === "smo";
   const isSite = user.role === "site";
   const navRole = isCrc ? "crc" : isSite ? "site" : isSmo ? "smo" : "pi";
-  const designation = isPi ? "Principal Investigator" : isSmo ? "SMO Operations" : isSite ? "Site Administrator" : "Clinical Research Coordinator";
+  const designation = isPi ? "Principal Investigator" : (isSmo || isSite) && !user.org_admin ? "Office staff" : isSmo ? "SMO Operations" : isSite ? "Site Administrator" : "Clinical Research Coordinator";
   const roleLabel = isPi ? "PRINCIPAL INVESTIGATOR" : isSmo ? "SMO" : isSite ? "SITE" : "RESEARCH TEAM";
   // What the organization is: an SMO's PI works for an SMO, not for a hospital.
   const entity = TYPE_LABEL[organization.type || ""] || TYPE_LABEL[user.role] || (loading ? "—" : "Site / Hospital");
@@ -118,7 +119,7 @@ export default function ClinicalProfile() {
               {avatar.avatarBusy ? <ActivityIndicator size="small" color={colors.primary} /> : <Camera size={13} color={colors.mutedFg} />}
             </Pressable>
           </View>
-          <Text style={s.name}>{user.full_name}</Text><View style={s.designation}><Text style={s.designationText}>{designation}</Text></View>
+          <Text style={s.name}>{user.full_name}</Text><View style={s.jobs}><View style={[s.designation, { marginTop: 0 }]}><Text style={s.designationText}>{designation}</Text></View>{isAlsoAdmin(user) ? <AdminTag /> : null}</View>
           {avatar.avatarErr ? <Text style={s.avatarErrText}>{avatar.avatarErr}</Text> : null}
         </View>
 
@@ -132,7 +133,7 @@ export default function ClinicalProfile() {
           ] as { label: string; value: string; mark?: "phone" | "email" }[]).map((row, index) => <View key={row.label} style={[s.detailRow, index > 0 && s.detailBorder]}><View style={s.detailLabelRow}><Text style={s.detailLabel}>{row.label}</Text>{row.mark && <ContactMark field={row.mark} />}</View><Text style={s.detailValue}>{row.value}</Text></View>)}
         </View>
 
-        {sections.map(section => <View key={section.title} style={s.section}><Text style={s.sectionTitle}>{section.title}</Text><View style={s.menu}>{section.rows.map((row, index) => { const Icon = row.icon; return <Pressable key={row.label} onPress={() => router.push(row.route as never)} style={({ pressed }) => [s.menuRow, index > 0 && s.menuBorder, pressed && s.menuPressed]}><View style={s.menuIcon}><Icon size={17} color={colors.mutedFg} /></View><Text style={s.menuLabel}>{row.label}</Text><ChevronRight size={17} color={colors.border} /></Pressable>; })}</View>{section.title === "ACCOUNT" && <FingerprintSwitch />}</View>)}
+        {sections.filter(section => section.rows.length).map(section => <View key={section.title} style={s.section}><Text style={s.sectionTitle}>{section.title}</Text><View style={s.menu}>{section.rows.map((row, index) => { const Icon = row.icon; return <Pressable key={row.label} onPress={() => router.push(row.route as never)} style={({ pressed }) => [s.menuRow, index > 0 && s.menuBorder, pressed && s.menuPressed]}><View style={s.menuIcon}><Icon size={17} color={colors.mutedFg} /></View><Text style={s.menuLabel}>{row.label}</Text><ChevronRight size={17} color={colors.border} /></Pressable>; })}</View>{section.title === "ACCOUNT" && <FingerprintSwitch />}</View>)}
 
         <Pressable testID="sign-out" accessibilityRole="button" onPress={() => setConfirmSignOut(true)} style={({ pressed }) => [s.logout, pressed && s.menuPressed]}><LogOut size={17} color={colors.destructive} /><Text style={s.logoutText}>Sign Out</Text></Pressable>
       </ScrollView>
@@ -167,7 +168,7 @@ const s = StyleSheet.create({
   content: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 30 }, profileHeader: { alignItems: "center", marginBottom: 20 }, avatarWrap: { width: 76, height: 80, marginBottom: 7 },
   avatar: { width: 72, height: 72, borderRadius: 36, alignItems: "center", justifyContent: "center", backgroundColor: colors.primaryDeep }, avatarText: { color: colors.white, fontFamily: fonts.bold, fontSize: 20 },
   cameraBadge: { position: "absolute", right: 0, bottom: 4, width: 26, height: 26, borderRadius: 13, alignItems: "center", justifyContent: "center", backgroundColor: colors.card, borderWidth: 1, borderColor: colors.border, ...shadows.sm },
-  name: { color: colors.foreground, fontFamily: fonts.bold, fontSize: 18 }, designation: { marginTop: 5, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, backgroundColor: colors.info + "18" }, designationText: { color: colors.info, fontFamily: fonts.semibold, fontSize: 10 }, avatarErrText: { marginTop: 8, color: colors.destructive, fontFamily: fonts.regular, fontSize: 10.5, textAlign: "center" },
+  name: { color: colors.foreground, fontFamily: fonts.bold, fontSize: 18 }, jobs: { marginTop: 5, flexDirection: "row", alignItems: "center", gap: 6 }, designation: { marginTop: 5, paddingHorizontal: 12, paddingVertical: 5, borderRadius: 999, backgroundColor: colors.info + "18" }, designationText: { color: colors.info, fontFamily: fonts.semibold, fontSize: 10 }, avatarErrText: { marginTop: 8, color: colors.destructive, fontFamily: fonts.regular, fontSize: 10.5, textAlign: "center" },
   details: { paddingHorizontal: 16, paddingVertical: 7, borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, ...shadows.sm }, detailRow: { paddingVertical: 9 }, detailBorder: { borderTopWidth: 1, borderTopColor: colors.border + "99" }, detailLabelRow: { flexDirection: "row", alignItems: "center", gap: 4 }, detailLabel: { color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 11 }, detailValue: { color: colors.foreground, fontFamily: fonts.medium, fontSize: 13, marginTop: 2 },
   section: { marginTop: 18 }, sectionTitle: { color: colors.mutedFg, fontFamily: fonts.bold, fontSize: 9, letterSpacing: 1.2, marginBottom: 7, marginLeft: 4 }, menu: { overflow: "hidden", borderRadius: 18, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card, ...shadows.sm }, menuRow: { minHeight: 51, paddingHorizontal: 13, flexDirection: "row", alignItems: "center", gap: 10 }, menuBorder: { borderTopWidth: 1, borderTopColor: colors.border }, menuPressed: { opacity: 0.65 }, menuIcon: { width: 30, height: 30, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface }, menuLabel: { flex: 1, color: colors.foreground, fontFamily: fonts.medium, fontSize: 13 },
   logout: { marginTop: 20, minHeight: 50, borderRadius: 18, borderWidth: 1, borderColor: colors.destructive + "45", backgroundColor: colors.card, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 }, logoutText: { color: colors.destructive, fontFamily: fonts.bold, fontSize: 13 }, pressed: { opacity: 0.7 },

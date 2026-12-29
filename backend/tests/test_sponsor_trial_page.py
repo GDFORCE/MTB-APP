@@ -103,3 +103,17 @@ def test_the_sponsors_audit_trail_holds_only_its_own_people(w):
         # Nothing is lost: each hospital's administrator still reads what their own people did.
         assert {i["who"] for i in (await get("entries", "apollo_admin"))["items"]} == {w.apollo_pi["full_name"]}
     run(go())
+
+
+def test_a_pi_without_patients_stands_there_as_their_account_says(w):
+    """Until 2026-12-29 the page kept the name, email and phone typed when the hospital was added; Home had the new ones."""
+    async def go():
+        await db.org_sites.insert_one({
+            "id": f"new-{w.run_id}", "org_id": w.orgs["pharma"]["id"], "name": w.name("looker"), "status": "active", "trial_ids": [w.abc["id"]],
+            "user_id": w.looker_pi["id"], "pi_name": "Dr Old Name", "pi_email": "old@example.com", "pi_phone": "1", "created_by": w.sponsor["id"]})
+        got = await page(w, "sponsor")
+        [site] = [s for s in got["recruitment"]["sites"] if s["name"] == w.name("looker")]
+        assert (site["pi_name"], site["pi_email"], site["pi_phone"]) == (w.looker_pi["full_name"], w.looker_pi["email"], "1")
+        assert w.looker_pi["full_name"] in [p["name"] for p in got["team"]] and "Dr Old Name" not in str(got)
+        await db.org_sites.delete_one({"id": f"new-{w.run_id}"})
+    run(go())

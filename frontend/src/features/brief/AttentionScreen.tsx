@@ -10,6 +10,7 @@ import { colors, fonts, spacing } from "@/src/theme/tokens";
 import { api } from "@/src/api/client";
 import { useAuth } from "@/src/auth/AuthContext";
 import type { ClinicalDashboardTask } from "@/src/features/clinical/dashboard";
+import { trialLine } from "@/src/features/clinical/attention";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { TabHeader } from "@/src/features/clinical/components/TabHeader";
 import { deviceToday } from "./recordApi";
@@ -73,7 +74,7 @@ export default function AttentionScreen() {
       ]);
       setError("");      // only now: while it is asked again, the page never says that nothing needs attention
       setData(r?.data ?? { asOf: deviceToday(), patients: [], checked: 0 });
-      setAsked((a.data || []).filter((x) => x.type === "team_request"));
+      setAsked((a.data || []).filter((x) => staff && x.type === "team_request"));      // an office has them under "Needs your action"
       setReplaced((a.data || []).filter((x) => x.type === "schedule_confirm"));
       setOthers((a.data || []).filter((x) => x.type === "ownership_transfer"));
       setOlder((t.data || []).filter((x) => (!staff || x.source !== "brief") && x.patient_id));
@@ -103,9 +104,9 @@ export default function AttentionScreen() {
         when: d.askedAt ? `Asked at ${d.askedAt}` : "", color: AMBER, order: 0, target: { ...sheet, input: d.input, inputName: d.name } }));
     }
     for (const t of older) {
-      const item = { key: t.id, patientId: t.patient_id!, patient: t.subtitle, what: t.visit_name || t.title, readOnly: !staff, pi: staff ? t.pi_name : "",
+      const item = { key: t.id, patientId: t.patient_id!, patient: staff ? t.subtitle : `Patient ${t.subtitle}`, what: t.visit_name || t.title, readOnly: !staff, pi: staff ? t.pi_name : "",
         older: t.visit_instance_id ? olderVisit(t, t.subtitle) : undefined,
-        under: staff ? "" : [t.pi_name || "No PI", t.trial_name].filter(Boolean).join(" · ") };
+        under: staff ? "" : [trialLine(t), t.pi_name || "No PI yet"].filter(Boolean).join(" · ") };
       if (t.type === "overdue_visit") overdue.push({ ...item, when: `${t.days_overdue || 1} day${t.days_overdue === 1 || !t.days_overdue ? "" : "s"} late`, color: RED, order: -(t.days_overdue || 1) });
       else if (t.type === "window_closes_today") today.push({ ...item, when: "Last day today", color: RED, order: 0 });
       else if (t.type === "visit_today") today.push({ ...item, when: t.due_label === "Window open" ? "Window open" : "Today", color: t.due_label === "Window open" ? GREY : BLUE, order: t.due_label === "Window open" ? 2 : 1 });
@@ -126,7 +127,7 @@ export default function AttentionScreen() {
 
   return (
     <ScreenContainer>
-      {crc ? <TabHeader title="Needs Attention" />
+      {crc || !staff ? <TabHeader title="Needs Attention" />
         : <ScreenHeader eyebrow={total ? [count(total, "item"), patients ? count(patients, "patient") : ""].filter(Boolean).join(" · ") : "Clinical"} title="Needs Attention" />}
       {loading ? (
         <View style={styles.center}>
@@ -156,8 +157,8 @@ export default function AttentionScreen() {
           {groups.filter((g) => g.items.length).map((g) => (
             <View key={g.id} style={styles.card}>
               <View style={styles.head}>
-                <Text style={[styles.label, { color: g.tint }]}>{g.label}</Text>
-                <View style={[styles.badge, { backgroundColor: g.tint }]}><Text style={styles.badgeText}>{g.items.length}</Text></View>
+                <Text style={[styles.label, staff ? { color: g.tint } : small.label]}>{g.label}</Text>
+                {staff ? <View style={[styles.badge, { backgroundColor: g.tint }]}><Text style={styles.badgeText}>{g.items.length}</Text></View> : <Text style={small.count}>{g.items.length}</Text>}
               </View>
               {(all[g.id] ? g.items : g.items.slice(0, SHOWN)).map((item) => (
                 <Pressable
@@ -167,15 +168,22 @@ export default function AttentionScreen() {
                   accessibilityRole={item.readOnly ? "text" : "button"}
                   accessibilityLabel={`${item.readOnly ? "" : `${g.action}: `}${item.patient}, ${item.what}, ${item.when}`}
                   onPress={() => item.target ? setTarget(item.target) : item.older ? setOlderTarget(item.older) : openPatient(item.patientId, false)}
-                  style={({ pressed }) => [styles.row, pressed && { backgroundColor: colors.background }]}
+                  style={({ pressed }) => [styles.row, item.readOnly && small.row, pressed && { backgroundColor: colors.background }]}
                 >
-                  <View style={{ flex: 1, minWidth: 0 }}>
+                  {item.readOnly ? <View style={{ flex: 1, minWidth: 0 }}>
+                    <View style={small.top}>
+                      <Text style={small.patient} numberOfLines={1}>{item.patient}</Text>
+                      <Text style={[small.when, item.color === RED && { color: RED }]}>{item.when}</Text>
+                    </View>
+                    <Text style={small.what}>{item.what}</Text>
+                    <Text style={small.what}>{item.under}</Text>
+                  </View> : <View style={{ flex: 1, minWidth: 0 }}>
                     <Text style={styles.patient}>{item.patient}</Text>
                     <Text style={styles.what}>{item.what}</Text>
                     {!!item.when && <Text style={[styles.when, { color: item.color }]}>{item.when}</Text>}
                     {!!item.under && <Text style={styles.under} numberOfLines={1}>{item.under}</Text>}
                     {!!item.pi && <Text style={styles.under}>{`PI: ${item.pi}`}</Text>}
-                  </View>
+                  </View>}
                   {!item.readOnly && <View style={[styles.button, { backgroundColor: `${g.tint}14` }]}><Text style={[styles.buttonText, { color: g.tint }]}>{g.action}</Text></View>}
                 </Pressable>
               ))}
@@ -227,6 +235,7 @@ export default function AttentionScreen() {
         </ScrollView>
       )}
       {crc && <PiBottomNav active="actions" calendarRole="crc" role="crc" />}
+      {!staff && <PiBottomNav active="dashboard" calendarRole={user?.role === "site" ? "site" : "smo"} role={user?.role === "site" ? "site" : "smo"} />}
       {!!target && (
         <VisitSheet
           target={target}
@@ -241,6 +250,17 @@ export default function AttentionScreen() {
     </ScreenContainer>
   );
 }
+
+// A hospital's or SMO's office only reads this list, of everybody's patients: small, and red only for what is late.
+const small = StyleSheet.create({
+  label: { color: colors.foreground, fontSize: 14 },
+  count: { color: colors.mutedFg, fontFamily: fonts.semibold, fontSize: 13 },
+  row: { paddingVertical: 8 },
+  top: { flexDirection: "row", alignItems: "baseline", gap: 10 },
+  patient: { flex: 1, minWidth: 0, color: colors.foreground, fontFamily: fonts.semibold, fontSize: 13 },
+  when: { flexShrink: 0, color: colors.mutedFg, fontFamily: fonts.semibold, fontSize: 11.5 },
+  what: { marginTop: 1, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17 },
+});
 
 const styles = StyleSheet.create({
   content: { padding: spacing.md, paddingBottom: 110, gap: 12 },

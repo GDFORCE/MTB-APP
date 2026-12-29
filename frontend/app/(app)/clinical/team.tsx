@@ -34,6 +34,7 @@ type TeamMember = {
   designation?: string;
   profile?: { designation?: string };
   avatar_initials?: string;
+  org_admin?: boolean;
   is_online?: boolean;
   status?: string;
   trials?: { id: string; label: string }[];
@@ -141,6 +142,7 @@ export default function Team() {
       role: user.role as TeamRole,
       organization: user.organization,
       avatar_initials: user.avatar_initials,
+      org_admin: user.org_admin,
       status: "Active",
     }, ...members.filter((member) => member.id !== user.id)];
   }, [members, user]);
@@ -254,6 +256,7 @@ export default function Team() {
                           <View style={s.nameRow}>
                             <Body weight="600" numberOfLines={1} style={s.memberName}>{name}</Body>
                             {isYou ? <View style={s.youPill}><Small weight="700" color={colors.primary}>You</Small></View> : null}
+                            {member.org_admin && sameOrganization(member) ? <View testID={`team-admin-${member.id}`} style={s.youPill}><Small weight="700" color={colors.primary}>Admin</Small></View> : null}
                           </View>
                           <Small numberOfLines={1} style={s.meta}>{roleOne(member.role)}</Small>
                           {detail && detail !== roleOne(member.role) ? <Small numberOfLines={1}>{detail}</Small> : null}

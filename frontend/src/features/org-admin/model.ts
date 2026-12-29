@@ -4,7 +4,7 @@ import type { OrgMember, OrgSubject, OrgTrial } from "../../components/org-admin
 
 const ROLES: Record<string, { one: string; many: string }> = {
   pi: { one: "Principal Investigator", many: "PIs" }, crc: { one: "Study Coordinator", many: "Coordinators" },
-  sponsor: { one: "Sponsor", many: "Sponsors" }, cro: { one: "CRO", many: "CRO" }, smo: { one: "SMO", many: "SMO" }, site: { one: "Site team", many: "Site team" },
+  sponsor: { one: "Sponsor", many: "Sponsors" }, cro: { one: "CRO", many: "CRO" }, smo: { one: "Office staff", many: "Office staff" }, site: { one: "Office staff", many: "Office staff" },
 };
 export const ROLE_ORDER = Object.keys(ROLES);
 /** The role as one person's title, and as a filter for many. */

@@ -14,6 +14,7 @@ import { useUnreadCount } from "@/src/hooks/use-unread-count";
 import { MessageAnchor } from "@/src/components/MessageLayer";
 import { OfflineSign } from "@/src/components/OfflineSign";
 import { lateAndNext, type ListVisit } from "@/src/features/clinical/lateAndNext";
+import { OfficePatients } from "@/src/features/clinical/components/OfficePatients";
 import { InvitedButton, useWaitingPatients } from "@/src/features/clinical/components/WaitingPatients";
 
 const C = {
@@ -41,6 +42,8 @@ type PatientRow = {
   brief: boolean;
   // The patient is on an earlier version of the schedule than the trial's newest.
   older_version?: number;
+  /** For a hospital's or SMO's office only. */
+  pi_name?: string;
 };
 
 // The words and colours of every page; only the marks of this list are added here.
@@ -111,6 +114,7 @@ export default function PatientList() {
         overdue_count: p.overdue_count || 0,
         brief: !!p.brief_schedule,
         older_version: p.older_version,
+        pi_name: p.pi_name,
       }));
       setRows(mapped);
       setError(null);
@@ -135,7 +139,7 @@ export default function PatientList() {
 
   const filtered = rows
     .filter(r => active === "all" || r.status === active)
-    .filter(r => q === "" || `${r.full_name} ${r.subject_id || ""}`.toLowerCase().includes(q.trim().toLowerCase()));
+    .filter(r => q === "" || `${r.full_name} ${r.subject_id || ""}${treats ? "" : ` ${r.trial?.protocol_id || ""} ${r.trial?.title || ""} ${r.pi_name || ""}`}`.toLowerCase().includes(q.trim().toLowerCase()));
   const navRole = isCrc ? "crc" : user?.role === "site" ? "site" : user?.role === "smo" ? "smo" : "pi";
   const initials = user?.avatar_initials
     || (user?.full_name || (isCrc ? "CRC" : "PI"))
@@ -206,7 +210,7 @@ export default function PatientList() {
               testID="patient-search"
               value={q}
               onChangeText={setQ}
-              placeholder={treats ? "Search by name or subject number" : "Search by subject number"}
+              placeholder={treats ? "Search by name or subject number" : "Search by number, trial or PI"}
               placeholderTextColor={C.muted}
               style={{ flex: 1, color: C.fg, fontSize: 15 }}
             />
@@ -241,6 +245,8 @@ export default function PatientList() {
                 <Text style={{ color: C.primaryFg, fontWeight: "700", fontSize: 14 }}>Retry</Text>
               </Pressable>
             </View>
+          ) : !treats && filtered.length ? (
+            <OfficePatients day={fmtDate} rows={filtered.map((p) => ({ ...p, state: p.status === "overdue" ? "Late" : STATUS_META[p.status].label, color: STATUS_META[p.status].fg }))} />
           ) : (
             <View style={s.listCard}>
               {filtered.map((p, i) => {

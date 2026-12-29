@@ -29,6 +29,7 @@ import { SectionScroller } from "@/src/components/SectionScroller";
 import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
 import { homeTasks, nextVisits, nothingListed, isOpen } from "@/src/features/clinical/crcHome";
 import { greetName } from "@/src/features/clinical/greeting";
+import { AdminTag, isAlsoAdmin } from "@/src/components/AdminTag";
 import { trialStatus } from "@/src/features/clinical/trialFilters";
 import { shortDay } from "@/src/features/clinical/weekStrip";
 import {
@@ -259,7 +260,10 @@ export default function CrcDashboard() {
             {/* Top row */}
             <View style={st.heroTop}>
               <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={st.eyebrowLight}>RESEARCH TEAM · CRC</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+                  <Text numberOfLines={1} style={[st.eyebrowLight, isAlsoAdmin(user) && { flexShrink: 1, letterSpacing: 0.5 }]}>RESEARCH TEAM · CRC</Text>
+                  {isAlsoAdmin(user) && <AdminTag onDark />}
+                </View>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 }}>
                   <Text style={st.heroTitle}>{firstName ? `Hi, ${firstName}` : "Hello"}</Text>
                   <Sun size={20} color={C.w80} />

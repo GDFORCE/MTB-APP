@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attentionRows } from "../src/features/clinical/attention.ts";
+import { attentionRows, trialLine } from "../src/features/clinical/attention.ts";
 
 const task = (type: string, patient: string, title: string, extra: any = {}): any =>
   ({ id: `${type}:${patient}:${title}`, type, title, subtitle: patient, due: null, patient_id: patient, priority: "high", source: "brief", ...extra });
@@ -45,4 +45,20 @@ test("messages and schedule reviews are left out", () => {
     task("schedule_review", "", "Review visit schedule", { patient_id: undefined }),
   ]);
   assert.deepEqual([rows.length, total], [0, 0]);
+});
+
+// Owner, 2026-12-29: a hospital's office does not know a patient by a number alone.
+test("a hospital's own list says the trial and the PI, a PI's list does not", () => {
+  const { rows } = attentionRows([
+    task("window_closes_today", "3003", "Window closes today: Visit 3", { trial_name: "Hemorrhoid study", trial_code: "ABC-101", pi_name: "Dr Kiran Das" }),
+    task("overdue_visit", "3004", "Overdue: Visit 2", { days_overdue: 2, trial_name: "XYZ-204", trial_code: "XYZ-204", pi_name: "" }),
+    task("visit_today", "3005", "Today: Visit 1"),
+  ]);
+  assert.deepEqual(rows.map((r) => [r.subject, r.trial, r.pi]), [
+    ["Patient 3003", "ABC-101", "Dr Kiran Das"],
+    ["Patient 3004", "XYZ-204", ""],
+    ["3005", undefined, undefined],
+  ]);
+  assert.equal(trialLine({ trial_code: "ABC-101", trial_name: "Hemorrhoid study" }), "ABC-101 · Hemorrhoid study");
+  assert.equal(trialLine({ trial_code: "ABC-101", trial_name: "ABC-101" }), "ABC-101");
 });

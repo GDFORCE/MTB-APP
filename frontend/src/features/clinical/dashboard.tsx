@@ -31,6 +31,8 @@ export type ClinicalDashboardTask = {
   /** The PI who sees the patient: on a coordinator's list, and on a hospital's or SMO's (/site/attention). The trial's name also on a shared trial. */
   pi_name?: string;
   trial_name?: string;
+  /** The protocol ID of that trial. */
+  trial_code?: string;
   /** What is to be done at the visit (older trials; a brief visit's pop-up reads them itself). */
   activities?: string[];
   scheduled_date?: string | null;

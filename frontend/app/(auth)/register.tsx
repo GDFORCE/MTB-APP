@@ -37,7 +37,7 @@ const labelMap: Record<string, string> = {
 };
 // What an invited person joins as; they are not registering the organization.
 const invitedAs: Record<string, string> = {
-  sponsor: "Sponsor", cro: "CRO", smo: "SMO Manager", site: "Site / Hospital administrator",
+  sponsor: "Sponsor", cro: "CRO", smo: "SMO office", site: "Hospital office",
   pi: "Principal Investigator (PI)", crc: "Research Team (CRC)", patient: "Patient",
 };
 function variantFor(role?: string): RegistrationVariant {

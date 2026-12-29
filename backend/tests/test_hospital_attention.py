@@ -3,13 +3,14 @@ no box for what the app itself keeps ("Missed visits", No. 146)."""
 import json
 import sys
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import brief_service  # noqa: E402
+import local_day  # noqa: E402
 import pytest  # noqa: E402
 import server  # noqa: E402
 from test_archived_and_site_numbers import archive, get, org, patient, someone, trial  # noqa: E402
@@ -38,11 +39,15 @@ def test_a_hospital_sees_its_own_late_visits_by_number_with_the_pi_to_ask():
         assert ids(rows) == ids(mine) != []                                   # what the PI is asked for, no more and no less
         by = {r["patient_id"]: r for r in rows}
         assert by[late["id"]]["pi_name"] == pi["full_name"] and by[old["id"]]["pi_name"] == two["full_name"]
-        assert by[late["id"]]["subtitle"] == late["subject_id"] and by[late["id"]]["trial_name"] == study["title"]
+        assert by[late["id"]]["subtitle"] == late["subject_id"] and (by[late["id"]]["trial_name"], by[late["id"]]["trial_code"]) == (study["title"], study["protocol_id"])
         said = json.dumps(rows)
         assert late["full_name"] not in said and old["full_name"] not in said and theirs["subject_id"] not in said
         home = await get(desk, "/site/dashboard")
         assert sorted(r["id"] for r in home["attention"]) == sorted(r["id"] for r in rows) and home["access_tasks"] == []
+        # "This week" by trial: visits near today of the own patients, by id and never by name.
+        near = home["near_visits"]
+        assert all(set(v) == {"day", "trial_id", "protocol_id", "title", "patient"} for v in near) and late["full_name"] not in json.dumps(near)
+        assert all(abs((date.fromisoformat(v["day"]) - local_day.today()).days) <= 6 for v in near) and theirs["id"] not in {v["patient"] for v in near}
         assert {r["patient_id"] for r in await get(away, "/site/attention")} <= {theirs["id"]}
         async with client() as cli:
             assert (await cli.get("/api/site/attention", headers=auth(pi))).status_code == 403

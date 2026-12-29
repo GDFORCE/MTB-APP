@@ -253,7 +253,8 @@ async def send_member_invitation(org: dict, user: dict, body: OrgInviteIn, asked
             f'{body.role} cannot be invited to this {org.get("type") or ""} organization',
         )
     phone = normalize_phone(body.phone) or ''
-    workplace = await _workplace(org, body.sites, body.site)
+    # An SMO's office person works at no hospital of their own.
+    workplace = await _workplace(org, [SMO_OFFICE] if body.role == 'smo' else body.sites, body.site)
     await _contact_can_be_invited(email, phone, org)
     pending = await db.invitations.find_one({
         'email': email, 'org_id': org['id'], 'status': 'pending'})

@@ -1,71 +1,57 @@
-import { useReconnect } from "@/src/hooks/use-reconnect";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  TextInput,
-  View,
-} from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
-import { Check, CheckCircle2, Link2, LockKeyhole } from "lucide-react-native";
-import { colors, fonts, radii, spacing } from "@/src/theme/tokens";
-import { Body, Button, Card, Eyebrow, Small } from "@/src/components/ui";
-import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
+// Invite staff, in small steps: role, person, (an SMO's hospitals), trials, check (owner, 2026-12-29). No back arrow at the
+// top: Back and Continue stand at the bottom, above the app's own bar.
+//
+// Three ways in: the administrator's Home, Organization page or Members, the "Add person" sheet of a trial (trialId), and
+// the last page of Add Trial (from=add-trial). A PI or coordinator who is not the administrator asks the administrator here.
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, BackHandler, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import * as Clipboard from "expo-clipboard";
+import { Check, Copy, LockKeyhole, MailCheck, UserX } from "lucide-react-native";
 import { api } from "@/src/api/client";
-import { useAuth } from "@/src/auth/AuthContext";
-import { useOrgContext, type OrgSite } from "@/src/components/org-admin-kit";
-import { HospitalPicker } from "@/src/features/org-admin/MembersTab";
 import { errorText } from "@/src/api/errorText";
-import { cleanEmail, emailProblem } from "@/src/lib/email";
-import { say } from "@/src/lib/messages";
+import { useAuth } from "@/src/auth/AuthContext";
+import { BlurCard } from "@/src/components/BlurCard";
+import { ScreenContainer } from "@/src/components/ScreenHeader";
+import { useOrgContext, type OrgSite } from "@/src/components/org-admin-kit";
+import { PiBottomNav } from "@/src/features/clinical/components/PiBottomNav";
+import { TabHeader } from "@/src/features/clinical/components/TabHeader";
+import { HEADING, isOffice, ROLE_DOES, ROLE_NAME, stepProblem, stepsOf, type InviteRole, type InviteStep } from "@/src/features/invite/steps";
+import { HospitalPicker } from "@/src/features/org-admin/MembersTab";
+import { SponsorBottomNav } from "@/src/features/sponsor/components/SponsorBottomNav";
 import { addToTeam, askAdministrator, inviteOptions, personWithEmail, type InviteOptions } from "@/src/features/trial-team/api";
 import { addedText } from "@/src/features/trial-team/words";
+import { useReconnect } from "@/src/hooks/use-reconnect";
+import { cleanEmail, emailProblem } from "@/src/lib/email";
+import { say } from "@/src/lib/messages";
 import { NAME_MAX, nameProblem, sanitizeDesignation, sanitizeName } from "@/src/lib/validators";
+import { colors, fonts } from "@/src/theme/tokens";
 
-type InviteRole = "pi" | "crc" | "sponsor" | "cro";
+type Known = { id: string | null; invited: boolean; name: string };
 
-const roleNames: Record<InviteRole, string> = {
-  pi: "Principal Investigator",
-  crc: "Study Coordinator",
-  sponsor: "Sponsor",
-  cro: "CRO",
-};
-
-// Three ways in: the administrator's Organization page or Members, the "Add person" sheet of a trial (trialId), and the
-// last page of Add Trial (from=add-trial). A PI or coordinator who is not the administrator asks the administrator here.
 export default function InviteMember() {
   const router = useRouter();
   const { user } = useAuth();
-  const { trialId, from } = useLocalSearchParams<{ trialId?: string; from?: string }>();
-  const back = () => { if (router.canGoBack()) router.back(); else router.replace("/"); };
+  // `role` and `place`: "Invite a PI" on the page "Needs your action" has said already who is missing, and where.
+  const { trialId, from, role: wanted, place } = useLocalSearchParams<{ trialId?: string; from?: string; role?: string; place?: string }>();
+  const leave = () => { if (router.canGoBack()) router.back(); else router.replace("/"); };
   const isOrgAdmin = Boolean(user?.org_admin);
-  const {
-    orgId,
-    orgType,
-    loading: orgLoading,
-    error: orgError,
-  } = useOrgContext(isOrgAdmin);
+  const { orgId, orgType, loading: orgLoading, error: orgError } = useOrgContext(isOrgAdmin);
   // A sponsor invites its own people first, a CRO its own; neither invites the other's.
   const kind = orgType || user?.role, own = kind === "sponsor" || kind === "cro" ? kind : null;
-  const roles = useMemo<InviteRole[]>(
-    () => own ? [own, "pi", "crc"] : ["pi", "crc"],
-    [own],
-  );
-  const [picked, setRole] = useState<InviteRole>(
-    own ?? (user?.role === "crc" ? "pi" : "crc"),
-  );
-  const role = roles.includes(picked) ? picked : roles[0];
+  // A second person for the office (owner, 2026-12-29), only from the administrator and never onto one trial.
+  const office = isOrgAdmin && !trialId && from !== "add-trial" && (orgType === "site" || orgType === "smo") ? orgType : null;
+  const roles = useMemo<InviteRole[]>(() => (own ? [own, "pi", "crc"] : office ? ["pi", "crc", office] : ["pi", "crc"]), [office, own]);
+  const [picked, setPicked] = useState<InviteRole | null>(wanted === "pi" || wanted === "crc" ? wanted : null);
+  const role = picked && roles.includes(picked) ? picked : null;
   const [name, setName] = useState("");
   const [designation, setDesignation] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   // A hospital's or SMO's people: which trials the new person works on is asked here (owner, 2026-12-28).
   const treats = !["sponsor", "cro"].includes(user?.role || "");
-  // A sponsor's member sees only the trials they are given, so the administrator is asked here too (owner, 2026-12-28).
-  const asksTrials = treats ? role === "pi" || role === "crc" : user?.role === "sponsor" && role === "sponsor";
+  // A sponsor's member sees only the trials they are given, so the administrator is asked here too.
+  const asksTrials = treats && !isOffice(role) || (user?.role === "sponsor" && (role === null || role === "sponsor"));
   const [options, setOptions] = useState<InviteOptions | null>(null);
   const [optionsError, setOptionsError] = useState("");
   const [trials, setTrials] = useState<string[]>(trialId ? [trialId] : []);
@@ -76,426 +62,249 @@ export default function InviteMember() {
   }, [treats, user?.role]);
   useEffect(loadOptions, [loadOptions]);
   useReconnect(loadOptions);
-  /** Somebody with this email works here or is invited already. */
-  const [known, setKnown] = useState<{ id: string | null; invited: boolean; name: string } | null>(null);
-  // An SMO's people work at one or more of its hospitals, or in its office; everyone else works at the organization itself.
+  // An SMO's people work at one or more of its hospitals, or in its office; everyone else at the organization itself.
   const isSmo = isOrgAdmin ? orgType === "smo" : Boolean(options?.smo);
   const [sites, setSites] = useState<string[] | null>(null);
-  const [places, setPlaces] = useState<string[]>([]);
-  useEffect(() => {
+  const [places, setPlaces] = useState<string[]>(place ? [place] : []);
+  const [sitesError, setSitesError] = useState("");
+  const loadSites = useCallback(() => {
     if (!isSmo) return;
     if (!isOrgAdmin) { setSites(options?.hospitals || []); return; }
     if (!orgId) return;
-    api.get<OrgSite[]>(`/org/${orgId}/sites`)
-      .then((r) => setSites(r.data.map((x) => x.name)))
-      .catch((e) => setError(errorText(e, "Couldn't load your hospitals. Go back and try again.")));
+    setSitesError("");
+    api.get<OrgSite[]>(`/org/${orgId}/sites`).then((r) => setSites(r.data.map((x) => x.name)))
+      .catch((e) => setSitesError(errorText(e, "Couldn't load your hospitals.")));
   }, [isSmo, isOrgAdmin, options, orgId]);
-  const [loading, setLoading] = useState(false);
+  useEffect(loadSites, [loadSites]);
+
+  const [step, setStep] = useState<InviteStep>("role");
+  const asksPlace = isSmo && !isOffice(role);
+  const steps = stepsOf({ smo: asksPlace, asksTrials, trials: options ? options.trials.length : null, admin: isOrgAdmin });
+  const at = Math.max(0, steps.indexOf(step));
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [invite, setInvite] = useState<{
-    email?: string;
-    phone?: string;
-    invite_link?: string;
-    expires_at?: string;
-  } | null>(null);
+  /** Somebody with this email works here or is invited already. */
+  const [known, setKnown] = useState<Known | null>(null);
+  const [leaving, setLeaving] = useState(false);
+  const [sent, setSent] = useState<{ invite_link?: string } | null>(null);
+  const scroll = useRef<ScrollView>(null);
+  const show = (next: InviteStep) => { setError(""); setStep(next); scroll.current?.scrollTo({ y: 0, animated: false }); };
+  const typed = Boolean(name.trim() || email.trim() || phone.trim() || designation.trim());
+  const goBack = () => {
+    if (busy) return;
+    if (sent || (at === 0 && !typed)) leave();
+    else if (at === 0) setLeaving(true);
+    else show(steps[at - 1]);
+  };
+  const back = useRef(goBack);
+  back.current = goBack;
+  useFocusEffect(useCallback(() => {
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => { back.current(); return true; });
+    return () => listener.remove();
+  }, []));
+
+  const mail = cleanEmail(email);
+  const next = async () => {
+    const problem = stepProblem(step, { role, name, nameProblem: nameProblem(name), emailProblem: mail ? emailProblem(mail) : "Write the person's email.", phone, places, trials }, isOrgAdmin);
+    if (problem) { setError(problem); return; }
+    if (step === "check") { await send(); return; }
+    if (step === "person" && treats) {      // somebody who is here already is not invited again
+      setBusy(true); setError("");
+      try {
+        const { works_here, invited } = await personWithEmail(mail, trialId);
+        const found = works_here || invited;
+        if (found) { setKnown({ id: found.id, invited: !works_here, name: found.name }); return; }
+      } catch (e) { setError(errorText(e, "This could not be checked. Look at your internet and try again.")); return; }
+      finally { setBusy(false); }
+    }
+    show(steps[at + 1]);
+  };
 
   const send = async () => {
-    const normalizedEmail = cleanEmail(email);
-    const normalizedPhone = phone.trim();
-    if (emailProblem(normalizedEmail)) {
-      setError(normalizedEmail ? emailProblem(normalizedEmail) : "Enter a valid email address for the organization member.");
-      return;
-    }
-    if (isOrgAdmin && !orgId) {
-      setError(orgError || "Your organization is still loading. Please try again.");
-      return;
-    }
-    if (nameProblem(name)) return;
-    if (!isOrgAdmin && !name.trim()) {
-      setError("Enter the person's name.");
-      return;
-    }
-    if (!isOrgAdmin && !trials.length) {
-      setError("Choose at least one trial.");
-      return;
-    }
-    if (isSmo && !places.length) {
-      setError("Choose where this person works.");
-      return;
-    }
-    setLoading(true);
-    setError("");
-    setKnown(null);
+    if (!role || busy) return;
+    if (isOrgAdmin && !orgId) { setError(orgError || "Your organization is still loading. Try again in a moment."); return; }
+    setBusy(true); setError("");
+    const details = { full_name: name.trim(), designation: designation.trim() || undefined, email: mail, phone: phone.trim() || undefined, sites: asksPlace ? places : undefined };
     try {
-      if (treats) {
-        const { works_here, invited } = await personWithEmail(normalizedEmail, trialId);
-        const found = works_here || invited;
-        if (found) {
-          setKnown({ id: found.id, invited: !works_here, name: found.name });
-          return;
-        }
-      }
       if (!isOrgAdmin) {
-        await askAdministrator({ role, full_name: name.trim(), designation: designation.trim() || undefined, email: normalizedEmail,
-          phone: normalizedPhone || undefined, sites: isSmo ? places : undefined, trials });
-        say("Your administrator was asked.");
-        back();
-        return;
+        await askAdministrator({ ...details, role, trials });
+        say("Your administrator was asked."); leave(); return;
       }
-      const payload = {
-        full_name: name.trim() || undefined,
-        designation: designation.trim() || undefined,
-        email: normalizedEmail || undefined,
-        phone: normalizedPhone || undefined,
-        role,
-        sites: isSmo ? places : undefined,
-        trials: asksTrials ? trials : undefined,
-      };
-      const response = await api.post(`/org/${orgId}/members/invite`, payload);
-      if (trialId || from === "add-trial") {
-        say(`Invitation sent to ${name.trim() || normalizedEmail}.`);
-        back();
-        return;
-      }
-      setInvite(response.data);
-    } catch (err: any) {
-      const detail = err?.response?.data?.detail;
-      setError(
-        (typeof detail === "string" ? detail : undefined)
-        || "Couldn't send the invitation. Please try again.",
-      );
-    } finally {
-      setLoading(false);
-    }
+      const response = await api.post(`/org/${orgId}/members/invite`, { ...details, role, trials: asksTrials ? trials : undefined });
+      if (trialId || from === "add-trial") { say(`Invitation sent to ${name.trim()}.`); leave(); return; }
+      setSent(response.data);
+    } catch (e) { setError(errorText(e, "The invitation was not sent. Try again.")); }
+    finally { setBusy(false); }
   };
 
   const addKnown = async () => {
     if (!known?.id || !trialId) return;
-    setLoading(true);
-    setError("");
+    setBusy(true); setError("");
     try {
       const added = await addToTeam(trialId, known.invited ? { people: [], invitations: [known.id] } : { people: [known.id], invitations: [] });
       say(addedText(added, options?.trials.find((t) => t.id === trialId)?.protocol_id || "the trial"));
-      back();
-    } catch (e) {
-      setError(errorText(e, "Couldn't add this person. Please try again."));
-    } finally {
-      setLoading(false);
-    }
+      leave();
+    } catch (e) { setError(errorText(e, "Couldn't add this person. Try again.")); setBusy(false); }
   };
 
-  // Nobody to ask: the organization has no administrator, or this person may not ask.
-  if (!isOrgAdmin && (!treats || (options && !options.administrator))) {
-    return (
-      <ScreenContainer>
-        <ScreenHeader eyebrow="Organization access" title="Invite unavailable" />
-        <View style={s.deniedContent}>
-          <LockKeyhole size={38} color={colors.mutedFg} />
-          <Body weight="700">Organization Admin access required</Body>
-          <Small style={s.deniedText}>{treats ? "Your organization has no administrator at the moment. Only an administrator can invite people." : "Only an Organization Admin can invite organization members."}</Small>
-        </View>
-      </ScreenContainer>
-    );
-  }
+  const again = () => {
+    setSent(null); setPicked(null); setName(""); setDesignation(""); setEmail(""); setPhone(""); setPlaces([]); setTrials([]); show("role");
+  };
+  const link = sent?.invite_link || "";
+  const nav = user?.role === "sponsor" || user?.role === "cro" ? <SponsorBottomNav active="me" />
+    : <PiBottomNav active="profile" calendarRole={(user?.role || "pi") as never} role={(user?.role || "pi") as never} />;
+  const title = isOrgAdmin ? "Invite staff" : "Ask for a new person";
 
-  if (invite) {
-    return (
-      <ScreenContainer>
-        <ScreenHeader eyebrow="Organization access" title="Invitation Sent" />
-        <ScrollView contentContainerStyle={s.successContent}>
-          <View style={s.successIcon}>
-            <CheckCircle2 size={36} color={colors.success} />
-          </View>
-          <Body weight="700" style={s.successTitle}>Your invitation is ready</Body>
-          <Small style={s.successText}>
-            {name.trim() || email.trim() || phone.trim()} can use the secure link
-            to join {user?.organization || "your organization"} as {roleNames[role]}.
-          </Small>
-          {invite.invite_link ? (
-            <Card style={s.linkCard}>
-              <View style={s.linkTitle}>
-                <Link2 size={16} color={colors.primary} />
-                <Eyebrow>Secure invite link</Eyebrow>
-              </View>
-              <Small
-                testID="member-invite-link"
-                selectable
-                color={colors.primary}
-                style={s.linkText}
-              >
-                {invite.invite_link}
-              </Small>
-              <Small style={s.linkHelp}>
-                Long-press the link to copy it. The link expires after three days.
-              </Small>
-            </Card>
-          ) : null}
-          <Button
-            testID="invite-another-member"
-            variant="secondary"
-            style={s.fullButton}
-            onPress={() => {
-              setInvite(null);
-              setName("");
-              setDesignation("");
-              setEmail("");
-              setPhone("");
-              setPlaces([]);
-              setTrials([]);
-            }}
-          >
-            Invite another member
-          </Button>
-        </ScrollView>
-      </ScreenContainer>
-    );
-  }
+  // Nobody to ask: the organization has no administrator, or this person may not ask.
+  if (!isOrgAdmin && (!treats || (options && !options.administrator))) return (
+    <ScreenContainer>
+      <TabHeader title={title} />
+      <View style={s.middle}>
+        <LockKeyhole size={26} color={colors.mutedFg} />
+        <Text style={s.doneTitle}>Only an administrator can invite people</Text>
+        <Text style={s.doneText}>{treats ? "Your organization has no administrator at the moment." : "Ask the administrator of your organization."}</Text>
+        <View style={{ alignSelf: "stretch", marginTop: 16 }}><Go label="Go back" onPress={leave} testID="invite-leave" /></View>
+      </View>
+      {nav}
+    </ScreenContainer>
+  );
+
+  if (sent) return (
+    <ScreenContainer>
+      <TabHeader title={title} />
+      <ScrollView contentContainerStyle={s.done}>
+        <View style={s.doneIcon}><MailCheck size={24} color={colors.success} /></View>
+        <Text style={s.doneTitle}>Invitation sent</Text>
+        <Text style={s.doneText}>{`${name.trim()} gets an email at ${mail} and joins ${user?.organization || "your organization"} as ${role ? isOffice(role) ? "office staff" : ROLE_NAME[role] : ""}. The invitation works for 3 days.`}</Text>
+        {link ? <Pressable testID="member-invite-link" accessibilityRole="button" accessibilityLabel="Copy the invitation link" style={({ pressed }) => [s.link, pressed && s.pressed]}
+          onPress={() => void Clipboard.setStringAsync(link).then(() => say("Link copied."))}>
+          <Text numberOfLines={1} style={s.linkText}>{link}</Text><Copy size={15} color={colors.primary} /></Pressable> : null}
+        <Text style={s.hint}>Under Members you see when they joined, and you can send it again.</Text>
+        <View style={{ alignSelf: "stretch", gap: 10, marginTop: 18 }}>
+          <Go label="Done" onPress={leave} testID="invite-done" />
+          <Go label="Invite another person" plain onPress={again} testID="invite-another-member" />
+        </View>
+      </ScrollView>
+      {nav}
+    </ScreenContainer>
+  );
+
+  const trialNames = trials.map((id) => { const t = options?.trials.find((x) => x.id === id); return t?.protocol_id || t?.title || "This trial"; }).join(", ");
+  const rows: [string, string, InviteStep][] = [
+    ["Role", role ? ROLE_NAME[role] : "", "role"], ["Name", name.trim(), "person"], ["Email", mail, "person"],
+    ...(designation.trim() ? [["Job title", designation.trim(), "person"] as [string, string, InviteStep]] : []),
+    ...(phone.trim() ? [["Phone", phone.trim(), "person"] as [string, string, InviteStep]] : []),
+    ...(asksPlace ? [["Works at", places.join(", "), "place"] as [string, string, InviteStep]] : []),
+    ...(steps.includes("trials") ? [["Trials", trialNames || "None yet", "trials"] as [string, string, InviteStep]] : []),
+  ];
+  const retry = (text: string, go: () => void, testID: string) =>
+    <Pressable testID={testID} accessibilityRole="button" onPress={go} style={s.retry}><Text style={s.error}>{text}</Text><Text style={s.retryText}>Try again</Text></Pressable>;
 
   return (
     <ScreenContainer>
-      <ScreenHeader eyebrow="Organization access" title={isOrgAdmin && !trialId && from !== "add-trial" ? "Add Organization Member" : "Invite someone new"} />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        style={s.flex}
-      >
-        <ScrollView
-          contentContainerStyle={s.content}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <Card style={s.scopeCard}>
-            <View style={s.scopeIcon}>
-              <LockKeyhole size={18} color={colors.success} />
-            </View>
-            <View style={s.scopeText}>
-              <Body weight="700">Organization-scoped access</Body>
-              <Small style={s.scopeSub}>
-                Please send the invitation only to members working in your organization. Don&apos;t send to external members as they may join into your organization and get access to your organizational information.
-              </Small>
-            </View>
-          </Card>
+      <TabHeader title={title} />
+      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"} style={{ flex: 1 }}>
+        <ScrollView ref={scroll} contentContainerStyle={s.page} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+          <View style={s.progress}>{steps.map((one, i) => <View key={one} style={[s.bar, i <= at && { backgroundColor: colors.primary }]} />)}</View>
+          <Text testID="invite-step" style={s.count}>{`Step ${at + 1} of ${steps.length}`}</Text>
+          <Text accessibilityRole="header" style={s.heading}>{HEADING[step]}</Text>
 
-          <Eyebrow style={s.label}>Member role</Eyebrow>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={s.roles}
-          >
-            {roles.map((item) => (
-              <Button
-                key={item}
-                testID={`invite-role-${item}`}
-                variant={role === item ? "primary" : "secondary"}
-                style={s.roleButton}
-                onPress={() => setRole(item)}
-              >
-                {roleNames[item]}
-              </Button>
-            ))}
-          </ScrollView>
+          {step === "role" ? <View style={s.list}>{roles.map((one, i) => (
+            <Choice key={one} first={!i} round testID={`invite-role-${one}`} on={role === one} title={ROLE_NAME[one]} text={ROLE_DOES[one]} onPress={() => { setPicked(one); setError(""); }} />))}</View> : null}
 
-          <Field
-            label="Full name"
-            value={name}
-            onChangeText={(v) => setName(sanitizeName(v))}
-            placeholder="e.g. Dr. Aisha Rao"
-            testID="member-invite-name"
-            maxLength={NAME_MAX}
-            problem={nameProblem(name)}
-          />
-          <Field
-            label="Designation"
-            value={designation}
-            onChangeText={(v) => setDesignation(sanitizeDesignation(v))}
-            placeholder="e.g. Senior Research Coordinator"
-            testID="member-invite-designation"
-            maxLength={NAME_MAX}
-          />
-          <Field
-            label="Email address"
-            value={email}
-            onChangeText={(value) => {
-              setEmail(value);
-              setKnown(null);
-              if (error) setError("");
-            }}
-            placeholder="name@organization.com"
-            keyboardType="email-address"
-            autoCapitalize="none"
-            testID="member-invite-email"
-          />
-          <Field
-            label="Phone number (optional)"
-            value={phone}
-            onChangeText={(value) => {
-              setPhone(value);
-              if (error) setError("");
-            }}
-            placeholder="+91 98765 43210"
-            keyboardType="phone-pad"
-            testID="member-invite-phone"
-          />
-          {isSmo && sites ? (
-            <View style={s.field}>
-              <Small color={colors.foreground} style={s.fieldLabel}>Where does this person work?</Small>
-              <Small style={{ marginBottom: 10 }}>Tick one or more hospitals.</Small>
-              <HospitalPicker sites={sites} value={places} onChange={(x) => { setPlaces(x); setError(""); }} />
-            </View>
-          ) : null}
-          {asksTrials ? (
-            <View style={s.field}>
-              <Small color={colors.foreground} style={s.fieldLabel}>Which trials will they work on?</Small>
-              {!treats ? <Small testID="invite-trials-only" style={{ marginBottom: 8 }}>They see only the trials you choose. You can change this later on the page of a trial.</Small> : null}
-              {optionsError ? <Pressable testID="invite-trials-retry" accessibilityRole="button" onPress={loadOptions}><Small color={colors.destructive}>{optionsError} Tap to try again.</Small></Pressable> : null}
-              {options && !options.trials.length ? <Small>There is no running trial yet. You can add them to a trial later.</Small> : null}
-              {options?.trials.length ? <View style={s.trials}>
-                {options.trials.map((t, i) => {
-                  const on = trials.includes(t.id);
-                  return (
-                    <Pressable key={t.id} testID={`invite-trial-${t.id}`} accessibilityRole="checkbox" accessibilityState={{ checked: on }} aria-checked={on}
-                      onPress={() => { setTrials(on ? trials.filter((x) => x !== t.id) : [...trials, t.id]); setError(""); }}
-                      style={({ pressed }) => [s.trial, i > 0 && s.trialNext, pressed && { opacity: 0.7 }]}>
-                      <View style={[s.box, on && s.boxOn]}>{on ? <Check size={13} color={colors.primaryFg} strokeWidth={3} /> : null}</View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Body weight="600">{t.protocol_id || t.title}</Body>
-                        {t.protocol_id && t.title ? <Small numberOfLines={2}>{t.title}</Small> : null}
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View> : null}
-            </View>
-          ) : null}
-          {!isOrgAdmin && options ? (
-            <Small testID="invite-who-sends" style={{ marginTop: spacing.md, lineHeight: 19 }}>
-              {`${options.administrator}, the administrator of ${options.organization}, checks this and sends the invitation.`}
-            </Small>
-          ) : null}
-          {known ? (
-            <Card style={{ marginTop: spacing.md, borderRadius: radii.lg }}>
-              <Body weight="700">{known.invited ? `${known.name} is invited already` : `${known.name} already works at ${options?.organization || user?.organization || "your organization"}`}</Body>
-              {trialId && known.id ? (
-                <Button testID="member-known-add" style={{ marginTop: 12 }} loading={loading} onPress={() => void addKnown()}>Add to the trial</Button>
-              ) : <Small style={{ marginTop: 4 }}>{trialId ? "They are on this trial already." : known.invited ? "You can send the invitation again under Members." : "You can add them to a trial on the trial's page."}</Small>}
-            </Card>
-          ) : null}
-          {isOrgAdmin && orgError ? (
-            <Small color={colors.destructive} style={s.error}>
-              {orgError}
-            </Small>
-          ) : null}
-          {error ? (
-            <Small testID="member-invite-error" color={colors.destructive} style={s.error}>
-              {error}
-            </Small>
-          ) : null}
+          {step === "person" ? <View style={{ gap: 12 }}>
+            <Field label="Full name" value={name} onChangeText={(v) => { setName(sanitizeName(v)); setError(""); }} placeholder="Dr. Aisha Rao" testID="member-invite-name" maxLength={NAME_MAX} autoCapitalize="words" />
+            <Field label="Email" value={email} onChangeText={(v) => { setEmail(v); setError(""); }} placeholder="name@hospital.com" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} testID="member-invite-email" />
+            <Field label="Job title" optional value={designation} onChangeText={(v) => setDesignation(sanitizeDesignation(v))} placeholder="Senior coordinator" testID="member-invite-designation" maxLength={NAME_MAX} />
+            <Field label="Phone" optional value={phone} onChangeText={(v) => { setPhone(v); setError(""); }} placeholder="+91 98765 43210" keyboardType="phone-pad" testID="member-invite-phone" />
+          </View> : null}
+
+          {step === "place" ? (sitesError ? retry(sitesError, loadSites, "invite-sites-retry") : sites
+            ? <><Text style={s.sub}>Tick one or more hospitals.</Text><HospitalPicker sites={sites} value={places} onChange={(x) => { setPlaces(x); setError(""); }} /></>
+            : <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />) : null}
+
+          {step === "trials" ? <>
+            <Text testID="invite-trials-only" style={s.sub}>{!treats ? "They see only the trials you choose. You can change this later on the page of a trial."
+              : isOrgAdmin ? "You can also leave this empty and add them to a trial later." : "Choose at least one."}</Text>
+            {optionsError ? retry(optionsError, loadOptions, "invite-trials-retry") : !options ? <ActivityIndicator color={colors.primary} style={{ marginTop: 24 }} />
+              : options.trials.length ? <View style={s.list}>{options.trials.map((t, i) => {
+                const on = trials.includes(t.id);
+                return <Choice key={t.id} first={!i} testID={`invite-trial-${t.id}`} on={on} title={t.protocol_id || t.title} text={t.protocol_id ? t.title : ""}
+                  onPress={() => { setTrials(on ? trials.filter((x) => x !== t.id) : [...trials, t.id]); setError(""); }} />;
+              })}</View> : <Text style={s.sub}>There is no running trial yet.</Text>}
+          </> : null}
+
+          {step === "check" ? <>
+            <View style={s.list}>{rows.map(([label, value, where], i) => (
+              <Pressable key={label} testID={`invite-change-${label.toLowerCase().replace(" ", "-")}`} accessibilityRole="button" accessibilityLabel={`${label}: ${value}. Change`} disabled={busy} onPress={() => show(where)}
+                style={({ pressed }) => [s.row, i > 0 && s.line, pressed && s.pressed]}>
+                <Text style={s.rowLabel}>{label}</Text><Text style={s.rowValue}>{value}</Text><Text style={s.change}>Change</Text></Pressable>))}</View>
+            <Text style={s.hint}>{isOrgAdmin ? `Invite only people who work at ${user?.organization || "your organization"}. They can open its data once they joined.`
+              : `${options?.administrator || "Your administrator"} checks this and sends the invitation.`}</Text>
+          </> : null}
+
+          {error ? <Text testID="member-invite-error" accessibilityLiveRegion="polite" style={[s.error, { marginTop: 14 }]}>{error}</Text> : null}
         </ScrollView>
         <View style={s.footer}>
-          <Button
-            testID="member-invite-send"
-            onPress={() => void send()}
-            loading={loading || (isOrgAdmin && orgLoading)}
-            disabled={!!known || (isOrgAdmin ? !orgLoading && !orgId : !options)}
-          >
-            {isOrgAdmin ? "Send secure invitation" : "Ask the administrator"}
-          </Button>
+          <View style={{ flex: 1 }}><Go plain label={at ? "Back" : "Cancel"} disabled={busy} onPress={goBack} testID="invite-back" /></View>
+          <View style={{ flex: 2 }}><Go label={step !== "check" ? "Continue" : isOrgAdmin ? "Send invitation" : "Ask the administrator"} loading={busy || (step === "check" && isOrgAdmin && orgLoading)}
+            onPress={() => void next()} testID="member-invite-send" /></View>
         </View>
       </KeyboardAvoidingView>
+      {nav}
+      {leaving ? <BlurCard testID="invite-leaving" icon={UserX} tone={colors.warning} title="Leave without inviting?" message="What you typed is not kept." onBack={() => setLeaving(false)}
+        actions={[{ label: "Stay here", go: () => setLeaving(false) }, { label: "Leave", go: leave }]} /> : null}
+      {known ? <BlurCard testID="invite-known" icon={UserX} tone={colors.primary} busy={busy} error={error} onBack={() => { setKnown(null); setError(""); }}
+        title={known.invited ? `${known.name} is invited already` : `${known.name} works here already`}
+        message={trialId ? (known.id ? "You do not have to invite them. Add them to this trial." : "They are on this trial already.")
+          : known.invited ? "You can send the invitation again under Members." : "You can add them to a trial on the page of that trial."}
+        actions={[...(trialId && known.id ? [{ label: "Add to the trial", go: () => void addKnown() }] : []), { label: "Change the email", go: () => { setKnown(null); setError(""); } }]} /> : null}
     </ScreenContainer>
   );
 }
 
-function Field({ label, problem, ...props }: React.ComponentProps<typeof TextInput> & {
-  label: string;
-  problem?: string;
-}) {
-  return (
-    <View style={s.field}>
-      <Small color={colors.foreground} style={s.fieldLabel}>{label}</Small>
-      <TextInput
-        {...props}
-        placeholderTextColor={colors.mutedFg}
-        style={[s.input, !!problem && { borderColor: colors.destructive }]}
-      />
-      {problem ? <Small testID={`${props.testID}-problem`} color={colors.destructive} style={{ marginTop: 5 }}>{problem}</Small> : null}
-    </View>
-  );
+function Go({ label, onPress, plain = false, loading = false, disabled = false, testID }: { label: string; onPress: () => void; plain?: boolean; loading?: boolean; disabled?: boolean; testID: string }) {
+  return <Pressable testID={testID} accessibilityRole="button" accessibilityState={{ busy: loading, disabled: disabled || loading }} disabled={disabled || loading} onPress={onPress}
+    style={({ pressed }) => [s.go, plain && s.goPlain, (pressed || disabled || loading) && { opacity: 0.6 }]}>
+    {loading ? <ActivityIndicator size="small" color={plain ? colors.primary : colors.primaryFg} /> : <Text style={[s.goText, plain && { color: colors.foreground }]}>{label}</Text>}</Pressable>;
+}
+
+function Choice({ title, text, on, onPress, first, round = false, testID }: { title: string; text?: string; on: boolean; onPress: () => void; first: boolean; /** One of them, not several. */ round?: boolean; testID: string }) {
+  return <Pressable testID={testID} accessibilityRole={round ? "radio" : "checkbox"} accessibilityState={{ checked: on }} aria-checked={on} onPress={onPress} style={({ pressed }) => [s.choice, !first && s.line, on && { backgroundColor: colors.secondary }, pressed && s.pressed]}>
+    <View style={{ flex: 1, minWidth: 0 }}><Text style={s.choiceTitle}>{title}</Text>{text ? <Text style={s.choiceText}>{text}</Text> : null}</View>
+    <View style={[s.box, round && { borderRadius: 10 }, on && s.boxOn]}>{on ? <Check size={12} color={colors.primaryFg} strokeWidth={3.2} /> : null}</View></Pressable>;
+}
+
+function Field({ label, optional, ...props }: React.ComponentProps<typeof TextInput> & { label: string; optional?: boolean }) {
+  return <View><Text style={s.label}>{label}{optional ? <Text style={s.optional}>  optional</Text> : null}</Text>
+    <TextInput {...props} accessibilityLabel={label} placeholderTextColor={colors.mutedFg + "99"} style={s.input} /></View>;
 }
 
 const s = StyleSheet.create({
-  flex: { flex: 1 },
-  deniedContent: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.xl, gap: spacing.md },
-  deniedText: { textAlign: "center", maxWidth: 320 },
-  content: { padding: spacing.md, paddingBottom: spacing.xl },
-  scopeCard: {
-    flexDirection: "row",
-    gap: 12,
-    alignItems: "flex-start",
-    borderRadius: radii.lg,
-  },
-  scopeIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: `${colors.success}18`,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  scopeText: { flex: 1 },
-  scopeSub: { marginTop: 3, lineHeight: 18 },
-  label: { marginTop: spacing.lg, marginBottom: spacing.sm },
-  roles: { gap: 8, paddingBottom: 4 },
-  roleButton: { paddingHorizontal: 15, paddingVertical: 10 },
-  field: { marginTop: spacing.md },
-  fieldLabel: { marginBottom: 6, fontFamily: fonts.semibold },
-  input: {
-    minHeight: 48,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radii.md,
-    backgroundColor: colors.card,
-    color: colors.foreground,
-    fontFamily: fonts.regular,
-    fontSize: 14,
-  },
-  error: { marginTop: 10 },
-  trials: { borderWidth: 1, borderColor: colors.border, borderRadius: radii.md, backgroundColor: colors.card, overflow: "hidden" },
-  trial: { minHeight: 52, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10 },
-  trialNext: { borderTopWidth: 1, borderTopColor: colors.border },
-  box: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: colors.mutedFg, alignItems: "center", justifyContent: "center" },
-  boxOn: { borderColor: colors.primary, backgroundColor: colors.primary },
-  footer: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-    borderTopWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.background,
-  },
-  successContent: {
-    padding: spacing.lg,
-    paddingBottom: spacing.xxl,
-    alignItems: "center",
-  },
-  successIcon: {
-    width: 78,
-    height: 78,
-    borderRadius: 39,
-    backgroundColor: `${colors.success}18`,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  successTitle: { marginTop: spacing.md, fontSize: 19 },
-  successText: {
-    marginTop: 6,
-    maxWidth: 330,
-    textAlign: "center",
-    lineHeight: 19,
-  },
-  linkCard: { alignSelf: "stretch", marginTop: spacing.lg },
-  linkTitle: { flexDirection: "row", alignItems: "center", gap: 8 },
-  linkText: { marginTop: 10, lineHeight: 19 },
-  linkHelp: { marginTop: 9 },
-  fullButton: { alignSelf: "stretch", marginTop: spacing.lg },
+  page: { padding: 16, paddingBottom: 28 },
+  progress: { flexDirection: "row", gap: 5 }, bar: { flex: 1, height: 3, borderRadius: 2, backgroundColor: colors.border },
+  count: { marginTop: 10, color: colors.mutedFg, fontFamily: fonts.medium, fontSize: 12 },
+  heading: { marginTop: 3, marginBottom: 14, color: colors.foreground, fontFamily: fonts.semibold, fontSize: 18, lineHeight: 24 },
+  sub: { marginTop: -8, marginBottom: 12, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 13, lineHeight: 18 },
+  list: { borderWidth: 1, borderColor: colors.border, borderRadius: 12, backgroundColor: colors.card, overflow: "hidden" },
+  line: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.input }, pressed: { opacity: 0.7 },
+  choice: { minHeight: 56, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10 },
+  choiceTitle: { color: colors.foreground, fontFamily: fonts.semibold, fontSize: 14 }, choiceText: { marginTop: 2, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17 },
+  box: { width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, borderColor: colors.input, alignItems: "center", justifyContent: "center", backgroundColor: colors.card }, boxOn: { borderColor: colors.primary, backgroundColor: colors.primary },
+  label: { marginBottom: 5, color: colors.foreground, fontFamily: fonts.medium, fontSize: 12.5 }, optional: { color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 11.5 },
+  input: { minHeight: 46, paddingHorizontal: 12, paddingVertical: 10, borderWidth: 1, borderColor: colors.border, borderRadius: 10, backgroundColor: colors.card, color: colors.foreground, fontFamily: fonts.regular, fontSize: 14 },
+  row: { minHeight: 46, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 14, paddingVertical: 9 },
+  rowLabel: { width: 66, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 12.5 }, rowValue: { flex: 1, minWidth: 0, color: colors.foreground, fontFamily: fonts.medium, fontSize: 13.5 },
+  change: { color: colors.primary, fontFamily: fonts.medium, fontSize: 12 },
+  hint: { marginTop: 10, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 12, lineHeight: 17 },
+  error: { color: colors.destructive, fontFamily: fonts.medium, fontSize: 13, lineHeight: 18 },
+  retry: { gap: 6, paddingVertical: 10 }, retryText: { color: colors.primary, fontFamily: fonts.semibold, fontSize: 13 },
+  footer: { flexDirection: "row", gap: 10, paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.input, backgroundColor: colors.card },
+  go: { minHeight: 46, borderRadius: 10, alignItems: "center", justifyContent: "center", paddingHorizontal: 14, backgroundColor: colors.primary }, goPlain: { borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
+  goText: { color: colors.primaryFg, fontFamily: fonts.semibold, fontSize: 14 },
+  middle: { flex: 1, alignItems: "center", justifyContent: "center", padding: 28, gap: 6 },
+  done: { flexGrow: 1, alignItems: "center", padding: 24, paddingTop: 44 }, doneIcon: { width: 52, height: 52, borderRadius: 26, alignItems: "center", justifyContent: "center", backgroundColor: colors.success + "1A" },
+  doneTitle: { marginTop: 14, color: colors.foreground, fontFamily: fonts.semibold, fontSize: 18, textAlign: "center" }, doneText: { marginTop: 6, color: colors.mutedFg, fontFamily: fonts.regular, fontSize: 13.5, lineHeight: 20, textAlign: "center" },
+  link: { alignSelf: "stretch", minHeight: 44, marginTop: 18, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: colors.border, borderRadius: 10, backgroundColor: colors.card },
+  linkText: { flex: 1, minWidth: 0, color: colors.primary, fontFamily: fonts.regular, fontSize: 12.5 },
 });
