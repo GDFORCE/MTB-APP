@@ -1,7 +1,8 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { AlertTriangle, CheckCircle2 } from "lucide-react-native";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { ScreenContainer, ScreenHeader } from "@/src/components/ScreenHeader";
 import { RefreshControl } from "@/src/components/RefreshControl";
@@ -84,7 +85,7 @@ export default function AttentionScreen() {
       setLoading(false);
     }
   }, [staff, user?.role]);
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useLive(load, 0);
   useReconnect(load);
 
   const { groups, total, patients } = useMemo(() => {

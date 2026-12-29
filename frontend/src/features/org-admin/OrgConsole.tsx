@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, StatusBar, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { UserPlus, type LucideIcon } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
@@ -14,6 +14,7 @@ import { RefreshControl } from "@/src/components/RefreshControl";
 import { ScreenHeader } from "@/src/components/ScreenHeader";
 import { Small } from "@/src/components/ui";
 import { AuditTrail } from "@/src/features/audit/AuditTrail";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { colors, fonts, spacing } from "@/src/theme/tokens";
 import { MembersTab } from "./MembersTab";
@@ -66,7 +67,7 @@ export function OrgConsole({ kind }: { kind: "site" | "smo" | "sponsor" }) {
       setState("failed");
     }
   }, [orgId, kind]);
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useLive(load, 0);
   useReconnect(load);
 
   const ask = (q: Ask) => { setRefused(""); setQuestion(q); };

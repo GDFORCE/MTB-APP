@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
 import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text as RNText, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Path, Circle } from "react-native-svg";
 import {
@@ -10,6 +10,7 @@ import {
   Clock, MessageCircle,
   Check, ClipboardCheck, HelpCircle, RefreshCcw,
 } from "lucide-react-native";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -118,7 +119,7 @@ export default function CrcDashboard() {
   }, [cacheKey, applyDashboard]);
 
   // On every return too, so a visit updated on another screen is not still listed here.
-  useFocusEffect(useCallback(() => { void loadDashboard(); }, [loadDashboard]));
+  useLive(loadDashboard, 0);
   useReconnect(loadDashboard);
 
   const trialById = useMemo(() => Object.fromEntries(trials.map((t: any) => [t.id, t])), [trials]);

@@ -38,6 +38,8 @@ export const colors = {
   overlay10: 'rgba(255,255,255,0.10)',
   overlay20: 'rgba(255,255,255,0.20)',
   overlay25: 'rgba(255,255,255,0.25)',
+  /** Small text and icons on a dark header. The overlays above are for surfaces, not for words. */
+  onDark: 'rgba(255,255,255,0.72)',
 };
 
 export const dawnGradient = [colors.dawnFrom, colors.dawnMid, colors.dawnTo] as const;

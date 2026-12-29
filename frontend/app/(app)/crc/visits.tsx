@@ -1,7 +1,7 @@
 // "See all" behind the visits on a coordinator's Home: what is still to do, and what was recorded.
 import React, { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { CheckCircle2 } from "lucide-react-native";
 import { api } from "@/src/api/client";
 import { bypassApiCache } from "@/src/api/cache";
@@ -16,6 +16,7 @@ import { isLate, visitLists } from "@/src/features/clinical/crcHome";
 import type { ClinicalDashboardVisit } from "@/src/features/clinical/dashboard";
 import { hasTime, todayWords } from "@/src/features/clinical/visitTime";
 import { shortDay } from "@/src/features/clinical/weekStrip";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { colors, fonts, spacing } from "@/src/theme/tokens";
 import { say } from "@/src/lib/messages";
@@ -51,7 +52,7 @@ export default function CrcVisits() {
       setError(errorText(e, "The visits could not be loaded."));
     }
   }, [today]);
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useLive(load, 0);
   useReconnect(load);
 
   const lists = useMemo(() => visitLists(visits || [], today), [visits, today]);

@@ -209,7 +209,7 @@ export default function TeamCalendar() {
             </Pressable>
           </View>
           <View style={s.roleRow}>
-            <Users size={13} color={colors.overlay25} />
+            <Users size={13} color={colors.onDark} />
             <Text style={s.roleText}>
               {whose(role)}
             </Text>
@@ -489,10 +489,10 @@ const s = StyleSheet.create({
   appbar: { backgroundColor: colors.primaryDeep, paddingHorizontal: spacing.md, paddingBottom: 12 },
   appbarRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 6 },
   appbarBtn: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
-  eyebrowLight: { color: colors.overlay25, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.4 },
+  eyebrowLight: { color: colors.onDark, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.4 },
   appbarTitle: { color: colors.primaryFg, fontFamily: fonts.display, fontSize: 20, letterSpacing: -0.4 },
   roleRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 6, paddingLeft: 2 },
-  roleText: { color: colors.overlay25, fontFamily: fonts.medium, fontSize: 11 },
+  roleText: { color: colors.onDark, fontFamily: fonts.medium, fontSize: 11 },
 
   controls: { backgroundColor: colors.card, borderBottomWidth: 1, borderBottomColor: colors.border, paddingHorizontal: spacing.md, paddingTop: spacing.md, paddingBottom: 14, gap: 12 },
   periodRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },

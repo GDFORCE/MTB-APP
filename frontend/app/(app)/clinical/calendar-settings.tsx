@@ -237,7 +237,7 @@ const s = StyleSheet.create({
   appbar: { backgroundColor: colors.primaryDeep, paddingHorizontal: spacing.md, paddingBottom: 14 },
   appbarRow: { flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 6 },
   appbarBtn: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
-  eyebrowLight: { color: colors.overlay25, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.4 },
+  eyebrowLight: { color: colors.onDark, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.4 },
   appbarTitle: { color: colors.primaryFg, fontFamily: fonts.display, fontSize: 20, letterSpacing: -0.4 },
 
   loadingWrap: { flex: 1, alignItems: "center", justifyContent: "center" },

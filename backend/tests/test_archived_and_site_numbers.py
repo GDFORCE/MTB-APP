@@ -230,7 +230,7 @@ def test_an_smo_is_not_one_of_its_hospitals():
         boss = await someone("smo", smo, "Boss", org_admin=True)
         assert [t["own_sites"] for t in await get(boss, "/trials")] == [sorted([east, west])]
         [listed] = await get(pi, "/trials")
-        assert listed["site_names"] == sorted([east, west]) and listed["site_name"] == east
+        assert listed["site_names"] == [east] and listed["site_name"] == east          # the patient of West is not theirs to see
         assert smo["name"] not in (await get(pi, "/pi/dashboard"))["sites"]
     run(flow())
 

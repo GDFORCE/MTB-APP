@@ -261,15 +261,24 @@ async def smo_colleagues(db: Any, person: dict) -> tuple:
     return {i for i, at in placed.items() if at & mine}, {i for i, at in placed.items() if at and not at & mine}
 
 
+async def _only_here(db: Any, person: dict, here: set) -> set:
+    """Those of ``here`` who work at no other hospital than ``person``'s own."""
+    mine = set(workplaces(person))
+    rows = await db.users.find({"id": {"$in": list(here)}}, {"_id": 0, "id": 1, "site": 1, "sites": 1}).to_list(None)
+    return {r["id"] for r in rows if set(workplaces(r)) <= mine}
+
+
 async def own_patients(db: Any, user: dict) -> dict:
-    """Query: the patients of the people in ``user``'s organization; for a PI/CRC of an SMO, those of their hospitals."""
+    """Query: the patients of the people in ``user``'s organization; for a PI/CRC of an SMO, those of their hospitals: the
+    PI's hospital decides, and for a PI of several the coordinator's (``hospital_of``). A coordinator who works at two
+    hospitals does not bring the patients of the one to the PIs of the other (2026-12-29). Their own stay theirs."""
     own = patients_of(await db.users.distinct("id", {"organization": org_name(user), "role": {"$ne": "patient"}})
                       if org_name(user) else [user["id"]])
     if user.get("role") in ("pi", "crc") and not user.get("org_admin"):
         here, elsewhere = await smo_colleagues(db, user)
         if elsewhere:
             own = {"$and": [own, {"$or": [
-                {"pi_id": {"$in": list(here)}}, {"crc_id": {"$in": list(here)}},
+                {"pi_id": user["id"]}, {"crc_id": user["id"]}, {"pi_id": {"$in": list(await _only_here(db, user, here))}},
                 {"pi_id": {"$nin": list(elsewhere)}, "crc_id": {"$nin": list(elsewhere)}}]}]}
     return own
 
@@ -280,7 +289,9 @@ async def at_another_hospital(db: Any, user: dict, patient: dict) -> bool:
         return False
     here, elsewhere = await smo_colleagues(db, user)
     staff = {patient.get("pi_id"), patient.get("crc_id")}
-    return not staff & here and bool(staff & elsewhere)
+    if user["id"] in staff or not staff & elsewhere:
+        return False
+    return patient.get("pi_id") not in await _only_here(db, user, here)
 
 
 PI_FIELDS = ("user_id", "pi_name", "pi_email", "pi_phone", "department")

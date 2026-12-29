@@ -1,5 +1,6 @@
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -7,7 +8,7 @@ import {
   StyleSheet,
   View,
 } from "react-native";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { ChevronRight, MessageCircle, ShieldCheck, TicketX, UserPlus } from "lucide-react-native";
 import { colors, radii, spacing } from "@/src/theme/tokens";
 import { Body, Button, Card, Small } from "@/src/components/ui";
@@ -75,7 +76,6 @@ export default function Team() {
   const [role, setRole] = useState<TeamRole | "all">("all");
 
   const load = useCallback(async () => {
-    setLoading(true);
     try {
       const response = await api.get<TeamResponse>("/team");
       const payload = response.data;
@@ -92,9 +92,7 @@ export default function Team() {
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useLive(load, 0);
   useReconnect(load);
 
   const canInvite = Boolean(user?.org_admin);
@@ -113,7 +111,7 @@ export default function Team() {
       setInvited((Array.isArray(rows) ? rows : []).filter((row) => row.invitation_id));
     } catch { /* the member list above still shows */ }
   }, [orgId]);
-  useFocusEffect(useCallback(() => { void loadInvited(); }, [loadInvited]));
+  useLive(loadInvited, 0);
 
   const onInvite = async (row: OrgMember, action: "resend" | "cancel") => {
     setBusyInvite(row.id);

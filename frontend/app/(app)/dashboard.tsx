@@ -61,9 +61,9 @@ export default function Dashboard() {
         <LinearGradient colors={[colors.primary, colors.primaryDeep]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
           <View style={s.heroRow}>
             <View style={{ flex: 1 }}>
-              <Eyebrow color={colors.overlay25}>Welcome back</Eyebrow>
+              <Eyebrow color={colors.onDark}>Welcome back</Eyebrow>
               <H1 color={colors.primaryFg}>Hi, {user.full_name.split(" ")[0]}</H1>
-              <Small color={colors.overlay25}>{ROLE_LABEL[role]} {user.organization ? `· ${user.organization}` : ""}</Small>
+              <Small color={colors.onDark}>{ROLE_LABEL[role]} {user.organization ? `· ${user.organization}` : ""}</Small>
             </View>
             <View style={{ flexDirection: "row", gap: spacing.sm }}>
               <Pressable testID="header-chat" onPress={() => router.push("/(app)/chat")} style={s.iconBtn}><MessageCircle size={20} color={colors.primaryFg} /></Pressable>
@@ -79,7 +79,7 @@ export default function Dashboard() {
                 <Body weight="700" color={colors.primaryFg} style={{ fontSize: 18 }}>{pct}%</Body>
               </View>
               <View style={{ flex: 1 }}>
-                <Eyebrow color={colors.overlay25}>Your progress</Eyebrow>
+                <Eyebrow color={colors.onDark}>Your progress</Eyebrow>
                 <Body weight="700" color={colors.primaryFg} style={{ marginTop: 2 }}>Visit {completed} of {total} completed</Body>
                 <View style={{ flexDirection: "row", gap: 6, marginTop: 8, flexWrap: "wrap" }}>
                   <View style={s.chip}><Activity size={12} color={colors.primaryFg} /><Small color={colors.primaryFg} style={{ fontWeight: "700" as any, fontSize: 11 }}>{pct}% visits complete</Small></View>
@@ -271,7 +271,7 @@ function StatCard({ label, value }: { label: string; value: number }) {
   return (
     <View style={s.statCard}>
       <Body weight="700" color={colors.primaryFg} style={{ fontSize: 22 }}>{value}</Body>
-      <Eyebrow color={colors.overlay25}>{label}</Eyebrow>
+      <Eyebrow color={colors.onDark}>{label}</Eyebrow>
     </View>
   );
 }

@@ -106,7 +106,7 @@ export default function HelpSupport() {
           <ChevronLeft size={22} color={colors.primaryFg} />
         </Pressable>
         <View>
-          <Eyebrow color={colors.overlay25}>Profile & settings</Eyebrow>
+          <Eyebrow color={colors.onDark}>Profile & settings</Eyebrow>
           <Text style={s.title}>Help & Support</Text>
         </View>
       </View>

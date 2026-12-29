@@ -1,10 +1,11 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { UnsavedTrialPrompt } from "@/src/features/brief/UnsavedTrialPrompt";
 import { View, ScrollView, Pressable, StyleSheet, StatusBar, Text, ActivityIndicator, TextInput } from "react-native";
 import { Modal } from "@/src/components/Modal";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import Svg, { Path, Circle } from "react-native-svg";
 import {
@@ -169,7 +170,7 @@ export default function PiDashboard() {
   }, [isSmo, user?.role, cacheKey, applyDashboard]);
 
   // On every return too, so a visit updated on another screen is not still listed here.
-  useFocusEffect(useCallback(() => { void loadDashboard(); }, [loadDashboard]));
+  useLive(loadDashboard, 0);
   useReconnect(loadDashboard);
 
   const trialById = useMemo(() => Object.fromEntries(trials.map((t: any) => [t.id, t])), [trials]);

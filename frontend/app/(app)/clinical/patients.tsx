@@ -2,8 +2,9 @@ import { errorText } from "@/src/api/errorText";
 import React, { useCallback, useRef, useState } from "react";
 import { View, ScrollView, TextInput, Pressable, StyleSheet, StatusBar, Text, ActivityIndicator, Animated, Easing } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { Search, Bell, UserPlus, Menu } from "lucide-react-native";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { RefreshControl } from "@/src/components/RefreshControl";
 import { api } from "@/src/api/client";
@@ -127,7 +128,7 @@ export default function PatientList() {
   }, []);
 
   // On every return too, so a visit just recorded is not still listed as overdue.
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useLive(load, 0);
   useReconnect(load);
 
   const counts = {

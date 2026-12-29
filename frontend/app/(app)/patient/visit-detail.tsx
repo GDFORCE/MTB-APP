@@ -121,7 +121,7 @@ export default function VisitDetail() {
         {/* Hero */}
         <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.hero}>
           <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
-            <Eyebrow color={colors.overlay25}>{protocol || "Trial"}</Eyebrow>
+            <Eyebrow color={colors.onDark}>{protocol || "Trial"}</Eyebrow>
             <View style={s.chip}><Small weight="700" color={colors.primaryFg}>{visitStatus(visit).label}</Small></View>
           </View>
           <H1 color={colors.primaryFg} style={{ marginTop: spacing.sm, fontSize: 20 }}>Visit {visit.visit_number} · {visit.name}</H1>

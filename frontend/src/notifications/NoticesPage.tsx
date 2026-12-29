@@ -2,7 +2,7 @@
 // off the list. The page around it gives the header, the bottom bar and, for a sponsor or CRO, its own kinds of notices.
 import React, { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { api } from "@/src/api/client";
 import { errorText } from "@/src/api/errorText";
 import { useAuth } from "@/src/auth/AuthContext";
@@ -12,6 +12,7 @@ import { RefreshControl } from "@/src/components/RefreshControl";
 import { ScreenContainer } from "@/src/components/ScreenHeader";
 import { Body, Small } from "@/src/components/ui";
 import { showNoticeTrial } from "@/src/features/patient/myTrials";
+import { useLive } from "@/src/hooks/use-live";
 import { useReconnect } from "@/src/hooks/use-reconnect";
 import { refused } from "@/src/lib/messages";
 import { grouped, readUntil, shortWhen, targetOf, unreadOnly, type Notice } from "@/src/notifications/notice";
@@ -35,7 +36,7 @@ export function NoticesPage({ header, footer, kinds }: {
     try { const r = await api.get("/notifications", { params: { unread: true } }); setItems(unreadOnly<Notice>(r.data)); setFailed(""); }
     catch (e) { setFailed(errorText(e, "Couldn’t load your notifications. Try again in a moment.")); }
   }, []);
-  useFocusEffect(useCallback(() => { void load(); }, [load]));
+  useLive(load, 0);
   useReconnect(load);
 
   const show = (n: Notice) => {

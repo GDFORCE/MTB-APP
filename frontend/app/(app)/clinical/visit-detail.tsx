@@ -436,12 +436,12 @@ export default function ClinicalVisitDetail() {
           <History size={15} color={colors.primaryFg} /><Small weight="700" color={colors.primaryFg}>History</Small></Pressable></View>) : undefined} />
       <ScrollView contentContainerStyle={s.recordContent}>
         <LinearGradient colors={dawnGradient as any} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={s.finalHero}>
-          <View style={s.finalHeroTop}><View style={s.finalIdentity}><View style={s.finalAvatar}><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || (patient.full_name || "?").slice(0, 2).toUpperCase()}</Body></View><View><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || "Participant"}</Body><Small color={colors.overlay25}>{patient.subject_id || `SUBJ-${String(patient.id).slice(-3)}`}{patient.age ? ` · Age ${patient.age}` : ""}</Small></View></View><View style={s.finalStatus}><Small color={colors.primaryFg} weight="700">{recordStatus.label}</Small></View></View>
+          <View style={s.finalHeroTop}><View style={s.finalIdentity}><View style={s.finalAvatar}><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || (patient.full_name || "?").slice(0, 2).toUpperCase()}</Body></View><View><Body weight="700" color={colors.primaryFg}>{patient.avatar_initials || "Participant"}</Body><Small color={colors.onDark}>{patient.subject_id || `SUBJ-${String(patient.id).slice(-3)}`}{patient.age ? ` · Age ${patient.age}` : ""}</Small></View></View><View style={s.finalStatus}><Small color={colors.primaryFg} weight="700">{recordStatus.label}</Small></View></View>
           <View style={s.finalGrid}>{[
             { label: "PROTOCOL", value: trial?.protocol_id || "—" }, { label: "SITE", value: trial?.site_name || patient.site_name || trial?.site_names?.[0] || "—" },
             { label: "CURRENT VISIT", value: currentVisit ? visitLabel(currentVisit) : "—" }, { label: "VISIT DATE", value: fmtScheduleDate(currentVisit?.scheduled_date) },
             { label: "VISIT COMPLETED", value: currentVisit ? (currentVisit.status === "completed" ? "Yes" : "No") : "—" }, { label: "LAST UPDATED", value: currentVisit?.completed_at ? fmtInstantDate(currentVisit.completed_at) : "—" },
-          ].map(field => <View key={field.label} style={s.finalField}><Eyebrow color={colors.overlay25} style={s.finalLabel}>{field.label}</Eyebrow><Small color={colors.primaryFg} weight="700" numberOfLines={1} style={s.finalValue}>{field.value}</Small></View>)}</View>
+          ].map(field => <View key={field.label} style={s.finalField}><Eyebrow color={colors.onDark} style={s.finalLabel}>{field.label}</Eyebrow><Small color={colors.primaryFg} weight="700" numberOfLines={1} style={s.finalValue}>{field.value}</Small></View>)}</View>
         </LinearGradient>
 
         <Card style={s.finalRemarks}><Eyebrow style={{ marginBottom: 7 }}>REMARKS</Eyebrow><Small color={colors.foreground}>{currentVisit?.note?.trim() || "No remarks recorded yet."}</Small></Card>
@@ -517,7 +517,7 @@ export default function ClinicalVisitDetail() {
             <View style={s.avatar}><Body weight="700" color={colors.primary} style={{ fontSize: 22 }}>{patient.avatar_initials || (patient.full_name || "?").slice(0, 2).toUpperCase()}</Body></View>
             <View style={{ flex: 1 }}>
               <H1 color={colors.primaryFg} style={{ fontSize: 18 }}>{patient.full_name}</H1>
-              <Small color={colors.overlay25}>{trial?.protocol_id || "—"} · Enrolled {fmtScheduleDate(patient.enrolled_date)}</Small>
+              <Small color={colors.onDark}>{trial?.protocol_id || "—"} · Enrolled {fmtScheduleDate(patient.enrolled_date)}</Small>
             </View>
           </View>
           <View style={{ flexDirection: "row", gap: 8, marginTop: spacing.md }}>

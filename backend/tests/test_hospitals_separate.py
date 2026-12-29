@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server  # noqa: E402
+import trial_access  # noqa: E402
 
 LOOP = asyncio.new_event_loop()
 RUN = uuid.uuid4().hex[:8]
@@ -128,6 +129,38 @@ def test_an_smo_keeps_its_hospitals_apart(w):
     assert subjects(w, "smo_admin", "smo") == {"north1", "south1"}
     assert run(server._can_access_patient(people["north_crc"], patients["north1"]))
     assert not run(server._can_access_patient(people["north_crc"], patients["south1"]))
+
+
+def test_a_coordinator_of_two_hospitals_does_not_mix_their_patients(w):
+    """The PI's hospital decides (2026-12-29): the shared coordinator brought South's patients to the PI of North."""
+    people, trial = w["people"], w["trials"]["smo"]
+    both = {**people["north_crc"], "id": str(uuid.uuid4()), "email": f"{uuid.uuid4().hex}@example.com", "sites": [NORTH, SOUTH], "site": NORTH}
+    both.pop("_id", None)
+    rows = [{**w["patients"][old], "id": str(uuid.uuid4()), "subject_id": f"{new}-{RUN}", "crc_id": both["id"]}
+            for new, old in (("north2", "north1"), ("south2", "south1"))]
+    for row in rows:
+        row.pop("_id", None)
+
+    async def add():
+        await db.users.insert_one(dict(both))
+        await db.patients.insert_many([dict(r) for r in rows])
+    async def away():
+        await db.users.delete_one({"id": both["id"]})
+        await db.patients.delete_many({"id": {"$in": [r["id"] for r in rows]}})
+    async def sites(who):
+        return (await call("GET", "/my-sites", who)).json()
+    run(add())
+    people["both_crc"] = both
+    try:
+        assert subjects(w, "north_pi", "smo") == subjects(w, "north_crc", "smo") == {"north1", "north2"}
+        assert subjects(w, "south_pi", "smo") == {"south1", "south2"}
+        assert subjects(w, "both_crc", "smo") == subjects(w, "smo_admin", "smo") == {"north1", "north2", "south1", "south2"}
+        assert run(sites(people["north_pi"])) == [NORTH] and run(sites(both)) == [NORTH, SOUTH]
+        assert run(trial_access.at_another_hospital(db, people["north_pi"], rows[1]))
+        assert not run(trial_access.at_another_hospital(db, people["north_pi"], rows[0])) and not run(trial_access.at_another_hospital(db, both, rows[1]))
+    finally:
+        people.pop("both_crc")
+        run(away())
 
 
 def test_only_the_patients_own_pi_and_crc_open_the_record(w):

@@ -1127,7 +1127,7 @@ export default function ProfileSubScreen() {
 const h = StyleSheet.create({
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: spacing.md, paddingTop: 6, paddingBottom: 14 },
   back: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
-  eyebrow: { color: colors.overlay25, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.4 },
+  eyebrow: { color: colors.onDark, fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 1.4 },
   title: { color: colors.primaryFg, fontFamily: fonts.display, fontSize: 20, letterSpacing: -0.4 },
   rightBtn: { backgroundColor: colors.overlay20, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 7 },
 });

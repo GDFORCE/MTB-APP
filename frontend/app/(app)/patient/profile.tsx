@@ -80,7 +80,7 @@ function Header({ title, eyebrow = "Profile & settings", onBack, rightLabel, onR
     <View style={h.wrap}>
       <Springy onPress={onBack} style={h.back}><ChevronLeft size={22} color={colors.primaryFg} /></Springy>
       <View style={{ flex: 1 }}>
-        <Eyebrow color={colors.overlay25}>{eyebrow}</Eyebrow>
+        <Eyebrow color={colors.onDark}>{eyebrow}</Eyebrow>
         <Text style={h.title} numberOfLines={1}>{title}</Text>
       </View>
       <OfflineSign />
@@ -1080,7 +1080,7 @@ export default function Profile() {
     <SafeAreaView style={p.container} edges={["top"]}>
       <View style={h.wrap}>
         <Springy onPress={() => router.back()} style={h.back}><ChevronLeft size={22} color={colors.primaryFg} /></Springy>
-        <View style={{ flex: 1 }}><Eyebrow color={colors.overlay25}>Account</Eyebrow><Text style={h.title}>Profile & Settings</Text></View>
+        <View style={{ flex: 1 }}><Eyebrow color={colors.onDark}>Account</Eyebrow><Text style={h.title}>Profile & Settings</Text></View>
       </View>
       <ScrollView contentContainerStyle={[p.body, { paddingBottom: PATIENT_NAV_CONTENT_BOTTOM }]}>
         {profileLoading ? (
