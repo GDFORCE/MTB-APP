@@ -59,6 +59,19 @@ def test_the_fix_round_gets_the_table_not_the_staged_report():
     assert "# CHECK REPORT" in template_writer.fix_payload("x = 1", RESULT, [])
 
 
+def test_a_fix_round_gets_every_failure_and_no_review_note():
+    """The review notes are for a person (2026-12-30, owner): in the report, never in the request to the AI."""
+    docs = {"primary": {"tests": [], "protocol_check": {"review": ["a likely brief error"]}}}
+    found = single_test.rows(RESULT, TESTS, docs)
+    assert sum(1 for r in found if r["part"] == "review") == 2
+    text, report = single_test.fix_text(found, RESULT, TESTS, docs), single_test.table(found, RESULT, TESTS)
+    assert "REVIEW" not in text and "event:E8" not in text and "a likely brief error" not in text
+    fails = [line for line in report if line.startswith("  FAIL")]
+    assert len(fails) == len(single_test.failures(found)) and all(line in text for line in fails)
+    assert report[0] in text                                            # the same summary line
+    assert sum(1 for line in report if line.startswith("  REVIEW")) == 2  # the report a person reads keeps them
+
+
 def test_single_mode_writes_no_second_reading(monkeypatch, tmp_path):
     monkeypatch.setenv("BRIEF_TEST", "single")
     calls = []

@@ -130,11 +130,12 @@ def _line(r: dict) -> str:
 
 
 def fix_text(found: list[dict], result: dict, tests: dict | None, docs: dict | None) -> str:
-    """What a fix round gets instead of the staged report + test text: the one table, then the failing protocol
-    tests' patients so the writer can reproduce them."""
+    """What a fix round gets instead of the staged report + test text: the one table with its failures only, then the
+    failing protocol tests' patients so the writer can reproduce them. The REVIEW notes are for a person: they stay in
+    the report and never go to the AI (2026-12-30, owner; CG03 sent 1,514 notes, 105k tokens, beside 10 failures)."""
     import code_tests
 
-    text = "# THE TEST (fix only the lines marked FAIL; everything else passes: keep it)\n" + "\n".join(table(found, result, tests))
+    text = "# THE TEST (fix only the lines marked FAIL; everything else passes: keep it)\n" + "\n".join(table(failures(found), result, tests))
     if tests and docs:
         failed = {f["test"] for f in tests.get("fails") or []}
         cases = [t for t in docs["primary"]["tests"] if t["id"] in failed]
