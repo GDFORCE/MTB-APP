@@ -295,6 +295,83 @@ def test_a_round_that_makes_it_worse_is_not_built_on(tmp_path, monkeypatch):
     assert meta["check"]["passed"] is True
 
 
+class TooLargeLLM(EditLLM):
+    """Refuses the first `refusals` correction requests as larger than the model accepts."""
+
+    def __init__(self, first, fixes, refusals):
+        super().__init__(first, fixes)
+        self.refusals, self.prefixes = refusals, []
+
+    async def call(self, *, payload, out, prefix="", **kw):
+        if out is tw.TemplateFix:
+            self.prefixes.append(prefix)
+            if self.refusals:
+                self.refusals -= 1
+                raise RuntimeError("Error code: 400 - context_length_exceeded: your input exceeds the context window")
+        return await super().call(payload=payload, out=out, **kw)
+
+
+def _single(tmp_path, monkeypatch, llm):
+    monkeypatch.setenv("BRIEF_TEST", "single")      # the one test, as the app runs it
+    monkeypatch.setenv("BRIEF_TEMPLATE_STALL", "0")
+    return _run_edits(tmp_path, monkeypatch, llm)
+
+
+def test_a_correction_says_what_is_wrong_and_where_and_has_the_context(tmp_path, monkeypatch):
+    llm = TooLargeLLM(PARTIAL, [([(PARTIAL_LINE, FULL_TAIL)], "")], refusals=0)
+    meta = _single(tmp_path, monkeypatch, llm)
+    assert meta["check"]["passed"] is True and [r.get("request") for r in meta["rounds"]] == [None, "context"]
+    assert "All patient paths" in llm.prefixes[0]
+    fix = llm.payloads[1]
+    assert "# THE MISTAKES" in fix and "look at code line(s)" in fix
+    assert "# BRIEF RULES CONCERNED" not in fix and PARTIAL.strip() in fix      # the brief is in the context
+
+
+def test_a_round_after_one_that_improved_nothing_gets_the_complete_list(tmp_path, monkeypatch):
+    llm = TooLargeLLM(PARTIAL, [([], ""), ([(PARTIAL_LINE, FULL_TAIL)], "")], refusals=0)
+    meta = _single(tmp_path, monkeypatch, llm)
+    assert [r.get("request") for r in meta["rounds"]] == [None, "context", "whole"]
+    assert "# THE TEST" in llm.payloads[2] and "# THE MISTAKES" not in llm.payloads[2]
+
+
+def test_context_that_does_not_fit_is_left_out_and_not_tried_again(tmp_path, monkeypatch):
+    still = PARTIAL_LINE.replace("# S2", "# S2 again")
+    llm = TooLargeLLM(PARTIAL, [([(PARTIAL_LINE, still)], ""), ([(still, FULL_TAIL)], "")], refusals=1)
+    meta = _single(tmp_path, monkeypatch, llm)
+    assert meta["check"]["passed"] is True and meta["rounds"][1]["request"] == "short"
+    assert ["THIS IS A CORRECTION" in p for p in llm.prefixes][:2] == [False, True]
+    assert "S2 [D1] WHEN eligible = no -> stop" in llm.payloads[1]
+
+
+def test_a_complete_list_that_costs_double_is_not_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(tw, "WHOLE_TOKENS", 10)
+    llm = TooLargeLLM(PARTIAL, [([], ""), ([(PARTIAL_LINE, FULL_TAIL)], "")], refusals=0)
+    meta = _single(tmp_path, monkeypatch, llm)
+    assert [r.get("request") for r in meta["rounds"]] == [None, "context", "context"]
+
+
+def test_the_written_schedule_is_kept_when_no_correction_fits(tmp_path, monkeypatch):
+    llm = TooLargeLLM(PARTIAL, [], refusals=9)
+    meta = _run_edits(tmp_path, monkeypatch, llm)
+    assert meta["check"]["passed"] is False and "too large" in meta["stop"]
+    assert (tmp_path / "template" / "schedule.py").read_text(encoding="utf-8").strip() == PARTIAL.strip()
+
+
+def test_one_mistake_at_many_places_is_listed_once(tmp_path):
+    import fix_short
+
+    (tmp_path / "brief.md").write_text(MD, encoding="utf-8")
+    (tmp_path / "brief.json").write_text(json.dumps(BRIEF), encoding="utf-8")
+    rows = [{"part": "protocol", "where": f"T{n} V2", "what": "on time", "expected": "a", "got": "b", "page": 1,
+             "quote": "14 days after Visit 1"} for n in range(1, 13)]
+    text = fix_short.payload("x = 1  # S1 V2\n", rows, None, tmp_path)
+    assert "1 different, 12 places" in text and "the same kind of mistake 12 times" in text
+    assert text.count("14 days after Visit 1") == 1 and "code line(s) 1 " in text
+    gone = [{"part": "works", "where": "D1=yes", "what": f"{v} missing from the answer"} for v in ("V1", "PB_C2D1")] * 50
+    text = fix_short.payload("x = 1\n", gone, None, tmp_path)
+    assert "1 different, 100 places" in text and text.count("PB_C2D1 missing") == 1 and "also at" not in text
+
+
 def test_apply_edits_all_or_nothing():
     e = lambda o, n: tw.CodeEdit(old=o, new=n, why="")  # noqa: E731
     assert tw.apply_edits("a b c", [e("b", "B"), e("c", "C")]) == ("a B C", [])

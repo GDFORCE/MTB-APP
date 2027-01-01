@@ -208,6 +208,17 @@ def apply_edits(code: str, edits: list) -> tuple[str, list[str]]:
     return (code, problems) if problems else (out, [])
 
 
+#: How the AI services say a request does not fit the model.
+TOO_LARGE = ("context_length_exceeded", "exceeds the context window", "maximum context length", "prompt is too long",
+             "request_too_large")
+#: A request over this many tokens costs double at OpenAI: the complete failure list is then not sent.
+WHOLE_TOKENS = 272_000
+
+
+def too_large(error: Exception) -> bool:
+    return any(mark in str(error).lower() for mark in TOO_LARGE)
+
+
 def fix_rounds() -> int:
     try:
         return max(0, int(os.getenv("BRIEF_TEMPLATE_FIX_ROUNDS", "6")))
@@ -308,6 +319,7 @@ def _summary(result: dict, tests: dict | None) -> str:
 
 async def write_template(run: Path, llm) -> dict:
     import code_tests
+    import fix_short
     import single_test
     single = code_tests.single()
 
@@ -355,6 +367,44 @@ async def write_template(run: Path, llm) -> dict:
         timings[key] = round(time.monotonic() - start, 3)
         return value
 
+    refused: set[str] = set()       # the forms of a correction request that did not fit the model: not tried again
+    sent_as = "whole"               # the form of the latest correction
+
+    async def correction(full: str, brief_one: dict | None):
+        """A fix round's request (2027-01-01, owner: what is wrong, short, WITH the context, to need few rounds).
+        "context": the brief and the protocol pages, exactly as the first draft got them (so cached), + the short list
+        of mistakes (fix_short.py). "whole": the same + the complete failure list, after a round that improved nothing and
+        only within WHOLE_TOKENS (ACT16903: 3,980 failures, 288k tokens; the short list says the same in a few lines).
+        "short": the list with only the brief rules concerned, when the context does not fit the model."""
+        nonlocal sent_as
+        forms = {"whole": (prefix, full)}
+        if brief_one is not None:
+            fits = bool(stalled) and sent["total_tokens"] + tokens(full) <= WHOLE_TOKENS
+            forms = {**(forms if fits else {}), "context": (prefix, brief_one["context"]),
+                     "short": (prompt("template_writer") + fix_short.PREFIX_NOTE, brief_one["short"])}
+        last = list(forms)[-1]
+        for name, (head, text) in forms.items():
+            if name in refused and name != last:
+                continue
+            sent_as = name
+            try:
+                return await llm.call(stage="template", model=STRONG, system=SYSTEM, prefix=head, payload=text,
+                                      out=TemplateFix)
+            except Exception as error:
+                if name == last or not too_large(error):
+                    raise
+                refused.add(name)
+
+    def short_payload(note: str) -> dict | None:
+        """Only with the one test (BRIEF_TEST=single): its failure rows say what is wrong and where."""
+        if not (single and fix_short.enabled()) or not last_rows:
+            return None
+        return {name: fix_short.payload(current, last_rows, docs, handoff, history, note, with_brief=name == "short")
+                for name in ("context", "short")}
+
+    last_rows: list[dict] = []
+    brief_one: dict | None = None
+
     best: dict | None = None
     history_rows: list[dict] = []
     rounds: list[dict] = []
@@ -367,8 +417,7 @@ async def write_template(run: Path, llm) -> dict:
     history: list[str] = []         # one line per round, sent back so the writer knows what it already tried
     for attempt in range(1 + fix_rounds()):
         first = attempt == 0
-        draft = (first_draft() if first else llm.call(stage="template", model=STRONG, system=SYSTEM, prefix=prefix,
-                                                     payload=payload, out=TemplateFix))
+        draft = first_draft() if first else correction(payload, brief_one)
         if first and generate_tests:
             start = time.monotonic()
             async def tests_then_check():
@@ -382,7 +431,16 @@ async def write_template(run: Path, llm) -> dict:
             got, docs = await asyncio.gather(timed("first_draft", draft), tests_then_check())
             timings["parallel_elapsed"] = round(time.monotonic() - start, 3)
         else:
-            got = await draft
+            try:
+                got = await draft
+            except Exception as error:
+                # 2026-12-30, a tester's protocol: a correction failed and took the written schedule with it, and every
+                # "Finish the schedule" failed the same way. A request that can never fit keeps the best copy instead.
+                if first or not (too_large(error) or "the answer was cut off" in str(error)):
+                    raise
+                stop = "a correction was too large for the AI model: a person must look"
+                rounds.append({"round": attempt + 1, "applied": False, "problems": [str(error)[:300]]})
+                break
         if first or (got.code or "").strip():
             code, edit_note = got.code.strip(), "the whole file"
             if not code:
@@ -399,6 +457,7 @@ async def write_template(run: Path, llm) -> dict:
                     break
                 payload = fix_payload(current, last_result, history, last_tests_text,
                                       note="Your last edits were NOT applied: " + " | ".join(problems), single=single)
+                brief_one = short_payload("Your last edits were NOT applied: " + " | ".join(problems))
                 continue
             code = code.strip()
             edit_note = f"{len(got.edits)} edit(s): " + "; ".join((e.why or "")[:80] for e in got.edits[:8])
@@ -424,7 +483,7 @@ async def write_template(run: Path, llm) -> dict:
                 best["score"] = rank(best["result"], best["tests"], docs, single)
         sc = rank(result, tests, docs, single)
         history.append(f"round {attempt + 1} ({edit_note}): {_summary(result, tests)}")
-        rounds.append({"round": attempt + 1, "applied": True, "score": sc})
+        rounds.append({"round": attempt + 1, "applied": True, "score": sc, **({} if first else {"request": sent_as})})
         history_rows.append({"round": attempt + 1, "passed": result.get("passed"), "report": result.get("report") or [],
                              "rules": result.get("rules") or {}, "score": sc, "change": edit_note,
                              **({"failed_tests": len(tests["fails"]), "failed_second": len(tests["second_fails"])} if tests else {})})
@@ -467,6 +526,8 @@ async def write_template(run: Path, llm) -> dict:
         note = (f"Round {attempt + 1} made things worse (failures, untested cases {sc} > {best['score']}); its change was dropped and "
                 f"the code below is round {best['round']}'s." if worse else "")
         payload = fix_payload(current, last_result, history, last_tests_text, note=note, single=single)
+        last_rows = single_test.failures(single_test.rows(base["result"], base["tests"], docs)) if single else []
+        brief_one = short_payload(note)
     assert best is not None
     result = best["result"]
     report = list(result.get("report") or [])
